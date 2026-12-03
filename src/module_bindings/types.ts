@@ -25,6 +25,10 @@ export const HostedRoom = __t.object("HostedRoom", {
   status: __t.string(),
   createdAt: __t.timestamp(),
   lastHeartbeat: __t.timestamp(),
+  epoch: __t.u64(),
+  fencingToken: __t.u64(),
+  freezeTick: __t.u32(),
+  migratingSince: __t.timestamp(),
 });
 export type HostedRoom = __Infer<typeof HostedRoom>;
 
@@ -37,6 +41,11 @@ export const HostedRoomPeer = __t.object("HostedRoomPeer", {
   state: __t.string(),
   joinedAt: __t.timestamp(),
   updatedAt: __t.timestamp(),
+  highestAckedTick: __t.u32(),
+  meanRttMs: __t.u16(),
+  isMobile: __t.bool(),
+  batteryLevelPct: __t.u8(),
+  workerActive: __t.bool(),
 });
 export type HostedRoomPeer = __Infer<typeof HostedRoomPeer>;
 

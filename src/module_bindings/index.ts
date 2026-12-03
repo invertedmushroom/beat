@@ -35,11 +35,14 @@ import {
 
 // Import all reducer arg schemas
 import AcceptJoinHostedRoomReducer from "./accept_join_hosted_room_reducer";
+import ClaimHostAuthorityReducer from "./claim_host_authority_reducer";
 import CloseHostedRoomReducer from "./close_hosted_room_reducer";
 import CreateHostedRoomReducer from "./create_hosted_room_reducer";
 import HeartbeatHostedRoomReducer from "./heartbeat_hosted_room_reducer";
+import InitiateHostMigrationReducer from "./initiate_host_migration_reducer";
 import LeaveHostedRoomReducer from "./leave_hosted_room_reducer";
 import PruneHostedRoomsReducer from "./prune_hosted_rooms_reducer";
+import ReportPeerTelemetryReducer from "./report_peer_telemetry_reducer";
 import RequestJoinHostedRoomReducer from "./request_join_hosted_room_reducer";
 import SendHostedRoomSignalReducer from "./send_hosted_room_signal_reducer";
 
@@ -125,11 +128,14 @@ const tablesSchema = __schema({
 /** The schema information for all reducers in this module. This is defined the same way as the reducers would have been defined in the server, except the body of the reducer is omitted in code generation. */
 const reducersSchema = __reducers(
   __reducerSchema("accept_join_hosted_room", AcceptJoinHostedRoomReducer),
+  __reducerSchema("claim_host_authority", ClaimHostAuthorityReducer),
   __reducerSchema("close_hosted_room", CloseHostedRoomReducer),
   __reducerSchema("create_hosted_room", CreateHostedRoomReducer),
   __reducerSchema("heartbeat_hosted_room", HeartbeatHostedRoomReducer),
+  __reducerSchema("initiate_host_migration", InitiateHostMigrationReducer),
   __reducerSchema("leave_hosted_room", LeaveHostedRoomReducer),
   __reducerSchema("prune_hosted_rooms", PruneHostedRoomsReducer),
+  __reducerSchema("report_peer_telemetry", ReportPeerTelemetryReducer),
   __reducerSchema("request_join_hosted_room", RequestJoinHostedRoomReducer),
   __reducerSchema("send_hosted_room_signal", SendHostedRoomSignalReducer),
 );

@@ -14,4 +14,6 @@ export default {
   roomId: __t.string(),
   playerCount: __t.u32(),
   status: __t.string(),
+  fencingToken: __t.u64(),
+  currentTick: __t.u32(),
 };

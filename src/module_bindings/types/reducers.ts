@@ -7,20 +7,26 @@ import { type Infer as __Infer } from "spacetimedb";
 
 // Import all reducer arg schemas
 import AcceptJoinHostedRoomReducer from "../accept_join_hosted_room_reducer";
+import ClaimHostAuthorityReducer from "../claim_host_authority_reducer";
 import CloseHostedRoomReducer from "../close_hosted_room_reducer";
 import CreateHostedRoomReducer from "../create_hosted_room_reducer";
 import HeartbeatHostedRoomReducer from "../heartbeat_hosted_room_reducer";
+import InitiateHostMigrationReducer from "../initiate_host_migration_reducer";
 import LeaveHostedRoomReducer from "../leave_hosted_room_reducer";
 import PruneHostedRoomsReducer from "../prune_hosted_rooms_reducer";
+import ReportPeerTelemetryReducer from "../report_peer_telemetry_reducer";
 import RequestJoinHostedRoomReducer from "../request_join_hosted_room_reducer";
 import SendHostedRoomSignalReducer from "../send_hosted_room_signal_reducer";
 
 export type AcceptJoinHostedRoomParams = __Infer<typeof AcceptJoinHostedRoomReducer>;
+export type ClaimHostAuthorityParams = __Infer<typeof ClaimHostAuthorityReducer>;
 export type CloseHostedRoomParams = __Infer<typeof CloseHostedRoomReducer>;
 export type CreateHostedRoomParams = __Infer<typeof CreateHostedRoomReducer>;
 export type HeartbeatHostedRoomParams = __Infer<typeof HeartbeatHostedRoomReducer>;
+export type InitiateHostMigrationParams = __Infer<typeof InitiateHostMigrationReducer>;
 export type LeaveHostedRoomParams = __Infer<typeof LeaveHostedRoomReducer>;
 export type PruneHostedRoomsParams = __Infer<typeof PruneHostedRoomsReducer>;
+export type ReportPeerTelemetryParams = __Infer<typeof ReportPeerTelemetryReducer>;
 export type RequestJoinHostedRoomParams = __Infer<typeof RequestJoinHostedRoomReducer>;
 export type SendHostedRoomSignalParams = __Infer<typeof SendHostedRoomSignalReducer>;
 

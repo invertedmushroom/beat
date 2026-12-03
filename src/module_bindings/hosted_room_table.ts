@@ -25,4 +25,8 @@ export default __t.row({
   status: __t.string(),
   createdAt: __t.timestamp().name("created_at"),
   lastHeartbeat: __t.timestamp().name("last_heartbeat"),
+  epoch: __t.u64(),
+  fencingToken: __t.u64().name("fencing_token"),
+  freezeTick: __t.u32().name("freeze_tick"),
+  migratingSince: __t.timestamp().name("migrating_since"),
 });

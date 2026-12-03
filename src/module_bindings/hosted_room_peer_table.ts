@@ -19,4 +19,9 @@ export default __t.row({
   state: __t.string(),
   joinedAt: __t.timestamp().name("joined_at"),
   updatedAt: __t.timestamp().name("updated_at"),
+  highestAckedTick: __t.u32().name("highest_acked_tick"),
+  meanRttMs: __t.u16().name("mean_rtt_ms"),
+  isMobile: __t.bool().name("is_mobile"),
+  batteryLevelPct: __t.u8().name("battery_level_pct"),
+  workerActive: __t.bool().name("worker_active"),
 });
