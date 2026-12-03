@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { initializeRapier as prepareRapier } from './rapier';
+import { meleesFromSnapshot, projectilesFromSnapshot } from './combatCheckpoint';
 import { canStartCharge, chargeRatio, scaleAbilityForCharge } from './charge';
 import { spawnPointForIndex } from './defaultRules';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from './playerMovement';
@@ -457,6 +458,7 @@ function exportCheckpoint(): void {
       dy: proj.dy,
       ageTicks: proj.ageTicks,
       traveled: proj.traveled,
+      rewindTicks: proj.rewindTicks,
       hitBodies: Array.from(proj.hitBodies),
     })),
     melees: melees.map((melee) => ({
@@ -466,6 +468,7 @@ function exportCheckpoint(): void {
       dx: melee.dx,
       dy: melee.dy,
       startedTick: melee.startedTick,
+      rewindTicks: melee.rewindTicks,
       hitPlayers: Array.from(melee.hitPlayers),
       hitBodies: Array.from(melee.hitBodies),
     })),
@@ -569,6 +572,7 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     const npcConfig = resolveRestoredNpcConfig(playerSnap, nextRuleset, checkpoint.npcConfigs);
     addPlayer({
       playerId: playerSnap.playerId,
+      peerId: playerSnap.peerId,
       displayName: playerSnap.displayName,
       hue: playerSnap.hue,
       local: playerSnap.playerId === localPlayerId,
@@ -585,6 +589,7 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     runtime.respawnTick = playerSnap.respawnTick;
     runtime.facing = { x: playerSnap.facingDx, y: playerSnap.facingDy };
     runtime.lastUsedSlot = playerSnap.lastUsedSlot;
+    runtime.generation = playerSnap.generation ?? runtime.generation;
     runtime.lastHandledInputSequence = playerSnap.lastInputSequence;
     runtime.input.sequence = playerSnap.lastInputSequence;
     runtime.input.aimDx = playerSnap.aimDx;
@@ -808,70 +813,19 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     }
   }
 
-  // Restore active projectiles (exact from checkpoint, or reconstructed from snapshot).
-  if (checkpoint.projectiles) {
-    for (const saved of checkpoint.projectiles) {
-      projectiles.push({
-        projectileId: saved.projectileId,
-        ownerId: saved.ownerId,
-        ability: structuredClone(saved.ability),
-        x: saved.x,
-        y: saved.y,
-        dx: saved.dx,
-        dy: saved.dy,
-        ageTicks: saved.ageTicks,
-        traveled: saved.traveled,
-        rewindTicks: 0,
-        hitBodies: new Set(saved.hitBodies),
-      });
-      projectileIndex = Math.max(projectileIndex, numericIdSuffix(saved.projectileId));
-    }
-  } else {
-    for (const projSnap of snap.projectiles) {
-      const baseAbility = nextRuleset.abilities.find(
-        (candidate): candidate is ProjectileAbility => candidate.id === projSnap.abilityId && candidate.shape === 'projectile',
-      );
-      if (!baseAbility) continue;
-      const owner = players.get(projSnap.ownerId);
-      const ownerPos = owner?.body.translation();
-      const fromOwner = ownerPos ? normalized(projSnap.x - ownerPos.x, projSnap.y - ownerPos.y) : undefined;
-      const dir = fromOwner ?? (owner ? normalized(owner.input.aimDx, owner.input.aimDy) ?? owner.facing : { x: 1, y: 0 });
-      projectiles.push({
-        projectileId: projSnap.projectileId,
-        ownerId: projSnap.ownerId,
-        ability: { ...baseAbility, radius: projSnap.radius, color: projSnap.color },
-        x: projSnap.x,
-        y: projSnap.y,
-        dx: dir.x,
-        dy: dir.y,
-        ageTicks: 0,
-        traveled: 0,
-        rewindTicks: 0,
-        hitBodies: new Set(),
-      });
-      projectileIndex = Math.max(projectileIndex, numericIdSuffix(projSnap.projectileId));
-    }
+  for (const saved of checkpoint.projectiles ?? projectilesFromSnapshot(snap, nextRuleset)) {
+    projectiles.push({ ...saved, ability: structuredClone(saved.ability), rewindTicks: saved.rewindTicks ?? 0, hitBodies: new Set(saved.hitBodies) });
+    projectileIndex = Math.max(projectileIndex, numericIdSuffix(saved.projectileId));
+  }
+  for (const saved of checkpoint.melees ?? meleesFromSnapshot(snap, nextRuleset)) {
+    melees.push({
+      ...saved, ability: structuredClone(saved.ability), rewindTicks: saved.rewindTicks ?? 0,
+      hitPlayers: new Set(saved.hitPlayers), hitBodies: new Set(saved.hitBodies),
+    });
+    effectIndex = Math.max(effectIndex, numericIdSuffix(saved.effectId));
   }
 
-  // Restore active melee swings.
-  if (checkpoint.melees) {
-    for (const saved of checkpoint.melees) {
-      melees.push({
-        effectId: saved.effectId,
-        ownerId: saved.ownerId,
-        ability: structuredClone(saved.ability),
-        dx: saved.dx,
-        dy: saved.dy,
-        startedTick: saved.startedTick,
-        rewindTicks: 0,
-        hitPlayers: new Set(saved.hitPlayers),
-        hitBodies: new Set(saved.hitBodies),
-      });
-      effectIndex = Math.max(effectIndex, numericIdSuffix(saved.effectId));
-    }
-  }
-
-  // Restore active visual effects and combat texts.
+  // Restore active visual effects
   for (const eff of snap.effects) {
     effects.push({
       effectId: eff.effectId,
@@ -899,6 +853,9 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     combatTextIndex = Math.max(combatTextIndex, numericIdSuffix(txt.textId));
   }
 
+  for (const frame of snap.combat?.rewind?.frames ?? []) {
+    poseHistory.record(frame.tick, frame.poses);
+  }
   recordPoseHistory();
   tickHandle = setTimeout(runTickLoop, stepIntervalMs) as unknown as number;
   port.postMessage({ type: 'ready', ruleset: nextRuleset });
@@ -3164,6 +3121,22 @@ function clampPlatformFallSpeeds(): void {
   }
 }
 
+function snapshotCombat(): NonNullable<EngineSnapshot['combat']> {
+  const rewindTicks = Math.max(
+    projectiles.reduce((max, shot) => Math.max(max, shot.rewindTicks), 0),
+    melees.reduce((max, swing) => Math.max(max, swing.rewindTicks), 0),
+  );
+  return {
+    rewind: rewindTicks > 0 ? { frames: poseHistory.framesSince(tick - Math.ceil(rewindTicks)) } : undefined,
+    melees: melees.map(melee => ({
+      effectId: melee.effectId, ownerId: melee.ownerId, abilityId: melee.ability.id,
+      dx: melee.dx, dy: melee.dy, startedTick: melee.startedTick, rewindTicks: melee.rewindTicks,
+      damage: melee.ability.damage, range: melee.ability.range, radius: melee.ability.radius,
+      hitPlayers: [...melee.hitPlayers], hitBodies: [...melee.hitBodies],
+    })),
+  };
+}
+
 function readSnapshot(): EngineSnapshot {
   const activeRuleset = ruleset;
   if (!activeRuleset) {
@@ -3177,6 +3150,7 @@ function readSnapshot(): EngineSnapshot {
     match: toMatchSnapshot(activeRuleset),
     objectives: Array.from(objectives.values()).map(toObjectiveSnapshot),
     projectiles: projectiles.map(toProjectileSnapshot),
+    combat: snapshotCombat(),
     physicsBodies: Array.from(physicsBodies.values()).map(toPhysicsBodySnapshot),
     constraints: Array.from(constraints.values()).map(toConstraintSnapshot),
     effects: effects.map(toEffectSnapshot),
@@ -3190,6 +3164,8 @@ function readSnapshot(): EngineSnapshot {
       const abilityIds = abilityIdsForPlayer(player);
       return {
         playerId: player.spawn.playerId,
+        peerId: player.spawn.peerId,
+        generation: player.generation,
         displayName: player.spawn.displayName,
         x: pos.x,
         y: pos.y,
@@ -3290,6 +3266,11 @@ function toProjectileSnapshot(projectile: RuntimeProjectile): ProjectileSnapshot
     projectileId: projectile.projectileId,
     ownerId: projectile.ownerId,
     abilityId: projectile.ability.id,
+    flight: {
+      dx: projectile.dx, dy: projectile.dy, ageTicks: projectile.ageTicks, traveled: projectile.traveled,
+      rewindTicks: projectile.rewindTicks, hitBodies: [...projectile.hitBodies],
+      damage: projectile.ability.damage, range: projectile.ability.range,
+    },
     x: projectile.x,
     y: projectile.y,
     radius: projectile.ability.radius,

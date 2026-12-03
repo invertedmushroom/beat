@@ -1,4 +1,4 @@
-import type { RectObstacle, Ruleset } from './protocol';
+import type { CombatPoseFrame, RectObstacle, Ruleset } from './protocol';
 
 export const POSE_HISTORY_CAPACITY = 64;
 export const MAX_LAG_COMPENSATION_MS = 150;
@@ -88,6 +88,10 @@ export class PoseHistoryBuffer {
 
   clear(): void {
     this.frames.length = 0;
+  }
+
+  framesSince(firstTick: number): CombatPoseFrame[] {
+    return this.frames.filter(frame => frame.tick >= firstTick).map(frame => ({ tick: frame.tick, poses: [...frame.poses.values()] }));
   }
 
   size(): number {

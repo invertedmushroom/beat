@@ -1,7 +1,7 @@
 import type { EngineTickTiming, PlayerInput, Ruleset } from '../engine/protocol';
+import { hasValidRoomCounters } from '../rooms/roomCounter';
 import type { RoomInfo } from '../rooms/directory';
-import type { NetworkSnapshot } from './compactSnapshot';
-import { isNetworkSnapshot } from './compactSnapshot';
+import { SNAPSHOT_WIRE_VERSION } from './snapshotBinary';
 import { validateRuleset } from '../engine/rulesValidation';
 
 const MAX_DISPLAY_NAME_LENGTH = 24;
@@ -9,16 +9,14 @@ const MAX_REDUNDANT_INPUTS = 64;
 const MAX_INPUT_EVENTS = 16;
 
 export type ClientToHostMessage =
-  | { type: 'hello'; displayName: string; snapshotProtocol?: 1; snapshotCodecVersion?: 2 | 3; maxSnapshotCodecVersion?: 3 }
+  | { type: 'hello'; displayName: string; snapshotWireVersion: typeof SNAPSHOT_WIRE_VERSION }
   | { type: 'input'; input: PlayerInput; redundantInputs?: PlayerInput[] }
   | { type: 'ping'; sentAtMs: number }
   | { type: 'snapshot-ack'; tick: number }
   | { type: 'leave' };
 
 export type HostToClientMessage =
-  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; peerPlayers?: Record<string, string> }
-  | { type: 'peer-roster'; peerPlayers: Record<string, string> }
-  | { type: 'snapshot'; snapshot: NetworkSnapshot }
+  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; snapshotWireVersion: typeof SNAPSHOT_WIRE_VERSION }
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
   | { type: 'timing'; timing: EngineTickTiming }
@@ -58,9 +56,7 @@ function isClientMessage(value: unknown): value is ClientToHostMessage {
   switch (value.type) {
     case 'hello':
       return typeof value.displayName === 'string' && value.displayName.trim().length > 0 && value.displayName.length <= MAX_DISPLAY_NAME_LENGTH &&
-        (value.snapshotProtocol === undefined || value.snapshotProtocol === 1) &&
-        (value.snapshotCodecVersion === undefined || (value.snapshotProtocol === 1 && (value.snapshotCodecVersion === 2 || value.snapshotCodecVersion === 3))) &&
-        (value.maxSnapshotCodecVersion === undefined || (value.snapshotProtocol === 1 && value.maxSnapshotCodecVersion === 3));
+        value.snapshotWireVersion === SNAPSHOT_WIRE_VERSION;
     case 'ping':
       return isFiniteNumber(value.sentAtMs);
     case 'leave':
@@ -91,11 +87,7 @@ function isHostMessage(value: unknown): value is HostToClientMessage {
   switch (value.type) {
     case 'welcome':
       return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfoLike(value.room) && isRecord(value.ruleset) &&
-        (value.peerPlayers === undefined || isPeerPlayersRecord(value.peerPlayers));
-    case 'peer-roster':
-      return isPeerPlayersRecord(value.peerPlayers);
-    case 'snapshot':
-      return isNetworkSnapshot(value.snapshot);
+        value.snapshotWireVersion === SNAPSHOT_WIRE_VERSION;
     case 'notice':
       return typeof value.message === 'string';
     case 'host-closed':
@@ -141,6 +133,7 @@ function isRoomInfoLike(value: unknown): value is RoomInfo {
     typeof value.rulesetHash === 'string' &&
     typeof value.contentHash === 'string' &&
     typeof value.mapBundleId === 'string' &&
+    hasValidRoomCounters(value) &&
     isSafeInteger(value.playerCount) &&
     isSafeInteger(value.maxPlayers) &&
     value.transport === 'webrtc' &&
@@ -148,13 +141,6 @@ function isRoomInfoLike(value: unknown): value is RoomInfo {
     isFiniteNumber(value.createdAt) &&
     isFiniteNumber(value.lastHeartbeat)
   );
-}
-
-function isPeerPlayersRecord(value: unknown): value is Record<string, string> {
-  if (!isRecord(value) || Array.isArray(value)) return false;
-  const entries = Object.entries(value);
-  if (entries.length > 32) return false;
-  return entries.every(([peerId, playerId]) => peerId.length > 0 && peerId.length <= 96 && typeof playerId === 'string' && playerId.length > 0 && playerId.length <= 96);
 }
 
 function isInputEventArray(value: unknown): value is number[] {

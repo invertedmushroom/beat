@@ -1,4 +1,5 @@
 import type { RoomDirectory, RoomInfo, RoomSignal } from './directory';
+import { hasValidRoomCounters } from './roomCounter';
 
 type DirectoryEvent =
   | { type: 'rooms'; rooms: RoomInfo[] }
@@ -99,7 +100,8 @@ export class HttpRoomDirectory implements RoomDirectory {
   }
 
   private async fetchRooms(): Promise<RoomInfo[]> {
-    return this.request<RoomInfo[]>('/rooms', { method: 'GET' }).catch(() => []);
+    const rooms = await this.request<RoomInfo[]>('/rooms', { method: 'GET' }).catch(() => []);
+    return Array.isArray(rooms) ? rooms.filter(room => room && hasValidRoomCounters(room)) : [];
   }
 
   private async pollSignals(peerId: string): Promise<void> {
@@ -123,7 +125,8 @@ export class HttpRoomDirectory implements RoomDirectory {
         return;
       }
       if (message.type === 'rooms') {
-        this.roomsCache = message.rooms;
+        if (!Array.isArray(message.rooms)) return;
+        this.roomsCache = message.rooms.filter(room => room && hasValidRoomCounters(room));
         this.notifyRooms();
       } else {
         this.dispatchSignal(message.signal);

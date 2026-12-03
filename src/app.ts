@@ -1,4 +1,5 @@
 import { createDefaultRuleset, defaultObjectiveForKind } from './engine/defaultRules';
+import { promotionRoster } from './net/promotionRoster';
 import { EngineClient } from './engine/EngineClient';
 import { hashRuleset, rulesetFingerprint } from './engine/rulesHash';
 import { validateRuleset } from './engine/rulesValidation';
@@ -374,6 +375,7 @@ export class BeatApp {
     await this.engine.init(this.ruleset);
     this.engine.addPlayer({
       playerId: hostPlayerId,
+      peerId: this.peerId,
       displayName: this.displayName(),
       hue: 150,
       local: true,
@@ -795,38 +797,7 @@ export class BeatApp {
     if (!snap || !ruleset || !localPlayerId || this.mode !== 'client') {
       return;
     }
-    const livePlayerIds = new Set(snap.players.filter((p) => p.role === 'player').map((p) => p.playerId));
-    const restoredPeerPlayers: Record<string, string> = {};
-    for (const [peerId, playerId] of Object.entries(this.clientSession?.knownPeerPlayers() ?? {})) {
-      if (livePlayerIds.has(playerId)) restoredPeerPlayers[peerId] = playerId;
-    }
-    restoredPeerPlayers[this.peerId] = localPlayerId;
-    const restoredPlayerSequences: Record<string, number> = {};
-    for (const player of snap.players) {
-      if (player.role === 'player') restoredPlayerSequences[player.playerId] = player.lastInputSequence;
-    }
-    const inferredProjectileDirs = this.snapshotSmoother?.inferProjectileDirections();
-    const restoredProjectiles = snap.projectiles.flatMap((projSnap) => {
-      const baseAbility = ruleset.abilities.find((a) => a.id === projSnap.abilityId && a.shape === 'projectile');
-      if (!baseAbility || baseAbility.shape !== 'projectile') return [];
-      const owner = snap.players.find((p) => p.playerId === projSnap.ownerId);
-      const inferred = inferredProjectileDirs?.get(projSnap.projectileId);
-      const fallbackMag = owner ? Math.hypot(owner.aimDx, owner.aimDy) : 0;
-      const dx = inferred?.dx ?? (owner && fallbackMag > 0.001 ? owner.aimDx / fallbackMag : 1);
-      const dy = inferred?.dy ?? (owner && fallbackMag > 0.001 ? owner.aimDy / fallbackMag : 0);
-      return [{
-        projectileId: projSnap.projectileId,
-        ownerId: projSnap.ownerId,
-        ability: { ...baseAbility, radius: projSnap.radius, color: projSnap.color },
-        x: projSnap.x,
-        y: projSnap.y,
-        dx,
-        dy,
-        ageTicks: 0,
-        traveled: 0,
-        hitBodies: [],
-      }];
-    });
+    const { snapshot, restoredPeerPlayers, restoredPlayerSequences } = promotionRoster(snap, this.peerId, localPlayerId);
     this.clientSession?.destroy();
     this.clientSession = undefined;
     this.snapshotSmoother?.destroy();
@@ -839,7 +810,7 @@ export class BeatApp {
     this.engine = engine;
     engine.onNotice((message) => this.log(message));
     await engine.restoreCheckpoint(
-      { version: 1, tick: snap.tick, ruleset, snapshot: snap, projectiles: restoredProjectiles },
+      { version: 1, tick: snapshot.tick, ruleset, snapshot },
       localPlayerId,
     );
     if (this.engine !== engine) return;

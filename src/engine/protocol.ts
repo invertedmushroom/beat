@@ -407,6 +407,7 @@ export type PlayerInput = {
 
 export type PlayerSpawn = {
   playerId: string;
+  peerId?: string;
   displayName: string;
   hue: number;
   local: boolean;
@@ -423,6 +424,8 @@ export type ActorRole = 'player' | 'dummy' | 'npc';
 
 export type PlayerSnapshot = {
   playerId: string;
+  generation?: number;
+  peerId?: string;
   displayName: string;
   x: number;
   y: number;
@@ -487,7 +490,34 @@ export type ChargingSnapshot = {
   aimDy: number;
 };
 
+export type ProjectileFlight = {
+  dx: number;
+  dy: number;
+  ageTicks: number;
+  traveled: number;
+  rewindTicks: number;
+  damage: number;
+  range: number;
+  hitBodies: string[];
+};
+
+export type MeleeSnapshot = {
+  effectId: string;
+  ownerId: string;
+  abilityId: string;
+  dx: number;
+  dy: number;
+  startedTick: number;
+  rewindTicks: number;
+  damage: number;
+  range: number;
+  radius: number;
+  hitPlayers: string[];
+  hitBodies: string[];
+};
+
 export type ProjectileSnapshot = {
+  flight?: ProjectileFlight;
   projectileId: string;
   ownerId: string;
   abilityId: string;
@@ -606,7 +636,13 @@ export type AiTraceSnapshot = {
   reason?: string;
 };
 
+export type CombatPoseFrame = {
+  tick: number;
+  poses: { playerId: string; x: number; y: number; alive: boolean; generation: number }[];
+};
+
 export type EngineSnapshot = {
+  combat?: { melees: MeleeSnapshot[]; rewind?: { frames: CombatPoseFrame[] } };
   tick: number;
   nowMs: number;
   rulesetId: string;
@@ -668,6 +704,7 @@ export type ObjectiveZoneSnapshot = {
 };
 
 export type CheckpointProjectile = {
+  rewindTicks?: number;
   projectileId: string;
   ownerId: string;
   ability: ProjectileAbility;
@@ -681,6 +718,7 @@ export type CheckpointProjectile = {
 };
 
 export type CheckpointMelee = {
+  rewindTicks?: number;
   effectId: string;
   ownerId: string;
   ability: MeleeAbility;

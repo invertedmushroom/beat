@@ -10,6 +10,18 @@ const metadata = { version: 1 as const, ruleset: rules, source: 'client' as cons
 const diagnostics = { pendingInputs: 3, predictionError: 0.12, snapCorrections: 2 };
 
 describe('bounded replay archives', () => {
+  it('omits peer identity and migration state from a saved replay', () => {
+    const frame = snapshot(1);
+    frame.players[0].peerId = 'private-peer';
+    frame.combat = { melees: [] };
+    const recorder = new ReplayRecorder(metadata);
+    recorder.record(frame);
+    const saved = new ReplayPlayer(recorder.clip()!).frame(0).snapshot;
+    expect(saved.players[0].peerId).toBeUndefined();
+    expect(saved.combat).toBeUndefined();
+    expect(frame.players[0].peerId).toBe('private-peer');
+  });
+
   it('stores an optional aligned prediction in four arena-quantized bytes', () => {
     const withGhost = new ReplayRecorder(metadata), withoutGhost = new ReplayRecorder(metadata);
     const predictedPosition = { x: 1.234, y: -3.456 };

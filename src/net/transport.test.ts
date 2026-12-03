@@ -208,7 +208,7 @@ describe('quantized acknowledged snapshot transport', () => {
     expect(receiver.receive(new ArrayBuffer(2))).toEqual({});
     expect(receiver.receive(new ArrayBuffer(1_201))).toEqual({});
     const corrupted = packets.map((packet) => packet.slice());
-    corrupted[0][24] ^= 255;
+    corrupted[0][corrupted[0].length - 1] ^= 255;
     expect(receive(receiver, corrupted)).toBeUndefined();
     const invalid = snapshot(2);
     invalid.players[0].statuses = null as never;
@@ -230,7 +230,7 @@ describe('quantized acknowledged snapshot transport', () => {
     expect(receive(new SnapshotDecoder(arena), oldPackets)?.tick).toBe(1);
   });
 
-  it.each([1, 2, 3] as const)('round-trips entity changes with negotiated codec version %s', (version) => {
+  it.each([1, 2, 3, 4] as const)('round-trips entity changes with codec version %s', (version) => {
     const sender = new SnapshotEncoder(arena, 60, version);
     const receiver = new SnapshotDecoder(arena);
     let current = snapshot(1);

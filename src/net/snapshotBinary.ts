@@ -13,7 +13,8 @@ const KEY_IDS = new Map(KEYS.map((key, index) => [key, index + 1]));
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-export type CodecVersion = 1 | 2 | 3;
+export const SNAPSHOT_WIRE_VERSION = 4;
+export type CodecVersion = 1 | 2 | 3 | 4;
 export type Value = null | undefined | boolean | number | string | Value[] | { [key: string]: Value };
 export type PositionDequantizer = (raw: number, key: string) => number;
 

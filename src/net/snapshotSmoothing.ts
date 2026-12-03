@@ -123,19 +123,6 @@ export class SnapshotSmoother {
     return this.latest;
   }
 
-  /** Infer normalized travel directions for live projectiles from their recent snapshot history. */
-  inferProjectileDirections(): Map<string, { dx: number; dy: number }> {
-    const directions = new Map<string, { dx: number; dy: number }>();
-    for (const [projectileId, history] of this.projectileHistory) {
-      if (history.length < 2) continue;
-      const older = history[history.length - 2].value;
-      const newer = history[history.length - 1].value;
-      const dir = normalized(newer.x - older.x, newer.y - older.y);
-      if (dir) directions.set(projectileId, { dx: dir.x, dy: dir.y });
-    }
-    return directions;
-  }
-
   pushAuthoritative(snapshot: EngineSnapshot, receivedAtMs = performance.now()): void {
     if (this.latest && snapshot.tick <= this.latest.tick) return;
     const player = snapshot.players.find((entry) => entry.playerId === this.localPlayerId);

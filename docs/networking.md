@@ -52,12 +52,12 @@ The host:
    - a control channel for `hello`, `welcome`, `ping`, `pong`, and session-level notices
    - an input channel for client-to-host input messages (unordered, limited retransmit)
    - a snapshot channel for host-to-client gameplay state (unordered, no retransmit)
-   - a separate reliable, ordered keyframe channel when codec v2 is negotiated
-   - labels are `beat-control`, `beat-input`, `beat-snapshot`, `beat-keyframe`, with legacy support for `beat`
+   - a separate reliable, ordered keyframe channel
+   - labels are `beat-control`, `beat-input`, `beat-snapshot`, `beat-keyframe`
 6. on `hello`, assigns a player ID and adds the remote player to the engine.
    - if room capacity has been reached, the host sends `notice: room is full` and immediately closes that peer session.
 7. on `input`, forwards the player input to `engine.submitInput()`.
-8. broadcasts binary snapshots over each client's dedicated snapshot channel when the client negotiates `snapshotProtocol: 1` in `hello`.
+8. sends reliable keyframes and broadcasts binary deltas against each client's last acknowledged tick.
 
 Control messages are JSON-serialized and include:
 
@@ -66,18 +66,16 @@ Control messages are JSON-serialized and include:
 - `host-closed`
 - `pong` responses to client latency checks
 
-Clients without binary negotiation receive the legacy JSON `snapshot` message. New clients also accept legacy JSON snapshots from older hosts.
-
 ### Client side
 
 `src/net/webrtc.ts` also contains `ClientSession`.
 The client:
 
 1. optionally records a join request via the directory when the backend supports it.
-2. creates an RTCPeerConnection and four data channels (`beat-control`, `beat-input`, `beat-snapshot`, `beat-keyframe`). Older hosts ignore the extra channel.
+2. creates an RTCPeerConnection and four data channels (`beat-control`, `beat-input`, `beat-snapshot`, `beat-keyframe`).
 3. sends `offer` to the host through the directory.
 4. receives `answer` and ICE candidates through directory signals.
-5. on open channel, sends `hello` with display name.
+5. on open channel, sends `hello` with the display name and snapshot wire version.
 6. handles `welcome` and begins rendering snapshots.
 7. sends `input` messages to the host as the local player moves.
 8. if no host message arrives before the first snapshot timeout window, the client disconnects and reports a connection timeout.
@@ -140,8 +138,8 @@ The schedule is seeded idempotently on init, connection, and room advertisement 
 - **Voluntary mobile handoff:** `HostMigrationCoordinator` (`src/net/hostMigration.ts`) hooks `visibilitychange` (`hidden`) and `pagehide` to invoke `initiateHostMigration(roomId, finalTick)` before mobile tab suspension.
 - **Deterministic peer election & atomic claim:** Surviving peers rank accepted active candidates identically (`highestAckedTick` DESC → desktop over mobile → `batteryLevelPct` DESC → `meanRttMs` ASC → `joinedAt` ASC → `peerId`). Rank-0 calls `claimHostAuthority(roomId, peerId, expectedEpoch)` immediately; lower-ranked peers back off by `rank * 1,500 ms`. SpacetimeDB enforces `room.epoch === expectedEpoch` transactionally so exactly one successor wins and `epoch`/`fencingToken` advance again.
 - **Host-mutation fencing:** All host-only SpacetimeDB mutations (`createHostedRoom` updates, `heartbeatHostedRoom`, `acceptJoinHostedRoom`, `initiateHostMigration`, and `closeHostedRoom`) require the host session's `fencingToken` alongside `hostIdentity`, preventing a former host tab sharing the same browser identity from closing or mutating its successor's room.
-- **Wire fencing.** Codec v3 packets with a positive fencing token use a 32-byte header. Byte 3 contains the flag `1`, and bytes 24–31 carry the big-endian u64 token. Unfenced snapshots and replays use a 24-byte header with byte 3 set to zero. Earlier v3 hosts stored the token itself in byte 3. Both layouts advertise the same codec version, so mixed revisions can connect and then fail to decode fenced snapshots.
-- **Host promotion.** The successor uses its latest authoritative snapshot and the peer roster from `welcome` and `peer-roster` to restore the worker and reconnect known peers to their actors. It infers projectile direction from recent positions and restarts projectile age and distance at zero. NPC configuration comes from the ruleset. An in-progress melee can keep its visual effect and lose its pending hit. The worker's full checkpoint includes active melees and projectile progress, but the live handoff currently transfers only snapshot state.
+- **Wire fencing.** Every live v4 packet has a 32-byte header. Byte 3 contains the flag `1`, and bytes 24–31 carry the big-endian u64 token. Directory counters travel through JSON as safe integers or, above `2^53 − 1`, decimal strings. The coordinator compares them as bigints. Saved replays use a separate 24-byte packet header.
+- **Host promotion.** Each human actor carries its owning peer ID in the authoritative snapshot. The same tick carries active melee swings, projectile direction and progress, charge-scaled cast properties, hit history, and the recent target poses needed by in-flight lag-compensated casts. The successor restores that tick before accepting reconnects. Replays omit peer IDs and migration-only combat state.
 
 ## Local directory fallback
 
@@ -154,15 +152,14 @@ It stores rooms and signals in `localStorage`, broadcasts changes over `Broadcas
 
 Client-to-host:
 
-- `{ type: 'hello', displayName, snapshotProtocol?: 1, snapshotCodecVersion?: 2 | 3 }`
+- `{ type: 'hello', displayName, snapshotWireVersion: 4 }`
 - `{ type: 'input'; input, redundantInputs?: PlayerInput[] }`
 - `{ type: 'ping'; sentAtMs }`
 - `{ type: 'snapshot-ack'; tick }` (completed binary snapshot, or `-1` to request a keyframe)
 
 Host-to-client:
 
-- `{ type: 'welcome'; playerId, room, ruleset }`
-- `{ type: 'snapshot'; snapshot }`
+- `{ type: 'welcome'; playerId, room, ruleset, snapshotWireVersion: 4 }`
 - `{ type: 'notice'; message }`
 - `{ type: 'host-closed' }`
 - `{ type: 'timing'; timing }`
@@ -196,19 +193,17 @@ The target arrival window assumes approximately symmetric paths; RTT asymmetry, 
 
 ## Quantized snapshots and acknowledged baselines
 
-`src/net/snapshotCodec.ts` owns one encoder per host peer and one decoder per client transport. `snapshotBinary.ts` encodes typed binary values and recursive object/array changes with a fixed field-name dictionary. Arena coordinates (`x`, `y`, `anchorX`, `anchorY`) map from centered arena bounds to unsigned 16-bit integers and dequantize inline during decoding so unchanged baseline entities are reused without a post-decode tree clone. Values outside the arena clamp to its bounds. Maximum in-bounds error is half a cell (`extent / 131070`). In codec v3, `vx`/`vy` within `[-128, 127.99609375] m/s` encode as signed 16-bit fixed-point integers (`1/256 m/s` step) and unit direction/ratio fields (`aimDx`, `aimDy`, `facingDx`, `facingDy`, `ratio`) within `[-1, 1]` encode as signed 16-bit fixed-point integers (`1/32767` step), falling back to `float64` outside those ranges and suppressing sub-quantization delta noise. Codec v1/v2 peers retain `float64` precision for those fields while sharing the same host `PreparedSnapshot`. Mechanic and AI traces remain local.
+`src/net/snapshotCodec.ts` owns one encoder per host peer and one decoder per client transport. `snapshotBinary.ts` encodes typed binary values and recursive object/array changes with a fixed field-name dictionary. Arena coordinates (`x`, `y`, `anchorX`, `anchorY`) map from centered arena bounds to unsigned 16-bit integers and dequantize inline during decoding so unchanged baseline entities are reused without a post-decode tree clone. Values outside the arena clamp to its bounds. Maximum in-bounds error is half a cell (`extent / 131070`). In codecs v3 and v4, `vx`/`vy` within `[-128, 127.99609375] m/s` encode as signed 16-bit fixed-point integers (`1/256 m/s` step) and unit direction/ratio fields (`aimDx`, `aimDy`, `facingDx`, `facingDy`, `ratio`) within `[-1, 1]` encode as signed 16-bit fixed-point integers (`1/32767` step), falling back to `float64` outside those ranges and suppressing sub-quantization delta noise. Mechanic and AI traces remain local.
 
 The host prepares one immutable quantized tree per broadcast, lazily when a peer actually encodes it. All peers share that current state while retaining independent acknowledged baselines. Each encoder reuses a bounded `Uint8Array` writer, `DataView`, and `Int32Array` entity-index scratch buffer, skips unchanged object subtrees before writing headers, uses optimistic 1-byte varint counts without `copyWithin` for counts `< 128`, and fast-paths unchanged keyed entity order without building a lookup `Map`. Final packet buffers are independent copies. The repeatable encoding benchmark is `npx vitest bench --run src/net/snapshot.bench.ts`.
 
-Clients advertise `snapshotProtocol: 1`, `snapshotCodecVersion: 2` and `maxSnapshotCodecVersion: 3`. Older hosts can read the original hello fields and select v1 or v2. Current hosts also accept the earlier `snapshotCodecVersion: 3` hello. Packet header byte 2 identifies the selected version. V1 and v2 writers keep header byte 3 zero for older readers. V3 uses it for fencing. V2 and v3 match entity arrays by stable IDs and encode contiguous runs of baseline indices plus changed entries, preserving exact order across insertion, removal, and reordering. A head despawn therefore does not rewrite the surviving tail. V1 retains positional array changes. All versions keep a single acknowledged frame baseline per peer.
-
-The current unreleased v2 dictionary includes `jumpHeld` as ID 88. V1 writers emit this field as a literal name. There are no deployed peers requiring a separate version for this dictionary addition.
+Both `hello` and `welcome` require snapshot wire version 4. Packet header byte 2 identifies that version. Each delta matches entities by stable ID and encodes runs of baseline indices plus changed entries. This preserves entity order and lets a head despawn reuse the surviving tail.
 
 Every frame names its tick and baseline tick. The host references only a frame that this client completed and acknowledged, never the previous send. Both ends keep at most 64 baseline states, retaining the currently acknowledged/referenced baseline within that budget during delayed ACKs. Clients publish strictly increasing, fully reconstructed and validated snapshots. Lost, duplicate, reordered, corrupt, and incomplete packets cannot regress published state. Missing baselines request a keyframe over reliable control. The host also sends a keyframe every two seconds of simulation time and whenever its acknowledged baseline is unavailable, subject to channel backpressure and an in-flight recovery frame.
 
-Each binary message is at most **1,000 bytes**, including a 24-byte versioned header. This leaves transport overhead headroom without guaranteeing fragmentation behavior for every path. Routine movement deltas fit a single message. Larger frames split without dropping gameplay entities. The header carries tick, baseline, total length, fragment index/count, and a frame checksum. A frame is published and acknowledged only after all fragments arrive. `beat-snapshot` remains `{ ordered: false, maxRetransmits: 0 }`, with four pending datagram frames, a one-second assembly window, and a 256 KiB maximum frame.
+Each binary message is at most **1,000 bytes**, including the 32-byte v4 header. This leaves transport overhead headroom without guaranteeing fragmentation behavior for every path. Routine movement deltas fit a single message. Larger frames split without dropping gameplay entities. The header carries tick, baseline, total length, fragment index/count, and a frame checksum. A frame is published and acknowledged only after all fragments arrive. `beat-snapshot` remains `{ ordered: false, maxRetransmits: 0 }`, with four pending datagram frames, a one-second assembly window, and a 256 KiB maximum frame.
 
-V2 keyframes use `beat-keyframe`, a reliable ordered channel separate from control and ordinary deltas. After processing welcome and creating its decoder, the client sends `snapshot-ack: -1` to enable initial keyframe delivery, preventing cross-channel ordering from delivering the keyframe before welcome. Each peer has at most one outstanding keyframe. Deltas continue against a usable acknowledged baseline while a periodic keyframe is in flight. With no usable baseline, the host waits for recovery rather than queuing full frames every snapshot interval. A keyframe may retry after five seconds only when its channel queue has drained. Its single reassembly slot allows 15 seconds and cannot be evicted by incomplete datagrams. All channels still share the peer connection's congestion and bandwidth limits. V1 retains unreliable keyframes; legacy JSON snapshots retain their original size behavior.
+Keyframes use `beat-keyframe`, a reliable ordered channel separate from control and ordinary deltas. After processing welcome and creating its decoder, the client sends `snapshot-ack: -1` to enable initial keyframe delivery, preventing cross-channel ordering from delivering the keyframe before welcome. Each peer has at most one outstanding keyframe. Deltas continue against a usable acknowledged baseline while a periodic keyframe is in flight. With no usable baseline, the host waits for recovery rather than queuing full frames every snapshot interval. A keyframe may retry after five seconds only when its channel queue has drained. Its single reassembly slot allows 15 seconds and cannot be evicted by incomplete datagrams. All channels still share the peer connection's congestion and bandwidth limits.
 
 ## Bounded lag compensation
 

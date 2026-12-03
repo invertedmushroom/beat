@@ -1,4 +1,5 @@
 import type { RoomDirectory, RoomInfo, RoomSignal } from './directory';
+import { hasValidRoomCounters } from './roomCounter';
 
 const ROOMS_KEY = 'beat:rooms:v1';
 const SIGNALS_KEY = 'beat:signals:v1';
@@ -131,7 +132,8 @@ export class LocalRoomDirectory implements RoomDirectory {
   }
 
   private readRooms(): RoomInfo[] {
-    return readJson<RoomInfo[]>(ROOMS_KEY, []);
+    const rooms = readJson<RoomInfo[]>(ROOMS_KEY, []);
+    return Array.isArray(rooms) ? rooms.filter(room => room && hasValidRoomCounters(room)) : [];
   }
 
   private writeRooms(rooms: RoomInfo[]): void {

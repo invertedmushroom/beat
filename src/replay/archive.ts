@@ -1,4 +1,5 @@
 import type { EngineSnapshot, Ruleset } from '../engine/protocol';
+import { withoutMigrationState } from '../net/compactSnapshot';
 import { validateRuleset } from '../engine/rulesValidation';
 import { dequantizePosition, quantizePosition, MAX_SNAPSHOT_FRAME_BYTES, SNAPSHOT_PACKET_BYTES, SnapshotDecoder, SnapshotEncoder } from '../net/snapshotCodec';
 
@@ -27,7 +28,9 @@ export class ReplayRecorder {
     if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1 || limits.maxBytes > MAX_REPLAY_BYTES ||
         !Number.isFinite(limits.maxDurationMs) || limits.maxDurationMs < 1 || limits.maxDurationMs > MAX_REPLAY_DURATION_MS) throw new Error('Invalid replay recording limits');
     this.metadata = structuredClone(metadata);
-    this.encoder = new SnapshotEncoder(metadata.ruleset.arena, Math.max(1, Math.min(metadata.ruleset.tickRate * 2, Math.floor(limits.maxDurationMs / 1000 * metadata.ruleset.tickRate))));
+    const tickRate = metadata.ruleset.tickRate;
+    const keyframeTicks = Math.max(1, Math.min(tickRate * 2, Math.floor(limits.maxDurationMs / 1000 * tickRate)));
+    this.encoder = new SnapshotEncoder(metadata.ruleset.arena, keyframeTicks, 3);
   }
 
   record(snapshot: EngineSnapshot, diagnostics?: ReplayDiagnostics): boolean {
@@ -39,7 +42,7 @@ export class ReplayRecorder {
     // Reserve an upper bound for the next frame before encoding: a new
     // checkpoint allows the preceding group to be evicted without breaking ACK dependencies.
     if (current && current.bytes + 2 * MAX_SNAPSHOT_FRAME_BYTES > this.limits.maxBytes) this.encoder.acknowledge(-1);
-    const packets = this.encoder.encode(snapshot);
+    const packets = this.encoder.encode(withoutMigrationState(snapshot));
     if (!packets.length) return false;
     const frame: ReplayFrame = { tick: snapshot.tick, keyframe: new DataView(packets[0].buffer).getUint32(8) === 0xffffffff, packets,
       diagnostics: diagnostics ? { ...diagnostics, predictedPosition: diagnostics.predictedPosition ? { ...diagnostics.predictedPosition } : undefined } : undefined };

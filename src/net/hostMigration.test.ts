@@ -4,6 +4,10 @@ import type { EngineSnapshot } from '../engine/protocol';
 import type { RoomDirectory, RoomInfo, RoomPeerCandidate } from '../rooms/directory';
 import { ELECTION_BACKOFF_SLOT_MS, HostMigrationCoordinator, rankSuccessorCandidates } from './hostMigration';
 import { SnapshotDecoder, SnapshotEncoder } from './snapshotCodec';
+import { Identity, Timestamp } from 'spacetimedb';
+import { toRoomInfo } from '../rooms/spacetimeDirectory';
+import { readRoomCounter } from '../rooms/roomCounter';
+import { decodeHostMessage, encodeMessage } from './messages';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -69,6 +73,39 @@ function makeSnapshot(tick: number): EngineSnapshot {
 }
 
 describe('deterministic host election & HostMigrationCoordinator', () => {
+  it('preserves adjacent u64 leases from a database row through welcome, election, and snapshot fencing', () => {
+    const previous = 1n << 53n;
+    const lease = previous + 1n;
+    const rules = createDefaultRuleset();
+    const room = toRoomInfo({
+      ...makeRoom(), hostIdentity: new Identity(1n), epoch: lease, fencingToken: lease, freezeTick: 10,
+      createdAt: Timestamp.UNIX_EPOCH, lastHeartbeat: Timestamp.UNIX_EPOCH, migratingSince: Timestamp.UNIX_EPOCH,
+    });
+    const welcome = decodeHostMessage(encodeMessage({ type: 'welcome', snapshotWireVersion: 4, playerId: 'player', ruleset: rules, room }));
+    if (welcome?.type !== 'welcome') throw new Error('Invalid welcome');
+    expect(welcome.room.fencingToken).toBe('9007199254740993');
+    const onFencingToken = vi.fn();
+    const initiateHostMigration = vi.fn();
+    const coordinator = new HostMigrationCoordinator({
+      roomId: room.roomId, localPeerId: room.hostPeerId, isHost: false,
+      initialEpoch: previous.toString(), initialFencingToken: previous.toString(),
+      directory: { initiateHostMigration } as unknown as RoomDirectory,
+      callbacks: { getCurrentTick: () => 10, getTelemetry: () => makeCandidate({}), onFencingToken },
+    });
+    coordinator.onRoomUpdated(welcome.room);
+    expect(onFencingToken).toHaveBeenCalledWith(lease.toString());
+    void coordinator.triggerVoluntaryHandoff('test');
+    expect(initiateHostMigration).toHaveBeenCalledWith(room.roomId, 10, lease.toString());
+    const receiver = new SnapshotDecoder(rules.arena, readRoomCounter(coordinator.fencingToken()));
+    for (const token of [previous, lease]) {
+      const [packet] = new SnapshotEncoder(rules.arena, 60, 4, token).encode(makeSnapshot(10));
+      expect(receiver.receive(packet.buffer as ArrayBuffer).ackTick).toBe(token === lease ? 10 : undefined);
+    }
+    expect(() => readRoomCounter(Number(lease))).toThrow(RangeError);
+    expect(readRoomCounter('18446744073709551615')).toBe((1n << 64n) - 1n);
+    expect(() => readRoomCounter('18446744073709551616')).toThrow(RangeError);
+    coordinator.dispose();
+  });
   it('ranks candidates deterministically by freshness, desktop/battery, RTT, join order, and peerId', () => {
     const candidates = [
       makeCandidate({ peerId: 'pending-fresh', state: 'pending', highestAckedTick: 999 }),
@@ -260,8 +297,8 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
 
   it('drops zombie-host binary snapshots with stale fencing tokens and cleanly resets baselines on new epochs', () => {
     const rules = createDefaultRuleset();
-    const oldHostEncoder = new SnapshotEncoder(rules.arena, 60, 3, 1);
-    const newHostEncoder = new SnapshotEncoder(rules.arena, 60, 3, 2);
+    const oldHostEncoder = new SnapshotEncoder(rules.arena, 60, 4, 1);
+    const newHostEncoder = new SnapshotEncoder(rules.arena, 60, 4, 2);
     const decoder = new SnapshotDecoder(rules.arena, 1);
 
     // Old host delivers ticks 100..102 under fencing token 1.
@@ -279,15 +316,22 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     expect(decoder.receive(zombie103[0].buffer as ArrayBuffer)).toEqual({});
   });
 
-  it('carries full 64-bit fencing tokens past 255 across fragmented packets while keeping token-0 24-byte headers', () => {
-    const rules = createDefaultRuleset();
-    const legacyReplayEncoder = new SnapshotEncoder(rules.arena, 60, 3, 0);
-    const replayPkts = legacyReplayEncoder.encode(makeSnapshot(1));
-    expect(replayPkts[0][3]).toBe(0); // Unfenced / replay packets retain exact 24-byte header (flags === 0).
+  it('requires v4 for live packets even in a room with lease zero', () => {
+    const arena = createDefaultRuleset().arena;
+    const receiver = new SnapshotDecoder(arena, 0, 4);
+    const snapshot = makeSnapshot(1);
+    const [archive] = new SnapshotEncoder(arena, 60, 3).encode(snapshot);
+    expect(receiver.receive(archive.buffer as ArrayBuffer)).toEqual({});
+    const [live] = new SnapshotEncoder(arena, 60).encode(snapshot);
+    expect(new DataView(live.buffer).getBigUint64(24)).toBe(0n);
+    expect(receiver.receive(live.buffer as ArrayBuffer).ackTick).toBe(1);
+  });
 
-    const enc255 = new SnapshotEncoder(rules.arena, 60, 3, 255);
-    const enc256 = new SnapshotEncoder(rules.arena, 60, 3, 256);
-    const encHigh64 = new SnapshotEncoder(rules.arena, 60, 3, 0x1_0000_0001n);
+  it('carries full 64-bit fencing tokens past 255 across fragmented packets', () => {
+    const rules = createDefaultRuleset();
+    const enc255 = new SnapshotEncoder(rules.arena, 60, 4, 255);
+    const enc256 = new SnapshotEncoder(rules.arena, 60, 4, 256);
+    const encHigh64 = new SnapshotEncoder(rules.arena, 60, 4, 0x1_0000_0001n);
     const decoder = new SnapshotDecoder(rules.arena, 255);
 
     const p255 = enc255.encode(makeSnapshot(10));
@@ -323,7 +367,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     expect(decodedBusy?.projectiles).toHaveLength(120);
     expect(decoder.fencingTokenWatermark()).toBe(0x1_0000_0001n);
 
-    const encLower64 = new SnapshotEncoder(rules.arena, 60, 3, 0x1_0000_0000n);
+    const encLower64 = new SnapshotEncoder(rules.arena, 60, 4, 0x1_0000_0000n);
     const stale64 = encLower64.encode(makeSnapshot(21));
     expect(decoder.receive(stale64[0].buffer as ArrayBuffer)).toEqual({});
   });

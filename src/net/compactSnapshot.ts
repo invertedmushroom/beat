@@ -2,6 +2,16 @@ import type { EngineSnapshot } from '../engine/protocol';
 
 export type NetworkSnapshot = Omit<EngineSnapshot, 'mechanicTraces' | 'aiTraces'>;
 
+export function withoutMigrationState(snapshot: EngineSnapshot): EngineSnapshot {
+  const frame = { ...snapshot };
+  delete frame.combat;
+  return {
+    ...frame,
+    players: frame.players.map(({ peerId: _peer, generation: _generation, ...player }) => player),
+    projectiles: frame.projectiles.map(({ flight: _flight, ...shot }) => shot),
+  };
+}
+
 export function toNetworkSnapshot(snapshot: EngineSnapshot): NetworkSnapshot {
   const networkSnapshot: Partial<EngineSnapshot> = { ...snapshot };
   delete networkSnapshot.mechanicTraces;
@@ -26,14 +36,17 @@ const status: Shape = { id: 'string', name: 'string', color: 'string', tags: [{ 
   movementMultiplier: { optional: 'number' }, damageDealtMultiplier: { optional: 'number' }, damageTakenMultiplier: { optional: 'number' } };
 const resource: Shape = { id: 'string', name: 'string', color: 'string', value: 'number', max: 'number' };
 const player: Shape = {
-  playerId: 'string', displayName: 'string', x: 'number', y: 'number', vx: 'number', vy: 'number', hue: 'number', hp: 'number', maxHp: 'number',
+  playerId: 'string', peerId: { optional: 'string' }, generation: { optional: 'number' }, displayName: 'string', x: 'number', y: 'number', vx: 'number', vy: 'number', hue: 'number', hp: 'number', maxHp: 'number',
   alive: 'boolean', respawnTick: 'number', slotCooldownTicks: [{ $: 'number' }], lastUsedSlot: 'number', aimDx: 'number', aimDy: 'number',
   facingDx: 'number', facingDy: 'number', role: 'string', team: 'string', lastInputSequence: 'number', statuses: [status], resources: [resource],
   jumpHeld: { optional: 'boolean' },
   status: { optional: { slowMultiplier: 'number', slowTicks: 'number', slowColor: 'string' } },
   charging: { optional: { slot: 'number', abilityId: 'string', chargeTicks: 'number', maxTicks: 'number', ratio: 'number', aimDx: 'number', aimDy: 'number' } },
 };
+const combatCast: Shape = { dx: 'number', dy: 'number', damage: 'number', range: 'number', rewindTicks: 'number', hitBodies: [{ $: 'string' }] };
 const snapshotShape: Shape = {
+  combat: { optional: { rewind: { optional: { frames: [{ tick: 'number', poses: [{ playerId: 'string', x: 'number', y: 'number', alive: 'boolean', generation: 'number' }] }] } },
+    melees: [{ ...combatCast, effectId: 'string', ownerId: 'string', abilityId: 'string', startedTick: 'number', radius: 'number', hitPlayers: [{ $: 'string' }] }] } },
   tick: 'number', nowMs: 'number', rulesetId: 'string',
   match: { optional: { elapsedTicks: 'number', remainingTicks: 'number', durationTicks: 'number', scoreLimit: 'number', finished: 'boolean',
     winnerTeamId: { optional: 'string' }, teams: [{ id: 'string', name: 'string', color: 'string', score: 'number' }] } },
@@ -42,7 +55,7 @@ const snapshotShape: Shape = {
     radius: 'number', color: 'string', activeZoneId: { optional: 'string' }, lastScoredTeamId: { optional: 'string' }, scoreCooldownTicks: 'number',
     controllingTeamId: { optional: 'string' }, contestProgress: { optional: 'number' },
     zones: [{ zoneId: 'string', team: 'string', x: 'number', y: 'number', radius: 'number', points: 'number', color: 'string' }] }],
-  projectiles: [{ projectileId: 'string', ownerId: 'string', abilityId: 'string', x: 'number', y: 'number', radius: 'number', color: 'string' }],
+  projectiles: [{ flight: { optional: { ...combatCast, ageTicks: 'number', traveled: 'number' } }, projectileId: 'string', ownerId: 'string', abilityId: 'string', x: 'number', y: 'number', radius: 'number', color: 'string' }],
   physicsBodies: [{ bodyId: 'string', ownerId: { optional: 'string' }, sourceAbilityId: { optional: 'string' }, x: 'number', y: 'number', vx: 'number', vy: 'number', radius: 'number', color: 'string', remainingTicks: 'number' }],
   constraints: [{ constraintId: 'string', kind: 'string', targetId: 'string', ownerId: { optional: 'string' }, sourceAbilityId: { optional: 'string' }, anchorBodyId: { optional: 'string' }, anchorX: 'number', anchorY: 'number', length: 'number', color: 'string', remainingTicks: 'number' }],
   effects: [{ effectId: 'string', kind: 'string', x: 'number', y: 'number', radius: 'number', color: 'string', ageTicks: 'number', lifetimeTicks: 'number' }],

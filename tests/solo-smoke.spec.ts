@@ -1,3 +1,4 @@
+import type * as LocalDirectoryModule from '../src/rooms/localDirectory';
 import { expect, type Page, test } from '@playwright/test';
 
 test('solo mode initializes Rapier and advances snapshots without console noise', async ({ page }) => {
@@ -815,6 +816,64 @@ test('mobile client returns to menu when host leaves', async ({ context, page: h
   await expect(client.locator('#menu-view')).toBeVisible();
   await expect.poll(async () => client.evaluate(() => window.__BEAT_SNAPSHOT__ === undefined)).toBeTruthy();
   await expect(roomRow).toHaveCount(0);
+});
+
+test('host handoff preserves actor ownership and resolves an in-flight melee at a wide lease', async ({ context, page: host }) => {
+  test.setTimeout(60_000);
+  // Drive the two directory transitions locally while the workers and WebRTC channels run normally.
+  await context.route('**/src/rooms/directoryFactory.ts*', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: "import { LocalRoomDirectory } from '/src/rooms/localDirectory.ts'; export function createRoomDirectory() { return { directory: new LocalRoomDirectory(), label: 'local' }; }",
+  }));
+  await host.goto('/');
+  await host.locator('#display-name').fill('Original');
+  await openAdvancedJson(host);
+  await host.locator('#rules-json').evaluate(node => {
+    const textarea = node as HTMLTextAreaElement;
+    const rules = JSON.parse(textarea.value);
+    rules.obstacles = [];
+    Object.assign(rules.abilities.find((a: { id: string }) => a.id === 'arc-slash'), { windupTicks: 110, range: 60, arcDegrees: 360 });
+    textarea.value = JSON.stringify(rules);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await applyAndCloseWorkbench(host);
+  await host.getByRole('button', { name: 'Host', exact: true }).click();
+  const successor = await context.newPage();
+  const follower = await context.newPage();
+  for (const [page, name] of [[successor, 'Successor'], [follower, 'Follower']] as const) {
+    await page.goto('/');
+    await page.locator('#display-name').fill(name);
+    await page.locator('.room-row').click();
+    await page.waitForFunction(displayName => window.__BEAT_SNAPSHOT__?.players.some(p => p.displayName === displayName), name);
+  }
+  const roster = () => successor.evaluate(() => window.__BEAT_SNAPSHOT__?.players.map(p => [p.displayName, p.playerId]).sort());
+  await expect.poll(roster).toHaveLength(3);
+  const before = await roster();
+  await host.locator('.skill-slot[data-slot="1"]').click();
+  await successor.waitForFunction(() => window.__BEAT_SNAPSHOT__?.combat?.melees.length === 1);
+  const hp = () => successor.evaluate(() => window.__BEAT_SNAPSHOT__?.players.find(p => p.displayName === 'Successor')?.hp);
+  const hpBefore = await hp();
+  const changeDirectory = async (status: 'migrating' | 'open') => successor.evaluate(async status => {
+    const modulePath = '/src/rooms/localDirectory.ts';
+    const { LocalRoomDirectory } = await import(modulePath) as typeof LocalDirectoryModule;
+    const directory = new LocalRoomDirectory();
+    try {
+      const room = directory.listRooms()[0];
+      const token = status === 'migrating' ? '9007199254740992' : '9007199254740993';
+      const hostPeerId = status === 'migrating' ? room.hostPeerId : sessionStorage.getItem('beat:peer-id:v1')!;
+      directory.advertiseRoom({ ...room, hostPeerId, status, epoch: token, fencingToken: token });
+    } finally { directory.destroy(); }
+  }, status);
+  await changeDirectory('migrating');
+  await expect(host.locator('#status-line')).toContainText('migrating');
+  await changeDirectory('open');
+  await successor.waitForFunction(() => window.__BEAT_NET_STATS__?.role === 'host' && window.__BEAT_NET_STATS__?.peers === 2);
+  await expect.poll(hp).toBeLessThan(hpBefore!);
+  const sequence = () => successor.evaluate(() => window.__BEAT_SNAPSHOT__?.players.find(p => p.displayName === 'Follower')?.lastInputSequence);
+  const last = await sequence();
+  await follower.keyboard.press('KeyD');
+  await expect.poll(sequence).toBeGreaterThan(last!);
+  expect(await roster()).toEqual(before);
 });
 
 test('client reload rejoins the reserved player slot', async ({ context, page: host }) => {

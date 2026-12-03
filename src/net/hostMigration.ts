@@ -1,5 +1,7 @@
 import type { PeerTelemetry, RoomDirectory, RoomInfo, RoomPeerCandidate } from '../rooms/directory';
 
+import { readRoomCounter, wireRoomCounter, type RoomCounter } from '../rooms/roomCounter';
+
 export const ELECTION_BACKOFF_SLOT_MS = 1_500;
 export const TELEMETRY_INTERVAL_MS = 2_000;
 
@@ -29,7 +31,7 @@ export function rankSuccessorCandidates(peers: readonly RoomPeerCandidate[]): Ro
 export type HostMigrationCallbacks = {
   getCurrentTick: () => number;
   getTelemetry: () => PeerTelemetry;
-  onFencingToken?: (fencingToken: number) => void;
+  onFencingToken?: (fencingToken: RoomCounter) => void;
   onFreeze?: (freezeTick: number) => void;
   onPromotedToHost?: (room: RoomInfo) => void | Promise<void>;
   onFollowNewHost?: (room: RoomInfo) => void | Promise<void>;
@@ -42,8 +44,8 @@ export type HostMigrationOptions = {
   roomId: string;
   localPeerId: string;
   isHost: boolean;
-  initialEpoch?: number;
-  initialFencingToken?: number;
+  initialEpoch?: RoomCounter;
+  initialFencingToken?: RoomCounter;
   callbacks: HostMigrationCallbacks;
 };
 
@@ -53,12 +55,12 @@ export type HostMigrationOptions = {
  * mobile background handoff.
  */
 export class HostMigrationCoordinator {
-  private currentEpoch: number;
-  private maxObservedFencingToken: number;
-  private ownedHostFencingToken?: number;
+  private currentEpoch: bigint;
+  private maxObservedFencingToken: bigint;
+  private ownedHostFencingToken?: bigint;
   private isHost: boolean;
   private lastHostPeerId?: string;
-  private migratingEpoch?: number;
+  private migratingEpoch?: bigint;
   private pendingElection?: RoomInfo;
   private latestPeers: RoomPeerCandidate[] = [];
   private electionTimer?: number;
@@ -81,8 +83,8 @@ export class HostMigrationCoordinator {
   };
 
   constructor(private readonly options: HostMigrationOptions) {
-    this.currentEpoch = options.initialEpoch ?? 1;
-    this.maxObservedFencingToken = options.initialFencingToken ?? 1;
+    this.currentEpoch = readRoomCounter(options.initialEpoch ?? 1);
+    this.maxObservedFencingToken = readRoomCounter(options.initialFencingToken ?? 1);
     this.isHost = options.isHost;
     if (options.isHost) {
       this.ownedHostFencingToken = this.maxObservedFencingToken;
@@ -107,12 +109,12 @@ export class HostMigrationCoordinator {
     this.bindLifecycleListeners();
   }
 
-  fencingToken(): number {
-    return this.maxObservedFencingToken;
+  fencingToken(): RoomCounter {
+    return wireRoomCounter(this.maxObservedFencingToken);
   }
 
-  epoch(): number {
-    return this.currentEpoch;
+  epoch(): RoomCounter {
+    return wireRoomCounter(this.currentEpoch);
   }
 
   /** Directly process a room update (also invoked by directory subscription). */
@@ -120,12 +122,13 @@ export class HostMigrationCoordinator {
     if (this.disposed || room.roomId !== this.options.roomId) return;
     if (peers) this.latestPeers = [...peers];
 
-    const nextEpoch = room.epoch ?? this.currentEpoch;
-    const nextToken = room.fencingToken ?? this.maxObservedFencingToken;
+    const nextEpoch = readRoomCounter(room.epoch ?? this.currentEpoch);
+    const nextToken = readRoomCounter(room.fencingToken ?? this.maxObservedFencingToken);
+    if (nextToken < this.maxObservedFencingToken || nextEpoch < this.currentEpoch) return;
 
     if (nextToken > this.maxObservedFencingToken) {
       this.maxObservedFencingToken = nextToken;
-      this.options.callbacks.onFencingToken?.(nextToken);
+      this.options.callbacks.onFencingToken?.(wireRoomCounter(nextToken));
     }
 
     const wasHost = this.isHost;
@@ -149,7 +152,7 @@ export class HostMigrationCoordinator {
     }
 
     if (room.status === 'migrating') {
-      this.currentEpoch = Math.max(this.currentEpoch, nextEpoch);
+      this.currentEpoch = nextEpoch;
       if (this.migratingEpoch === nextEpoch) return;
       this.migratingEpoch = nextEpoch;
       this.clearElectionTimer();
@@ -167,7 +170,7 @@ export class HostMigrationCoordinator {
     this.clearElectionTimer();
 
     if (nextEpoch > this.currentEpoch || wasMigrating || hostChanged) {
-      this.currentEpoch = Math.max(this.currentEpoch, nextEpoch);
+      this.currentEpoch = nextEpoch;
       if (isNowHost && !wasHost) {
         this.isHost = true;
         this.ownedHostFencingToken = nextToken;
@@ -186,12 +189,12 @@ export class HostMigrationCoordinator {
 
   async triggerVoluntaryHandoff(reason: string): Promise<void> {
     if (this.disposed || !this.isHost || this.voluntaryHandoffInFlight) return;
-    if (!this.options.directory.initiateHostMigration) return;
+    if (!this.options.directory.initiateHostMigration || this.ownedHostFencingToken === undefined) return;
     this.voluntaryHandoffInFlight = true;
     const finalTick = this.options.callbacks.getCurrentTick();
     this.options.callbacks.onLog?.(`initiating voluntary host handoff (${reason}) at tick ${finalTick}`);
     try {
-      await this.options.directory.initiateHostMigration(this.options.roomId, finalTick, this.ownedHostFencingToken);
+      await this.options.directory.initiateHostMigration(this.options.roomId, finalTick, wireRoomCounter(this.ownedHostFencingToken));
     } catch (error: unknown) {
       this.voluntaryHandoffInFlight = false;
       this.options.callbacks.onLog?.(`voluntary host handoff failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -218,11 +221,11 @@ export class HostMigrationCoordinator {
     if (localRank === -1) return;
     this.pendingElection = undefined;
 
-    const targetEpoch = room.epoch ?? this.currentEpoch;
+    const targetEpoch = readRoomCounter(room.epoch ?? this.currentEpoch);
     const attempt = async () => {
       if (this.disposed || this.migratingEpoch !== targetEpoch) return;
       try {
-        await this.options.directory.claimHostAuthority?.(this.options.roomId, this.options.localPeerId, targetEpoch);
+        await this.options.directory.claimHostAuthority?.(this.options.roomId, this.options.localPeerId, wireRoomCounter(targetEpoch));
       } catch (error: unknown) {
         this.options.callbacks.onLog?.(`host claim deferred: ${error instanceof Error ? error.message : String(error)}`);
       }

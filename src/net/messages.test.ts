@@ -24,8 +24,12 @@ function roomInfo(overrides: Partial<RoomInfo> = {}): RoomInfo {
 
 describe('net message decoding guards', () => {
   it('accepts valid client hello and rejects blank display names', () => {
-    expect(decodeClientMessage(encodeMessage({ type: 'hello', displayName: 'Player' }))).toEqual({ type: 'hello', displayName: 'Player' });
-    expect(decodeClientMessage(JSON.stringify({ type: 'hello', displayName: '' }))).toBeUndefined();
+    const hello = { type: 'hello', displayName: 'Player', snapshotWireVersion: 4 } as const;
+    expect(decodeClientMessage(encodeMessage(hello))).toEqual(hello);
+    expect(decodeClientMessage(JSON.stringify({ ...hello, displayName: '' }))).toBeUndefined();
+    for (const snapshotWireVersion of [undefined, 3, 5]) {
+      expect(decodeClientMessage(JSON.stringify({ ...hello, snapshotWireVersion }))).toBeUndefined();
+    }
   });
 
   it('accepts client leave messages', () => {
@@ -76,17 +80,20 @@ describe('net message decoding guards', () => {
     const ruleset = createDefaultRuleset();
     const welcome = {
       type: 'welcome' as const,
+      snapshotWireVersion: 4,
       playerId: 'player_1',
       room: roomInfo(),
       ruleset,
     };
     expect(decodeHostMessage(JSON.stringify(welcome))).toEqual(welcome);
+    expect(decodeHostMessage(JSON.stringify({ ...welcome, snapshotWireVersion: 3 }))).toBeUndefined();
   });
 
   it('rejects welcome messages when room payload is malformed', () => {
     const ruleset = createDefaultRuleset();
     const malformed = {
       type: 'welcome',
+      snapshotWireVersion: 4,
       playerId: 'player_1',
       room: {
         ...roomInfo(),

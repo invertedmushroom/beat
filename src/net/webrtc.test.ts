@@ -54,9 +54,9 @@ it('paces the actual input channel, preserves coalesced skill events, and cancel
     inputChannel.onopen!();
     expect(control.sent.filter((message) => typeof message === 'string' && JSON.parse(message).type === 'hello')
       .map((message) => JSON.parse(message as string))).toContainEqual({ type: 'hello', displayName: 'Client',
-        snapshotProtocol: 1, snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 });
+        snapshotWireVersion: 4 });
     const ruleset = createDefaultRuleset();
-    control.onmessage!({ data: JSON.stringify({ type: 'welcome', playerId: 'local', room, ruleset }) });
+    control.onmessage!({ data: JSON.stringify({ type: 'welcome', snapshotWireVersion: 4, playerId: 'local', room, ruleset }) });
     now = 1_045;
     control.onmessage!({ data: JSON.stringify({ type: 'pong', sentAtMs: 1_000, receivedAtMs: 51_020, serverSentAtMs: 51_025,
       timing: { tick: 30, nextTickAtMs: 51_100, intervalMs: 1_000 / 30 } }) });
@@ -87,7 +87,7 @@ it('paces the actual input channel, preserves coalesced skill events, and cancel
   } finally { session.destroy(); }
 });
 
-it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and pushes only phase changes', async () => {
+it('shares host preparation, bounds reliable keyframes, and pushes only phase changes', async () => {
   vi.useFakeTimers();
   let now = 100;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -130,8 +130,7 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
       const peer = { control: new Channel('beat-control'), snapshots: new Channel('beat-snapshot'), keyframes: new Channel('beat-keyframe') };
       peers.push(peer);
       for (const channel of Object.values(peer)) connection.ondatachannel!({ channel });
-      peer.control.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: `Client-${i}`, snapshotProtocol: 1,
-        ...(i === 0 ? { snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 } : i === 1 ? { snapshotCodecVersion: 2 } : {}) }) });
+      peer.control.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: `Client-${i}`, snapshotWireVersion: 4 }) });
       peer.control.onmessage!({ data: '{"type":"snapshot-ack","tick":-1}' });
     }
     let reads = 0;
@@ -140,16 +139,13 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
       get players() { reads++; return []; }, objectives: [], projectiles: [], physicsBodies: [], constraints: [], effects: [], combatTexts: [], mechanicTraces: [], aiTraces: [] };
     host.broadcastSnapshot(frame);
     expect(reads).toBe(1);
-    expect(peers[0].keyframes.sent).toHaveLength(1);
-    expect(peers[0].snapshots.sent).toHaveLength(0);
-    expect((peers[0].keyframes.sent[0] as Uint8Array)[2]).toBe(3);
-    expect((peers[1].keyframes.sent[0] as Uint8Array)[2]).toBe(2);
-    expect((peers[2].snapshots.sent[0] as Uint8Array)[2]).toBe(1);
-    const v3Packet = peers[0].keyframes.sent[0] as Uint8Array;
-    expect(v3Packet[3]).toBe(1); // HEADER_FLAG_FENCING_U64
-    expect(new DataView(v3Packet.buffer, v3Packet.byteOffset, v3Packet.byteLength).getBigUint64(24, false)).toBe(7n);
-    expect((peers[1].keyframes.sent[0] as Uint8Array)[3]).toBe(0);
-    expect((peers[2].snapshots.sent[0] as Uint8Array)[3]).toBe(0);
+    for (const peer of peers) {
+      expect(peer.keyframes.sent).toHaveLength(1);
+      expect(peer.snapshots.sent).toHaveLength(0);
+      const packet = peer.keyframes.sent[0] as Uint8Array;
+      expect(packet[2]).toBe(4);
+      expect(new DataView(packet.buffer, packet.byteOffset, packet.byteLength).getBigUint64(24)).toBe(7n);
+    }
     now = 200;
     host.broadcastSnapshot({ ...frame, tick: 2 });
     expect(peers[0].keyframes.sent).toHaveLength(1);
@@ -178,6 +174,9 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
     peers[0].snapshots.bufferedAmount = 0;
     host.broadcastSnapshot({ ...frame, tick: 70 });
     expect(peers[0].snapshots.sent).toHaveLength(7);
+    peers[0].keyframes.close();
+    host.broadcastSnapshot({ ...frame, tick: 140 });
+    expect(peers[0].snapshots.sent).toHaveLength(8);
     const notices = () => peers[0].control.sent.filter((message) => typeof message === 'string' && JSON.parse(message).type === 'timing');
     deliverTiming!({ tick: 2, nextTickAtMs: 1_000 + 1_000 / 30, intervalMs: 1_000 / 30 });
     expect(notices()).toHaveLength(0);
@@ -209,7 +208,7 @@ it('carries peer-to-player roster through promotion and reclaims restored actors
 
   let deliverSignal!: (signal: RoomSignal) => void;
   const sentSignals: RoomSignal[] = [];
-  const closedCalls: Array<{ roomId: string; fencingToken?: number }> = [];
+  const closedCalls: Array<{ roomId: string; fencingToken?: RoomInfo['fencingToken'] }> = [];
   const room: RoomInfo = {
     roomId: 'room-mig',
     hostPeerId: 'peer-cand',
@@ -285,17 +284,16 @@ it('carries peer-to-player roster through promotion and reclaims restored actors
     connections[0].ondatachannel!({ channel: followerControl });
     connections[0].ondatachannel!({ channel: followerInput });
     followerControl.onmessage!({
-      data: JSON.stringify({ type: 'hello', displayName: 'Follower', snapshotProtocol: 1, snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 }),
+      data: JSON.stringify({ type: 'hello', displayName: 'Follower', snapshotWireVersion: 4 }),
     });
 
     // Must reclaim existing restored actor without creating a duplicate via engine.addPlayer!
     expect(addPlayer).not.toHaveBeenCalled();
-    const welcome = JSON.parse(followerControl.sent[0] as string) as { type: string; playerId: string; room: RoomInfo; peerPlayers: Record<string, string> };
+    const welcome = JSON.parse(followerControl.sent[0] as string) as { type: string; playerId: string; room: RoomInfo; snapshotWireVersion: number };
     expect(welcome.type).toBe('welcome');
     expect(welcome.playerId).toBe('player-follower');
     expect(welcome.room.playerCount).toBe(3);
-    expect(welcome.peerPlayers['peer-follower']).toBe('player-follower');
-    expect(welcome.peerPlayers['peer-cand']).toBe('player-cand');
+    expect(welcome.snapshotWireVersion).toBe(4);
 
     // Reclaimed follower's stale sequence (<= 42) is ignored, while new sequence 43 routes to restored playerId.
     const baseInput = { moveX: 1, moveY: 0, aimDx: 1, aimDy: 0, castSlots: [], slotPresses: [], slotReleases: [], sampledAtMs: 100 };

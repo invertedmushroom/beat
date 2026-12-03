@@ -2,6 +2,8 @@ import { DbConnection, tables, type SubscriptionHandle } from '../module_binding
 import type { HostedRoom, HostedRoomPeer, HostedRoomSignal } from '../module_bindings/types';
 import type { PeerTelemetry, RoomDirectory, RoomInfo, RoomPeerCandidate, RoomSignal, RoomStatus, SignalKind } from './directory';
 
+import { readRoomCounter, wireRoomCounter, type RoomCounter } from './roomCounter';
+
 const TOKEN_KEY_PREFIX = 'beat:stdb-token:';
 const ROOM_TTL_MS = 10_000;
 const MIGRATING_ROOM_TTL_MS = 14_000;
@@ -45,7 +47,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     roomId: string,
     playerCount: number,
     status: RoomStatus,
-    fencingToken: number,
+    fencingToken: RoomCounter,
     currentTick: number,
   ): Promise<void> {
     await this.withConnection((connection) =>
@@ -53,7 +55,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         roomId,
         playerCount,
         status,
-        fencingToken: BigInt(Math.max(1, Math.floor(fencingToken))),
+        fencingToken: readRoomCounter(fencingToken),
         currentTick: Math.max(0, Math.floor(currentTick)),
       }),
     );
@@ -78,7 +80,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     });
   }
 
-  async closeRoom(roomId: string, fencingToken?: number): Promise<void> {
+  async closeRoom(roomId: string, fencingToken?: RoomCounter): Promise<void> {
     const token = toReducerToken(fencingToken ?? this.hostedRooms.get(roomId)?.fencingToken);
     this.hostedRooms.delete(roomId);
     await this.withConnection((connection) => connection.reducers.closeHostedRoom({ roomId, fencingToken: token }));
@@ -159,7 +161,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     );
   }
 
-  async initiateHostMigration(roomId: string, finalTick: number, fencingToken?: number): Promise<void> {
+  async initiateHostMigration(roomId: string, finalTick: number, fencingToken?: RoomCounter): Promise<void> {
     const token = toReducerToken(fencingToken ?? this.hostedRooms.get(roomId)?.fencingToken);
     await this.withConnection((connection) =>
       connection.reducers.initiateHostMigration({
@@ -171,12 +173,12 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     this.hostedRooms.delete(roomId);
   }
 
-  async claimHostAuthority(roomId: string, newHostPeerId: string, expectedEpoch: number): Promise<void> {
+  async claimHostAuthority(roomId: string, newHostPeerId: string, expectedEpoch: RoomCounter): Promise<void> {
     await this.withConnection((connection) =>
       connection.reducers.claimHostAuthority({
         roomId,
         newHostPeerId,
-        expectedEpoch: BigInt(Math.max(0, Math.floor(expectedEpoch))),
+        expectedEpoch: readRoomCounter(expectedEpoch),
       }),
     );
   }
@@ -520,7 +522,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
   }
 }
 
-function toRoomInfo(row: HostedRoom): RoomInfo {
+export function toRoomInfo(row: HostedRoom): RoomInfo {
   return {
     roomId: row.roomId,
     hostPeerId: row.hostPeerId,
@@ -533,8 +535,8 @@ function toRoomInfo(row: HostedRoom): RoomInfo {
     maxPlayers: row.maxPlayers,
     transport: 'webrtc',
     status: toRoomStatus(row.status),
-    epoch: Number(row.epoch),
-    fencingToken: Number(row.fencingToken),
+    epoch: wireRoomCounter(row.epoch),
+    fencingToken: wireRoomCounter(row.fencingToken),
     freezeTick: row.freezeTick,
     migratingSince: Number(row.migratingSince.toMillis()),
     createdAt: Number(row.createdAt.toMillis()),
@@ -603,8 +605,8 @@ function activeRooms(rooms: RoomInfo[]): RoomInfo[] {
     .sort(compareRooms);
 }
 
-function toReducerToken(token: number | undefined): bigint {
-  return BigInt(Math.max(1, Math.floor(token ?? 1)));
+function toReducerToken(token: RoomCounter | undefined): bigint {
+  return readRoomCounter(token ?? 1);
 }
 
 function compareRooms(a: RoomInfo, b: RoomInfo): number {
