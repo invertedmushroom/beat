@@ -199,6 +199,16 @@ Each binary message is at most **1,000 bytes**, including a 24-byte versioned he
 
 V2 keyframes use `beat-keyframe`, a reliable ordered channel separate from control and ordinary deltas. After processing welcome and creating its decoder, the client sends `snapshot-ack: -1` to enable initial keyframe delivery, preventing cross-channel ordering from delivering the keyframe before welcome. Each peer has at most one outstanding keyframe. Deltas continue against a usable acknowledged baseline while a periodic keyframe is in flight. With no usable baseline, the host waits for recovery rather than queuing full frames every snapshot interval. A keyframe may retry after five seconds only when its channel queue has drained. Its single reassembly slot allows 15 seconds and cannot be evicted by incomplete datagrams. All channels still share the peer connection's congestion and bandwidth limits. V1 retains unreliable keyframes; legacy JSON snapshots retain their original size behavior.
 
+## Bounded lag compensation
+
+`src/engine/lagCompensation.ts` maintains a 64-tick authoritative `PoseHistoryBuffer` inside `src/engine/worker.ts`, recording every player's post-step position, life state, and monotonic respawn `generation`.
+
+- `HostSession` forwards each remote peer's host-measured WebRTC ICE RTT (`RTCPeerConnection.getStats()`) to the worker via `set-player-latency`. Local host players and NPCs receive `0 ms` rewind.
+- When a remote player spawns a projectile or melee attack, the worker captures a bounded rewind window `clamp(rttMs / 2 + 2 * tickIntervalMs, 0, 150) ms` in fractional simulation ticks.
+- Projectile segment hits and melee arc hits reconstruct enemy poses at `tick - rewindTicks`, enforcing two safety guards:
+  1. **Respawn generation continuity:** any pose whose `generation` differs from the target's active generation (or straddles a death/respawn) is rejected, preventing delayed shots from damaging freshly respawned players or interpolating across spawn teleports.
+  2. **Static obstacle line-of-sight:** exact slab-method segment vs. AABB checks reject compensated hits blocked by static walls or arena bounds.
+
 ## Local input prediction
 
 The host attempts a snapshot for every worker tick. Per-peer tick guards coalesce

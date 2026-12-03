@@ -49,6 +49,10 @@ export class EngineClient {
     this.post({ type: 'input', playerId, input });
   }
 
+  setPlayerLatency(playerId: string, rttMs: number): void {
+    this.post({ type: 'set-player-latency', playerId, rttMs });
+  }
+
   setPaused(paused: boolean): void {
     this.post({ type: 'set-paused', paused });
   }

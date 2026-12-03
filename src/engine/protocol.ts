@@ -672,6 +672,7 @@ export type EngineCommand =
   | { type: 'add-player'; player: PlayerSpawn }
   | { type: 'remove-player'; playerId: string }
   | { type: 'input'; playerId: string; input: PlayerInput }
+  | { type: 'set-player-latency'; playerId: string; rttMs: number }
   | { type: 'set-paused'; paused: boolean }
   | { type: 'reset-objectives' }
   | { type: 'clear-trace' }

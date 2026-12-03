@@ -3,6 +3,13 @@ import { initializeRapier as prepareRapier } from './rapier';
 import { canStartCharge, chargeRatio, scaleAbilityForCharge } from './charge';
 import { spawnPointForIndex } from './defaultRules';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from './playerMovement';
+import {
+  computeRewindTicks,
+  computeShooterRewindMs,
+  PoseHistoryBuffer,
+  resolveCompensatedMeleeHits,
+  resolveCompensatedProjectileHit,
+} from './lagCompensation';
 import type {
   Ability,
   AbilityEffect,
@@ -63,6 +70,8 @@ type RuntimePlayer = {
   statuses: Map<string, RuntimeStatus>;
   resources: Map<string, RuntimeResource>;
   wasJumpPressed: boolean;
+  generation: number;
+  rttMs?: number;
 };
 
 type RuntimeProjectile = {
@@ -75,6 +84,7 @@ type RuntimeProjectile = {
   dy: number;
   ageTicks: number;
   traveled: number;
+  rewindTicks: number;
   hitBodies: Set<string>;
 };
 
@@ -125,6 +135,7 @@ type RuntimeMelee = {
   dx: number;
   dy: number;
   startedTick: number;
+  rewindTicks: number;
   hitPlayers: Set<string>;
   hitBodies: Set<string>;
 };
@@ -273,6 +284,7 @@ let aiTraces: AiTraceSnapshot[] = [];
 let processingMechanics = false;
 let paused = false;
 let pausedSnapshotSent = false;
+const poseHistory = new PoseHistoryBuffer();
 
 const AIM_ASSIST_CONE_DEGREES = 70;
 const MAX_MECHANIC_EVENTS_PER_TICK = 48;
@@ -316,6 +328,14 @@ function handleCommand(command: EngineCommand): void {
         const player = players.get(command.playerId);
         if (player) {
           acceptPlayerInput(player, command.input);
+        }
+      }
+      return;
+    case 'set-player-latency':
+      {
+        const player = players.get(command.playerId);
+        if (player && !player.spawn.local && !player.npc && Number.isFinite(command.rttMs) && command.rttMs >= 0) {
+          player.rttMs = command.rttMs;
         }
       }
       return;
@@ -485,6 +505,7 @@ function addPlayer(spawn: PlayerSpawn): void {
     statuses: new Map(),
     resources: initialResources(),
     wasJumpPressed: false,
+    generation: 1,
   });
 }
 
@@ -557,6 +578,7 @@ function step(): void {
   world.step();
   clampPlatformFallSpeeds();
   enforceActiveConstraints();
+  recordPoseHistory();
   stepObjectives();
   stepProjectiles();
   stepMelees();
@@ -886,6 +908,29 @@ function addAiTrace(
   }
 }
 
+function shooterRewindTicks(player: RuntimePlayer): number {
+  if (!ruleset || player.spawn.local || player.npc || player.rttMs === undefined) {
+    return 0;
+  }
+  const rewindMs = computeShooterRewindMs(player.rttMs, ruleset.tickRate);
+  return computeRewindTicks(rewindMs, ruleset.tickRate);
+}
+
+function recordPoseHistory(): void {
+  const samples = [];
+  for (const player of players.values()) {
+    const pos = player.body.translation();
+    samples.push({
+      playerId: player.spawn.playerId,
+      x: pos.x,
+      y: pos.y,
+      alive: player.alive,
+      generation: player.generation,
+    });
+  }
+  poseHistory.record(tick, samples);
+}
+
 function spawnProjectile(player: RuntimePlayer, ability: ProjectileAbility, aim: Vec2): void {
   const pos = player.body.translation();
   projectiles.push({
@@ -898,6 +943,7 @@ function spawnProjectile(player: RuntimePlayer, ability: ProjectileAbility, aim:
     dy: aim.y,
     ageTicks: 0,
     traveled: 0,
+    rewindTicks: shooterRewindTicks(player),
     hitBodies: new Set(),
   });
 }
@@ -912,6 +958,7 @@ function spawnMelee(player: RuntimePlayer, ability: MeleeAbility, aim: Vec2): vo
     dx: aim.x,
     dy: aim.y,
     startedTick: tick,
+    rewindTicks: shooterRewindTicks(player),
     hitPlayers: new Set(),
     hitBodies: new Set(),
   });
@@ -1000,41 +1047,58 @@ function stepMelees(): void {
       const ownerPos = owner.body.translation();
       const minDot = Math.cos((melee.ability.arcDegrees * Math.PI) / 360);
       stepMeleeBodyHits(melee, ownerPos, minDot);
-      const reach = melee.ability.range + (ruleset?.player.radius ?? 0.5);
-      const reachSq = reach * reach;
+      const candidates = [];
       for (const target of players.values()) {
         if (target.spawn.playerId === melee.ownerId || !target.alive || melee.hitPlayers.has(target.spawn.playerId) || sameTeam(owner, target)) {
           continue;
         }
-        const targetPos = target.body.translation();
-        const dx = targetPos.x - ownerPos.x;
-        const dy = targetPos.y - ownerPos.y;
-        const distanceSq = dx * dx + dy * dy;
-        if (distanceSq > reachSq) {
+        const pos = target.body.translation();
+        candidates.push({
+          playerId: target.spawn.playerId,
+          x: pos.x,
+          y: pos.y,
+          alive: target.alive,
+          generation: target.generation,
+        });
+      }
+      const hits = resolveCompensatedMeleeHits({
+        ownerPos,
+        dir: { x: melee.dx, y: melee.dy },
+        range: melee.ability.range,
+        arcDegrees: melee.ability.arcDegrees,
+        playerRadius: ruleset?.player.radius ?? 0.5,
+        currentTick: tick,
+        rewindTicks: melee.rewindTicks,
+        poseHistory,
+        obstacles: ruleset?.obstacles ?? [],
+        arena: ruleset?.arena,
+        candidates,
+      });
+      for (const hit of hits) {
+        const target = players.get(hit.playerId);
+        if (!target || !target.alive || melee.hitPlayers.has(hit.playerId)) {
           continue;
         }
-        const distance = Math.sqrt(distanceSq);
-        const dot = distance > 0 ? (dx / distance) * melee.dx + (dy / distance) * melee.dy : 1;
-        if (dot >= minDot) {
-          melee.hitPlayers.add(target.spawn.playerId);
-          const direction = normalized(dx, dy) ?? { x: melee.dx, y: melee.dy };
-          damagePlayer(target, melee.ability.damage, {
-            source: owner,
-            ability: melee.ability,
-            direction,
-          });
-          addImpact(targetPos.x, targetPos.y, melee.ability.radius, melee.ability.color);
-          if (target.alive) {
-            applyHitEffects(melee.ability, owner, target, direction, { x: targetPos.x, y: targetPos.y });
-          }
-          emitMechanicEvent({
-            event: 'onHit',
-            sourceId: melee.ownerId,
-            targetId: target.spawn.playerId,
-            ability: melee.ability,
-            direction,
-          });
+        melee.hitPlayers.add(target.spawn.playerId);
+        const dx = hit.x - ownerPos.x;
+        const dy = hit.y - ownerPos.y;
+        const direction = normalized(dx, dy) ?? { x: melee.dx, y: melee.dy };
+        damagePlayer(target, melee.ability.damage, {
+          source: owner,
+          ability: melee.ability,
+          direction,
+        });
+        addImpact(hit.x, hit.y, melee.ability.radius, melee.ability.color);
+        if (target.alive) {
+          applyHitEffects(melee.ability, owner, target, direction, { x: hit.x, y: hit.y });
         }
+        emitMechanicEvent({
+          event: 'onHit',
+          sourceId: melee.ownerId,
+          targetId: target.spawn.playerId,
+          ability: melee.ability,
+          direction,
+        });
       }
     }
     if (age < melee.ability.windupTicks + melee.ability.activeTicks) {
@@ -1109,6 +1173,7 @@ function respawnPlayer(player: RuntimePlayer): void {
   player.hp = player.maxHp;
   player.alive = true;
   player.respawnTick = 0;
+  player.generation += 1;
   player.statuses.clear();
   player.resources = initialResources();
   player.cooldownUntil.clear();
@@ -2310,17 +2375,33 @@ function movePlayerSafely(player: RuntimePlayer, direction: Vec2, distance: numb
 function findProjectileHit(projectile: RuntimeProjectile, from: Vec2, to: Vec2): RuntimePlayer | undefined {
   const playerRadius = ruleset?.player.radius ?? 0.5;
   const owner = players.get(projectile.ownerId);
+  const candidates = [];
   for (const player of players.values()) {
     if (player.spawn.playerId === projectile.ownerId || !player.alive || sameTeam(owner, player)) {
       continue;
     }
     const pos = player.body.translation();
-    const distance = distancePointToSegment({ x: pos.x, y: pos.y }, from, to);
-    if (distance <= playerRadius + projectile.ability.radius) {
-      return player;
-    }
+    candidates.push({
+      playerId: player.spawn.playerId,
+      x: pos.x,
+      y: pos.y,
+      alive: player.alive,
+      generation: player.generation,
+    });
   }
-  return undefined;
+  const hit = resolveCompensatedProjectileHit({
+    from,
+    to,
+    projectileRadius: projectile.ability.radius,
+    playerRadius,
+    currentTick: tick,
+    rewindTicks: projectile.rewindTicks,
+    poseHistory,
+    obstacles: ruleset?.obstacles ?? [],
+    arena: ruleset?.arena,
+    candidates,
+  });
+  return hit ? players.get(hit.playerId) : undefined;
 }
 
 function stepProjectileBodyHits(projectile: RuntimeProjectile, from: Vec2, to: Vec2): void {
@@ -2853,6 +2934,7 @@ function stop(): void {
   constraints = new Map();
   objectives = new Map();
   matchScores = new Map();
+  poseHistory.clear();
   matchFinished = false;
   winnerTeamId = undefined;
   melees = [];

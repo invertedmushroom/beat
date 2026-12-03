@@ -599,6 +599,9 @@ export class HostSession {
       await refreshPeerConnectionStats(peer.connection, (stats) => {
         peer.candidateType = stats.candidateType ?? peer.candidateType;
         peer.rttMs = stats.rttMs ?? peer.rttMs;
+        if (peer.playerId && peer.rttMs !== undefined) {
+          this.options.engine.setPlayerLatency?.(peer.playerId, peer.rttMs);
+        }
       });
     }
   }
