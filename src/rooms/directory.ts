@@ -16,6 +16,7 @@ export type RoomInfo = {
   epoch?: number;
   fencingToken?: number;
   freezeTick?: number;
+  migratingSince?: number;
   createdAt: number;
   lastHeartbeat: number;
 };

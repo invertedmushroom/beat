@@ -58,6 +58,7 @@ export class HostMigrationCoordinator {
   private isHost: boolean;
   private lastHostPeerId?: string;
   private migratingEpoch?: number;
+  private pendingElection?: RoomInfo;
   private latestPeers: RoomPeerCandidate[] = [];
   private electionTimer?: number;
   private telemetryTimer?: number;
@@ -67,7 +68,7 @@ export class HostMigrationCoordinator {
   private disposed = false;
 
   private readonly visibilityListener = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && this.isHost) {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && this.isHost && this.options.callbacks.getTelemetry().isMobile) {
       void this.triggerVoluntaryHandoff('tab_hidden');
     }
   };
@@ -94,6 +95,7 @@ export class HostMigrationCoordinator {
     });
     this.unsubscribePeers = this.options.directory.subscribeRoomPeers?.(this.options.roomId, (peers) => {
       this.latestPeers = peers;
+      this.scheduleElectionClaim();
     });
     if (!this.isHost) {
       this.startTelemetryLoop();
@@ -128,7 +130,7 @@ export class HostMigrationCoordinator {
     this.lastHostPeerId = room.hostPeerId;
 
     // 1. Zombie host demotion guard: if another peer owns the room or authority moved past us, step down immediately.
-    if (wasHost && (!isNowHost || (room.status === 'migrating' && !this.voluntaryHandoffInFlight))) {
+    if (wasHost && (!isNowHost || room.status === 'migrating')) {
       this.isHost = false;
       this.clearElectionTimer();
       this.startTelemetryLoop();
@@ -147,13 +149,15 @@ export class HostMigrationCoordinator {
       this.migratingEpoch = nextEpoch;
       this.clearElectionTimer();
       this.options.callbacks.onFreeze?.(room.freezeTick ?? this.options.callbacks.getCurrentTick());
-      this.scheduleElectionClaim(room);
+      this.pendingElection = room;
+      this.scheduleElectionClaim();
       return;
     }
 
     // Room is active ('open' | 'full').
     const wasMigrating = this.migratingEpoch !== undefined;
     this.migratingEpoch = undefined;
+    this.pendingElection = undefined;
     this.voluntaryHandoffInFlight = false;
     this.clearElectionTimer();
 
@@ -164,7 +168,7 @@ export class HostMigrationCoordinator {
         this.stopTelemetryLoop();
         this.options.callbacks.onLog?.(`promoted to authoritative host (epoch ${this.currentEpoch}, token ${this.maxObservedFencingToken})`);
         void this.options.callbacks.onPromotedToHost?.(room);
-      } else if (!isNowHost && (wasMigrating || hostChanged)) {
+      } else if (!isNowHost && (wasHost || wasMigrating || hostChanged)) {
         this.isHost = false;
         this.startTelemetryLoop();
         this.options.callbacks.onLog?.(`following new host ${room.hostPeerId} (epoch ${this.currentEpoch}, token ${this.maxObservedFencingToken})`);
@@ -199,11 +203,13 @@ export class HostMigrationCoordinator {
     this.unbindLifecycleListeners();
   }
 
-  private scheduleElectionClaim(room: RoomInfo): void {
-    if (!this.options.directory.claimHostAuthority) return;
+  private scheduleElectionClaim(): void {
+    const room = this.pendingElection;
+    if (!room || !this.options.directory.claimHostAuthority || !this.options.callbacks.getTelemetry().workerActive) return;
     const ranked = rankSuccessorCandidates(this.latestPeers);
     const localRank = ranked.findIndex((candidate) => candidate.peerId === this.options.localPeerId);
     if (localRank === -1) return;
+    this.pendingElection = undefined;
 
     const targetEpoch = room.epoch ?? this.currentEpoch;
     const attempt = async () => {

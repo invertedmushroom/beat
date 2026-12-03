@@ -144,8 +144,9 @@ export class PoseHistoryBuffer {
       }
     }
 
-    const poseA = validatedPose(frameA.poses.get(playerId), currentGeneration);
     const poseB = validatedPose(frameB.poses.get(playerId), currentGeneration);
+    if (frameB.tick === targetTick) return poseB;
+    const poseA = validatedPose(frameA.poses.get(playerId), currentGeneration);
     if (!poseA || !poseB) {
       return undefined;
     }

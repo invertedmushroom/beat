@@ -438,7 +438,7 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
       local: playerSnap.playerId === localPlayerId,
       role: playerSnap.role,
       team: playerSnap.team,
-      spawnPoint: { x: playerSnap.x, y: playerSnap.y },
+      spawnPoint: playerSnap.role === 'player' ? undefined : { x: playerSnap.x, y: playerSnap.y },
     });
     const runtime = players.get(playerSnap.playerId);
     if (!runtime) continue;
@@ -449,6 +449,9 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     runtime.facing = { x: playerSnap.facingDx, y: playerSnap.facingDy };
     runtime.lastUsedSlot = playerSnap.lastUsedSlot;
     runtime.lastHandledInputSequence = playerSnap.lastInputSequence;
+    runtime.input.sequence = playerSnap.lastInputSequence;
+    runtime.input.aimDx = playerSnap.aimDx;
+    runtime.input.aimDy = playerSnap.aimDy;
     runtime.wasJumpPressed = Boolean(playerSnap.jumpHeld);
     runtime.body.setTranslation({ x: playerSnap.x, y: playerSnap.y }, true);
     runtime.body.setLinvel({ x: playerSnap.vx, y: playerSnap.vy }, true);

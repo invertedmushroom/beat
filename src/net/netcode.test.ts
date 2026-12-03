@@ -384,6 +384,22 @@ describe('responsive netcode helpers', () => {
     } finally { smoother.destroy(); }
   });
 
+  it('keeps a steady render clock at nominal speed and retains the original checkpoint', () => {
+    const rules = createDefaultRuleset();
+    const tickMs = 1000 / rules.tickRate;
+    const smoother = new SnapshotSmoother(rules, 'local');
+    try {
+      for (let tick = 1; tick <= 20; tick++) {
+        const authoritative = snapshotAt(tick, [playerAt('remote', tick * 0.25, 0, 7.5)]);
+        smoother.pushAuthoritative(authoritative, tick * tickMs);
+        const rendered = smoother.render(tick * tickMs)!;
+        expect(smoother.latestAuthoritative()).toBe(authoritative);
+        if (tick >= 3) expect(rendered.players[0].x).toBeCloseTo((tick - REMOTE_BUFFER_TICKS) * 0.25, 6);
+        expect(smoother.stats().clockDilation).toBeCloseTo(1, 8);
+      }
+    } finally { smoother.destroy(); }
+  });
+
   it('keeps remote playback monotonic under arrival jitter via clamped PI dilation and adaptive buffer depth', () => {
     const rules = createDefaultRuleset();
     const tickMs = 1_000 / rules.tickRate;

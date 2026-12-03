@@ -54,7 +54,7 @@ it('paces the actual input channel, preserves coalesced skill events, and cancel
     inputChannel.onopen!();
     expect(control.sent.filter((message) => typeof message === 'string' && JSON.parse(message).type === 'hello')
       .map((message) => JSON.parse(message as string))).toContainEqual({ type: 'hello', displayName: 'Client',
-        snapshotProtocol: 1, snapshotCodecVersion: 3 });
+        snapshotProtocol: 1, snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 });
     const ruleset = createDefaultRuleset();
     control.onmessage!({ data: JSON.stringify({ type: 'welcome', playerId: 'local', room, ruleset }) });
     now = 1_045;
@@ -117,7 +117,7 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
     addPlayer: () => {}, removePlayer: () => {},
   } as unknown as EngineClient;
   const ruleset = createDefaultRuleset();
-  const host = new HostSession({ directory, room, ruleset, engine, hostPeerId: 'host' });
+  const host = new HostSession({ directory, room, ruleset, engine, hostPeerId: 'host', fencingToken: 7 });
   const peers: Array<{ control: Channel; snapshots: Channel; keyframes: Channel }> = [];
   try {
     await host.start();
@@ -131,7 +131,7 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
       peers.push(peer);
       for (const channel of Object.values(peer)) connection.ondatachannel!({ channel });
       peer.control.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: `Client-${i}`, snapshotProtocol: 1,
-        ...(i === 0 ? { snapshotCodecVersion: 3 } : i === 1 ? { snapshotCodecVersion: 2 } : {}) }) });
+        ...(i === 0 ? { snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 } : i === 1 ? { snapshotCodecVersion: 2 } : {}) }) });
       peer.control.onmessage!({ data: '{"type":"snapshot-ack","tick":-1}' });
     }
     let reads = 0;
@@ -145,6 +145,9 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
     expect((peers[0].keyframes.sent[0] as Uint8Array)[2]).toBe(3);
     expect((peers[1].keyframes.sent[0] as Uint8Array)[2]).toBe(2);
     expect((peers[2].snapshots.sent[0] as Uint8Array)[2]).toBe(1);
+    expect((peers[0].keyframes.sent[0] as Uint8Array)[3]).toBe(7);
+    expect((peers[1].keyframes.sent[0] as Uint8Array)[3]).toBe(0);
+    expect((peers[2].snapshots.sent[0] as Uint8Array)[3]).toBe(0);
     now = 200;
     host.broadcastSnapshot({ ...frame, tick: 2 });
     expect(peers[0].keyframes.sent).toHaveLength(1);

@@ -369,6 +369,16 @@ describe('quantized acknowledged snapshot transport', () => {
   });
 });
 
+it.each([2, 3] as const)('preserves sibling baselines across nested entity reordering in v%i', (version) => {
+  const first = { playerId: 'a', hp: 10, statuses: [] };
+  const statuses = [{ id: 'one' }, { id: 'two' }, { id: 'three' }];
+  const second = { playerId: 'b', hp: 20, statuses };
+  const baseline = { players: [first, second] };
+  const next = { players: [{ ...second, statuses: [statuses[2], statuses[1]] }, { ...first, hp: 20 }] };
+  const bytes = new SnapshotPatchWriter().encode(next, baseline, version);
+  expect(decodeSnapshotPatch(bytes, baseline, version)).toEqual(next);
+});
+
 it('uses the jump dictionary in v2 and preserves literal fields for v1 readers', () => {
   const writer = new SnapshotPatchWriter();
   // These bytes are also understood by the original 87-key readers.

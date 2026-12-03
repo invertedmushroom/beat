@@ -52,6 +52,7 @@ describe('bounded lag compensation', () => {
     expect(history.samplePlayerPose('victim', 16, 2, true)).toBeUndefined();
     // Fractional tick straddling death/respawn (18.5) must return undefined.
     expect(history.samplePlayerPose('victim', 18.5, 2, true)).toBeUndefined();
+    expect(history.samplePlayerPose('victim', 19, 2, true)).toEqual({ x: -8, y: 0, alive: true, generation: 2 });
     // Currently dead targets are always rejected.
     expect(history.samplePlayerPose('victim', 19.5, 2, false)).toBeUndefined();
     // A tick entirely within the current generation (19.5) succeeds.

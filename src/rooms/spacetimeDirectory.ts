@@ -158,13 +158,13 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
   }
 
   async initiateHostMigration(roomId: string, finalTick: number): Promise<void> {
-    this.hostedRooms.delete(roomId);
     await this.withConnection((connection) =>
       connection.reducers.initiateHostMigration({
         roomId,
         finalTick: Math.max(0, Math.floor(finalTick)),
       }),
     );
+    this.hostedRooms.delete(roomId);
   }
 
   async claimHostAuthority(roomId: string, newHostPeerId: string, expectedEpoch: number): Promise<void> {
@@ -531,6 +531,7 @@ function toRoomInfo(row: HostedRoom): RoomInfo {
     epoch: Number(row.epoch),
     fencingToken: Number(row.fencingToken),
     freezeTick: row.freezeTick,
+    migratingSince: Number(row.migratingSince.toMillis()),
     createdAt: Number(row.createdAt.toMillis()),
     lastHeartbeat: Number(row.lastHeartbeat.toMillis()),
   };
@@ -591,8 +592,8 @@ function activeRooms(rooms: RoomInfo[]): RoomInfo[] {
   return rooms
     .filter((room) => {
       if (room.status === 'closed') return false;
-      const ttl = room.status === 'migrating' ? MIGRATING_ROOM_TTL_MS : ROOM_TTL_MS;
-      return now - room.lastHeartbeat < ttl;
+      if (room.status === 'migrating') return now - (room.migratingSince ?? room.lastHeartbeat) < MIGRATING_ROOM_TTL_MS;
+      return now - room.lastHeartbeat < ROOM_TTL_MS;
     })
     .sort(compareRooms);
 }

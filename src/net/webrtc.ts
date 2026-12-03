@@ -90,7 +90,7 @@ export class HostSession {
   private destroyed = false;
   private unsubscribeTiming?: () => void;
   private lastTiming?: EngineTickTiming;
-  private fencingToken: number;
+  private readonly fencingToken: number;
 
   constructor(
     private readonly options: {
@@ -104,13 +104,6 @@ export class HostSession {
     },
   ) {
     this.fencingToken = options.fencingToken ?? options.room.fencingToken ?? 0;
-  }
-
-  setFencingToken(token: number): void {
-    this.fencingToken = Math.max(0, Math.min(255, Math.floor(token)));
-    for (const peer of this.peers.values()) {
-      peer.snapshotEncoder?.setFencingToken(this.fencingToken);
-    }
   }
 
   async start(): Promise<void> {
@@ -386,7 +379,7 @@ export class HostSession {
         peer.snapshotEncoder = new SnapshotEncoder(
           this.options.ruleset.arena,
           this.options.ruleset.tickRate * 2,
-          message.snapshotCodecVersion ?? 1,
+          message.maxSnapshotCodecVersion === 3 ? 3 : message.snapshotCodecVersion ?? 1,
           this.fencingToken,
         );
       }
@@ -682,6 +675,7 @@ export class ClientSession {
   private latestSnapshotTick = -1;
   private lastKeyframeRequestAt = -Infinity;
   private minFencingToken = 0;
+  private transportHostPeerId?: string;
 
   constructor(
     private readonly options: {
@@ -711,8 +705,10 @@ export class ClientSession {
     if (room.fencingToken !== undefined) {
       this.setMinFencingToken(room.fencingToken);
     }
-    this.latestSnapshotTick = -1;
-    await this.connect(room, { preserveSnapshotState: true });
+    await this.reconnectPromise;
+    if (!this.disconnected && this.transportHostPeerId !== room.hostPeerId) {
+      await this.requestReconnect('host migrated');
+    }
   }
 
   async connect(room: RoomInfo, options: { preserveSnapshotState?: boolean } = {}): Promise<void> {
@@ -761,6 +757,7 @@ export class ClientSession {
     const offer = await this.connection.createOffer();
     await this.connection.setLocalDescription(offer);
     await this.options.directory.sendSignal(makeSignal(room.roomId, this.options.peerId, room.hostPeerId, 'offer', wrapSignalPayload(this.sessionId, offer)));
+    this.transportHostPeerId = room.hostPeerId;
     this.log(`offer sent to ${room.name}`);
   }
 
@@ -926,7 +923,8 @@ export class ClientSession {
       return;
     }
     channel.onopen = () => {
-      channel.send(encodeMessage({ type: 'hello', displayName: this.options.displayName, snapshotProtocol: 1, snapshotCodecVersion: 3 }));
+      // V2 hosts strictly validate snapshotCodecVersion and ignore unknown fields.
+      channel.send(encodeMessage({ type: 'hello', displayName: this.options.displayName, snapshotProtocol: 1, snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 }));
       this.sendPing();
       this.log('control channel open');
     };
@@ -1077,13 +1075,13 @@ export class ClientSession {
     }
   }
 
-  private requestReconnect(reason: string): void {
-    if (this.disconnected || !this.currentRoom || this.reconnectPromise) {
-      return;
-    }
-    this.reconnectPromise = this.reconnect(reason).finally(() => {
+  private requestReconnect(reason: string): Promise<void> | undefined {
+    if (this.disconnected || !this.currentRoom) return;
+    // Refresh can synchronously notify room subscribers and request another reconnect.
+    this.reconnectPromise ??= Promise.resolve().then(() => this.reconnect(reason)).finally(() => {
       this.reconnectPromise = undefined;
     });
+    return this.reconnectPromise;
   }
 
   private async reconnect(reason: string): Promise<void> {
@@ -1200,6 +1198,7 @@ export class ClientSession {
   }
 
   private cleanupTransport(): void {
+    this.transportHostPeerId = undefined;
     if (this.inputSendHandle !== undefined) window.clearTimeout(this.inputSendHandle);
     this.inputSendHandle = undefined;
     this.lastSentInputSequence = -1;

@@ -227,8 +227,8 @@ export class RelicRollbackPredictor {
     }
 
     // 2. Bounded rollback or fresh replay only when authoritative state diverged/reset or new inputs extend the tip.
-    const needsAdvance = newestSeq > this.lastReplayedSequence || authTick + unacked.length > this.lastPredictedTick;
-    const shouldReplay = requiresRollback || needsAdvance;
+    const predictionTick = authTick + unacked.length;
+    const shouldReplay = requiresRollback || newestSeq !== this.lastReplayedSequence || predictionTick !== this.lastPredictedTick;
     if (shouldReplay) {
       const wasDivergentRollback = requiresRollback && resetIds.size === 0 && prevVisualById.size > 0;
       if (wasDivergentRollback) {
@@ -238,7 +238,7 @@ export class RelicRollbackPredictor {
       this.restoreAuthoritativeWorld(localPlayer, authRelics, authTick);
       this.replayInputs(localPlayer, unacked, authTick);
       this.lastReplayedSequence = newestSeq;
-      this.lastPredictedTick = authTick + unacked.length;
+      this.lastPredictedTick = predictionTick;
 
       // Accumulate visual residuals from the previously rendered visual position (avoiding snap on consecutive rollbacks).
       if (requiresRollback) {
@@ -335,6 +335,7 @@ export class RelicRollbackPredictor {
       track.body.setAngvel(0, true);
       track.body.resetForces(true);
       track.body.resetTorques(true);
+      track.history.length = 0;
       recordRelicHistory(track.history, {
         tick: authTick,
         x: auth.x,

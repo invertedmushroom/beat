@@ -50,6 +50,29 @@ function makeInput(sequence: number, moveX = 0, moveY = 0): PlayerInput {
 }
 
 describe('bounded relic push prediction and rollback (real Rapier2D WASM)', () => {
+  it('shortens the prediction horizon when one host tick acknowledges several inputs', async () => {
+    const rules = createDefaultRuleset();
+    rules.obstacles = [];
+    const relic = rules.objectives.find((o): o is RelicPushObjective => o.kind === 'relicPush')!;
+    const predictor = (await RelicRollbackPredictor.create(rules))!;
+    try {
+      const start = {
+        authTick: 10, localPlayer: makePlayer('local', -5, 0, 10), dtSeconds: 0,
+        authRelics: [{ objectiveId: relic.id, x: 0, y: 0, vx: 3, vy: 0 }],
+      };
+      const inputs = [11, 12, 13, 14].map((seq) => makeInput(seq));
+      const atEleven = predictor.predict({ ...start, pendingInputs: inputs.slice(0, 1) }).get(relic.id)!;
+      const atFourteen = predictor.predict({ ...start, pendingInputs: inputs }).get(relic.id)!;
+      expect(atFourteen.x).toBeGreaterThan(atEleven.x);
+      const corrected = predictor.predict({
+        ...start, authTick: 11, localPlayer: makePlayer('local', -5, 0, 14),
+        authRelics: [atEleven], pendingInputs: [],
+      }).get(relic.id)!;
+      expect(corrected.x).toBeCloseTo(atEleven.x, 6);
+      expect(corrected.vx).toBeCloseTo(atEleven.vx, 6);
+    } finally { predictor.destroy(); }
+  });
+
   it('predicts immediate local player-relic contact in SnapshotSmoother and aligns body + objective views', async () => {
     const rules = createDefaultRuleset();
     rules.obstacles = [];

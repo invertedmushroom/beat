@@ -119,6 +119,10 @@ export class SnapshotSmoother {
     this.pendingRelicResetIds.clear();
   }
 
+  latestAuthoritative(): EngineSnapshot | undefined {
+    return this.latest;
+  }
+
   pushAuthoritative(snapshot: EngineSnapshot, receivedAtMs = performance.now()): void {
     if (this.latest && snapshot.tick <= this.latest.tick) return;
     const player = snapshot.players.find((entry) => entry.playerId === this.localPlayerId);
@@ -306,7 +310,8 @@ export class SnapshotSmoother {
       this.bufferErrorIntegral = 0;
       return this.renderTick;
     }
-    const errorTicks = targetTick - this.renderTick;
+    const nominalAdvance = dt * this.ruleset.tickRate;
+    const errorTicks = targetTick - (this.renderTick + nominalAdvance);
     const snapThreshold = Math.max(6, this.ruleset.tickRate * 0.25);
     if (Math.abs(errorTicks) > snapThreshold) {
       this.renderTick = targetTick;
@@ -317,7 +322,7 @@ export class SnapshotSmoother {
     if (dt > 0) {
       this.bufferErrorIntegral = clamp(this.bufferErrorIntegral + errorTicks * dt, -PI_INTEGRAL_CLAMP, PI_INTEGRAL_CLAMP);
       this.clockDilation = clamp(1 + PI_KP * errorTicks + PI_KI * this.bufferErrorIntegral, MIN_CLOCK_DILATION, MAX_CLOCK_DILATION);
-      this.renderTick += dt * this.ruleset.tickRate * this.clockDilation;
+      this.renderTick += nominalAdvance * this.clockDilation;
     }
     return this.renderTick;
   }

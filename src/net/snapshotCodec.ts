@@ -161,7 +161,7 @@ export class SnapshotEncoder {
       const header = new DataView(packet.buffer);
       header.setUint16(0, MAGIC);
       header.setUint8(2, this.version);
-      header.setUint8(3, this.fencingToken);
+      if (this.version >= 3) header.setUint8(3, this.fencingToken);
       header.setUint32(4, snapshot.tick);
       header.setUint32(8, baseTick);
       header.setUint32(12, bytes.length);

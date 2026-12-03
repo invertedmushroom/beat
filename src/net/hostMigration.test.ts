@@ -170,6 +170,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     const claimHostAuthority = vi.fn().mockResolvedValue(undefined);
     const initiateHostMigration = vi.fn().mockResolvedValue(undefined);
     const onDemoted = vi.fn();
+    const onFollowNewHost = vi.fn();
 
     const directory: RoomDirectory = {
       advertiseRoom: () => {},
@@ -207,6 +208,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
         getCurrentTick: () => 155,
         getTelemetry: () => ({ highestAckedTick: 155, meanRttMs: 0, isMobile: false, batteryLevelPct: 100, workerActive: true }),
         onDemoted,
+        onFollowNewHost,
       },
     });
 
@@ -214,18 +216,46 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
       await oldHost.triggerVoluntaryHandoff('tab_hidden');
       expect(initiateHostMigration).toHaveBeenCalledWith('room-1', 155);
 
-      rank1.onRoomUpdated(makeRoom({ status: 'migrating', epoch: 2, fencingToken: 2 }), peers);
+      const migrating = makeRoom({ status: 'migrating', epoch: 2, fencingToken: 2 });
+      oldHost.onRoomUpdated(migrating, peers);
+      expect(onDemoted).toHaveBeenCalledWith(migrating);
+      rank1.onRoomUpdated(migrating, peers);
       expect(claimHostAuthority).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(ELECTION_BACKOFF_SLOT_MS);
       expect(claimHostAuthority).toHaveBeenCalledWith('room-1', 'peer-rank-1', 2);
 
-      // Once peer-rank-1 takes over, former host is demoted immediately.
-      oldHost.onRoomUpdated(makeRoom({ status: 'open', hostPeerId: 'peer-rank-1', epoch: 3, fencingToken: 3 }));
+      const successor = makeRoom({ status: 'open', hostPeerId: 'peer-rank-1', epoch: 3, fencingToken: 3 });
+      oldHost.onRoomUpdated(successor);
       expect(onDemoted).toHaveBeenCalledTimes(1);
+      expect(onFollowNewHost).toHaveBeenCalledWith(successor);
     } finally {
       rank1.dispose();
       oldHost.dispose();
     }
+  });
+
+  it('elects once when the migrating room subscription arrives before eligible peer data', () => {
+    const migrating = makeRoom({ status: 'migrating', epoch: 2, fencingToken: 2 });
+    const candidate = makeCandidate({ peerId: 'peer-a' });
+    let updatePeers!: (peers: RoomPeerCandidate[]) => void;
+    const claimHostAuthority = vi.fn().mockResolvedValue(undefined);
+    const directory: RoomDirectory = {
+      advertiseRoom: () => {}, closeRoom: () => {}, listRooms: () => [migrating],
+      subscribeRooms: (listener) => { listener([migrating]); return () => {}; },
+      subscribeRoomPeers: (_id, listener) => { updatePeers = listener; return () => {}; },
+      sendSignal: () => {}, subscribeSignals: () => () => {}, destroy: () => {}, claimHostAuthority,
+    };
+    const coordinator = new HostMigrationCoordinator({
+      directory, roomId: migrating.roomId, localPeerId: candidate.peerId, isHost: false,
+      callbacks: { getCurrentTick: () => 100, getTelemetry: () => candidate },
+    });
+    try {
+      coordinator.start();
+      expect(claimHostAuthority).not.toHaveBeenCalled();
+      updatePeers([candidate]);
+      updatePeers([candidate]);
+      expect(claimHostAuthority).toHaveBeenCalledExactlyOnceWith(migrating.roomId, candidate.peerId, 2);
+    } finally { coordinator.dispose(); }
   });
 
   it('drops zombie-host binary snapshots with stale fencing tokens and cleanly resets baselines on new epochs', () => {

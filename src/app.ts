@@ -107,7 +107,8 @@ export class BeatApp {
     void this.refreshRoomsNow();
   };
   private readonly beforeUnloadHandler = () => {
-    this.hostSession?.destroy();
+    // Migration-capable rooms hand off on pagehide or recover via lease expiry.
+    if (!this.directory.initiateHostMigration) this.hostSession?.destroy();
   };
   private readonly renderer: CanvasRenderer;
   private readonly replays: ReplayFeature;
@@ -765,22 +766,21 @@ export class BeatApp {
       callbacks: {
         getCurrentTick: () => this.lastSnapshot?.tick ?? this.clientSession?.latestTick() ?? 0,
         getTelemetry: () => ({
-          highestAckedTick: this.clientSession?.latestTick() ?? this.lastSnapshot?.tick ?? 0,
+          highestAckedTick: this.snapshotSmoother?.latestAuthoritative()?.tick ?? 0,
           meanRttMs: this.clientSession?.currentRttMs() ?? 0,
           isMobile: this.capabilities.anyCoarsePointer,
           batteryLevelPct: 100,
-          workerActive: true,
+          workerActive: this.snapshotSmoother?.latestAuthoritative()?.players.some((player) => player.playerId === this.localPlayerId) ?? false,
         }),
         onFencingToken: (token) => {
-          this.hostSession?.setFencingToken(token);
           this.clientSession?.setMinFencingToken(token);
         },
         onFreeze: (freezeTick) => {
           this.setStatus(`migrating host (tick ${freezeTick})...`);
         },
-        onPromotedToHost: (migratedRoom) => void this.promoteClientToHost(migratedRoom),
-        onFollowNewHost: (migratedRoom) => void this.clientSession?.retargetHost(migratedRoom),
-        onDemoted: (migratedRoom) => void this.demoteHostToClient(migratedRoom),
+        onPromotedToHost: (migratedRoom) => this.promoteClientToHost(migratedRoom).catch((error: unknown) => this.log(`host promotion failed: ${readError(error)}`)),
+        onFollowNewHost: (migratedRoom) => this.followNewHost(migratedRoom),
+        onDemoted: (migratedRoom) => this.demoteHostToClient(migratedRoom),
         onLog: (message) => this.log(message),
       },
     });
@@ -788,7 +788,7 @@ export class BeatApp {
   }
 
   private async promoteClientToHost(room: RoomInfo): Promise<void> {
-    const snap = this.lastSnapshot;
+    const snap = this.snapshotSmoother?.latestAuthoritative();
     const ruleset = this.ruleset;
     const localPlayerId = this.localPlayerId;
     if (!snap || !ruleset || !localPlayerId || this.mode !== 'client') {
@@ -802,9 +802,11 @@ export class BeatApp {
     this.clearActiveClientSession();
     this.mode = 'host';
     this.engine?.destroy();
-    this.engine = new EngineClient();
-    this.engine.onNotice((message) => this.log(message));
-    await this.engine.restoreCheckpoint({ version: 1, tick: snap.tick, ruleset, snapshot: snap }, localPlayerId);
+    const engine = new EngineClient();
+    this.engine = engine;
+    engine.onNotice((message) => this.log(message));
+    await engine.restoreCheckpoint({ version: 1, tick: snap.tick, ruleset, snapshot: snap }, localPlayerId);
+    if (this.engine !== engine) return;
     this.unsubscribeSnapshot?.();
     this.unsubscribeSnapshot = this.engine.onSnapshot((snapshot) => {
       this.consumeSnapshot(snapshot, `hosting: ${room.name}`);
@@ -825,10 +827,10 @@ export class BeatApp {
       this.updateNetworkLine();
     });
     await this.hostSession.start();
-    this.setStatus(`hosting (migrated): ${room.name}`);
+    if (this.engine === engine) this.setStatus(`hosting (migrated): ${room.name}`);
   }
 
-  private async demoteHostToClient(room: RoomInfo): Promise<void> {
+  private demoteHostToClient(room: RoomInfo): void {
     if (this.mode !== 'host') return;
     this.unsubscribeSnapshot?.();
     this.unsubscribeSnapshot = undefined;
@@ -837,8 +839,14 @@ export class BeatApp {
     this.engine?.destroy();
     this.engine = undefined;
     this.setStatus(`host demoted: ${room.name}`);
-    if (room.status !== 'migrating' && room.status !== 'closed' && room.hostPeerId !== this.peerId) {
-      await this.joinRoom(room, { allowReservedSlot: true });
+  }
+
+  private async followNewHost(room: RoomInfo): Promise<void> {
+    try {
+      if (this.clientSession) await this.clientSession.retargetHost(room);
+      else if (this.mode === 'host') await this.joinRoom(room, { allowReservedSlot: true });
+    } catch (error: unknown) {
+      this.log(`host reconnect failed: ${readError(error)}`);
     }
   }
 

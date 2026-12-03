@@ -310,8 +310,9 @@ export class SnapshotPatchWriter {
     for (let i = 0; i < len; i++) {
       const entryStart = this.offset;
       this.uint(i);
-      const oldIdx = oldIndices[i];
-      if (this.patch(value[i], oldIdx >= 0 ? baseline[oldIdx] : undefined, '')) count++;
+      // Recursive patches reuse the run scratch buffer for nested entity arrays.
+      const oldIdx = oldIds.get((value[i] as Record<string, Value>)[idKey] as string);
+      if (this.patch(value[i], oldIdx === undefined ? undefined : baseline[oldIdx], '')) count++;
       else this.offset = entryStart;
     }
     if (sameOrder && count === 0) { this.offset = start; return false; }

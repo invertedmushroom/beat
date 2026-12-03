@@ -117,7 +117,7 @@ export const createHostedRoom = spacetimedb.reducer(
     assertRoomShape(args);
     ensureDirectorySweep(ctx);
     const existing = ctx.db.hostedRoom.roomId.find(args.roomId);
-    if (existing && !sameIdentity(existing.hostIdentity, ctx.sender)) {
+    if (existing && (existing.hostPeerId !== args.hostPeerId || !sameIdentity(existing.hostIdentity, ctx.sender))) {
       throw new SenderError('Only the room host may replace this room');
     }
     if (existing && existing.status === 'migrating') {
@@ -171,7 +171,8 @@ export const heartbeatHostedRoom = spacetimedb.reducer(
 );
 
 export const closeHostedRoom = spacetimedb.reducer({ roomId: t.string() }, (ctx, { roomId }) => {
-  requireOwnedRoom(ctx, roomId);
+  const room = requireOwnedRoom(ctx, roomId);
+  if (room.status === 'migrating') throw new SenderError('Room is migrating; authority lease revoked');
   removeRoom(ctx, roomId);
 });
 
@@ -182,10 +183,13 @@ export const requestJoinHostedRoom = spacetimedb.reducer(
     displayName: t.string(),
   },
   (ctx, { roomId, peerId, displayName }) => {
-    const room = requireOpenRoom(ctx, roomId);
+    const room = requireRoom(ctx, roomId);
     const membershipId = makeMembershipId(roomId, peerId);
     const existing = ctx.db.hostedRoomPeer.membershipId.find(membershipId);
-    if (!existing && room.playerCount >= room.maxPlayers) {
+    if (room.status !== 'open' && room.status !== 'full') {
+      throw new Error('Room is not open');
+    }
+    if (existing?.state !== 'accepted' && (room.status === 'full' || room.playerCount >= room.maxPlayers)) {
       throw new Error('Room is full');
     }
     if (existing && !sameIdentity(existing.peerIdentity, ctx.sender)) {
@@ -203,7 +207,7 @@ export const requestJoinHostedRoom = spacetimedb.reducer(
       meanRttMs: existing?.meanRttMs ?? 0,
       isMobile: existing?.isMobile ?? false,
       batteryLevelPct: existing?.batteryLevelPct ?? 100,
-      workerActive: existing?.workerActive ?? true,
+      workerActive: existing?.workerActive ?? false,
       joinedAt: existing?.joinedAt ?? ctx.timestamp,
       updatedAt: ctx.timestamp,
     };
@@ -274,6 +278,9 @@ export const initiateHostMigration = spacetimedb.reducer(
     if (room.status === 'migrating' || room.status === 'closed') {
       return;
     }
+    if (!hasSurvivingPeer(ctx, roomId, Number(ctx.timestamp.toMillis()))) {
+      throw new SenderError('No active successor available');
+    }
     ctx.db.hostedRoom.roomId.update({
       ...room,
       status: 'migrating',
@@ -311,8 +318,8 @@ export const claimHostAuthority = spacetimedb.reducer(
     if (!sameIdentity(membership.peerIdentity, ctx.sender)) {
       throw new SenderError('Only the peer owner may claim host authority');
     }
-    if (membership.state !== 'accepted') {
-      throw new SenderError('Only accepted room peers may claim host authority');
+    if (!isActiveSuccessor(membership, nowMs)) {
+      throw new SenderError('Only active accepted peers may claim host authority');
     }
 
     const oldHostPeerId = room.hostPeerId;
@@ -328,8 +335,7 @@ export const claimHostAuthority = spacetimedb.reducer(
     });
     // Promoted peer is now the host; remove its client membership and prune signals targeting the old host.
     ctx.db.hostedRoomPeer.membershipId.delete(membership.membershipId);
-    ctx.db.hostedRoomSignal.toPeerId.delete(oldHostPeerId);
-    ctx.db.hostedRoomSignal.fromPeerId.delete(oldHostPeerId);
+    removePeerSignals(ctx, roomId, oldHostPeerId);
   }
 );
 
@@ -344,8 +350,7 @@ export const leaveHostedRoom = spacetimedb.reducer(
       throw new SenderError('Only the peer may leave with this peer id');
     }
     ctx.db.hostedRoomPeer.membershipId.delete(membership.membershipId);
-    ctx.db.hostedRoomSignal.toPeerId.delete(peerId);
-    ctx.db.hostedRoomSignal.fromPeerId.delete(peerId);
+    removePeerSignals(ctx, roomId, peerId);
   }
 );
 
@@ -434,15 +439,21 @@ function pruneDirectoryRows(ctx: ReducerContext): void {
   }
 }
 
-function hasSurvivingPeer(ctx: ReducerContext, roomId: string, nowMs: number): boolean {
-  for (const peer of ctx.db.hostedRoomPeer.iter()) {
-    if (
-      peer.roomId === roomId &&
-      peer.state === 'accepted' &&
-      nowMs - Number(peer.updatedAt.toMillis()) <= MIGRATION_PEER_TTL_MS
-    ) {
-      return true;
+function removePeerSignals(ctx: ReducerContext, roomId: string, peerId: string): void {
+  for (const signal of ctx.db.hostedRoomSignal.roomId.filter(roomId)) {
+    if (signal.fromPeerId === peerId || signal.toPeerId === peerId) {
+      ctx.db.hostedRoomSignal.signalId.delete(signal.signalId);
     }
+  }
+}
+
+function isActiveSuccessor(peer: HostedRoomPeerRow, nowMs: number): boolean {
+  return peer.state === 'accepted' && peer.workerActive && nowMs - Number(peer.updatedAt.toMillis()) <= MIGRATION_PEER_TTL_MS;
+}
+
+function hasSurvivingPeer(ctx: ReducerContext, roomId: string, nowMs: number): boolean {
+  for (const peer of ctx.db.hostedRoomPeer.roomId.filter(roomId)) {
+    if (isActiveSuccessor(peer, nowMs)) return true;
   }
   return false;
 }
@@ -470,7 +481,7 @@ function assertRoomShape(room: {
   if (room.transport !== 'webrtc') {
     throw new Error('Only WebRTC rooms are supported');
   }
-  assertStatus(room.status);
+  assertActiveStatus(room.status);
   if (room.maxPlayers < 1 || room.maxPlayers > 32) {
     throw new Error('maxPlayers must be between 1 and 32');
   }
@@ -483,14 +494,6 @@ function requireOwnedRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {
   const room = requireRoom(ctx, roomId);
   if (!sameIdentity(room.hostIdentity, ctx.sender)) {
     throw new SenderError('Only the room host may change this room');
-  }
-  return room;
-}
-
-function requireOpenRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {
-  const room = requireRoom(ctx, roomId);
-  if (room.status !== 'open') {
-    throw new Error('Room is not open');
   }
   return room;
 }
@@ -544,12 +547,6 @@ function assertSignal(kind: string, payloadJson: string): void {
     throw new Error('Signal payload is empty or too large');
   }
   JSON.parse(payloadJson);
-}
-
-function assertStatus(status: string): void {
-  if (status !== 'open' && status !== 'full' && status !== 'migrating' && status !== 'closed') {
-    throw new Error('Unsupported room status');
-  }
 }
 
 function assertActiveStatus(status: string): void {

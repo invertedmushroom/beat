@@ -63,7 +63,7 @@ function context(senderId = 'host-id', nowMs = 20_000) {
       },
       roomId: primary === 'roomId'
         ? { find: (id: string) => rows.get(id), delete: (id: string) => rows.delete(id), update: (row: Row) => { rows.set(String(row.roomId), row); } }
-        : { delete: deleteByField('roomId') },
+        : { delete: deleteByField('roomId'), filter: (id: string) => [...rows.values()].filter((row) => row.roomId === id) },
       toPeerId: { delete: deleteByField('toPeerId') },
       fromPeerId: { delete: deleteByField('fromPeerId') },
     };
@@ -125,6 +125,7 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
 
   it('enforces atomic epoch compare-and-swap on claimHostAuthority and rejects zombie host heartbeats', () => {
     const state = context('host-id', 20_000);
+    state.signals.set('other-room', { signalId: 'other-room', roomId: 'stale', toPeerId: 'host-peer', fromPeerId: 'other-peer' });
     const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number }) => void;
     const claim = directory.claimHostAuthority as unknown as (ctx: unknown, args: { roomId: string; newHostPeerId: string; expectedEpoch: bigint }) => void;
     const heartbeat = directory.heartbeatHostedRoom as unknown as (ctx: unknown, args: { roomId: string; playerCount: number; status: string; fencingToken: bigint; currentTick: number }) => void;
@@ -153,6 +154,8 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
     expect(promoted.epoch).toBe(3n);
     expect(promoted.fencingToken).toBe(3n);
     expect(state.peers.has('live:peer-1')).toBe(false);
+    expect(state.signals.has('sig-mig')).toBe(false);
+    expect(state.signals.has('other-room')).toBe(true);
 
     // 5. Zombie former host attempting heartbeat with old token or identity is rejected.
     state.ctx.sender = identity('host-id');
@@ -163,5 +166,24 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
     expect(() => heartbeat(state.ctx, { roomId: 'live', playerCount: 2, status: 'open', fencingToken: 2n, currentTick: 145 })).toThrow(/fencing token/);
     heartbeat(state.ctx, { roomId: 'live', playerCount: 2, status: 'open', fencingToken: 3n, currentTick: 150 });
     expect(state.rooms.get('live')!.freezeTick).toBe(150);
+  });
+
+  it('keeps the host active when no eligible successor has a recent checkpoint', () => {
+    const state = context();
+    state.peers.get('live:peer-1')!.workerActive = false;
+    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number }) => void;
+    expect(() => initiate(state.ctx, { roomId: 'live', finalTick: 30 })).toThrow();
+    expect(state.rooms.get('live')!.status).toBe('open');
+  });
+
+  it('admits only returning accepted members when a migrated room is full', () => {
+    const state = context('peer-1-id');
+    Object.assign(state.rooms.get('live')!, { status: 'full', playerCount: 4 });
+    const join = directory.requestJoinHostedRoom as unknown as (ctx: unknown, args: { roomId: string; peerId: string; displayName: string }) => void;
+    const args = { roomId: 'live', peerId: 'peer-1', displayName: 'Player' };
+    expect(() => join(state.ctx, args)).not.toThrow();
+    expect(() => join(state.ctx, { ...args, peerId: 'new' })).toThrow();
+    state.ctx.sender = identity('another-identity');
+    expect(() => join(state.ctx, args)).toThrow();
   });
 });
