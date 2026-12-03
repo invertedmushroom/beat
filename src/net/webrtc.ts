@@ -90,6 +90,7 @@ export class HostSession {
   private destroyed = false;
   private unsubscribeTiming?: () => void;
   private lastTiming?: EngineTickTiming;
+  private fencingToken: number;
 
   constructor(
     private readonly options: {
@@ -98,8 +99,19 @@ export class HostSession {
       room: RoomInfo;
       ruleset: Ruleset;
       hostPeerId: string;
+      fencingToken?: number;
+      getCurrentTick?: () => number;
     },
-  ) {}
+  ) {
+    this.fencingToken = options.fencingToken ?? options.room.fencingToken ?? 0;
+  }
+
+  setFencingToken(token: number): void {
+    this.fencingToken = Math.max(0, Math.min(255, Math.floor(token)));
+    for (const peer of this.peers.values()) {
+      peer.snapshotEncoder?.setFencingToken(this.fencingToken);
+    }
+  }
 
   async start(): Promise<void> {
     this.log(describeRtcConfig(await getRtcConfig()));
@@ -142,7 +154,7 @@ export class HostSession {
     return () => this.statsListeners.delete(listener);
   }
 
-  destroy(): void {
+  destroy(options: { closeRoom?: boolean } = {}): void {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.heartbeatHandle !== undefined) {
@@ -153,9 +165,11 @@ export class HostSession {
     }
     this.unsubscribeSignals?.();
     this.unsubscribeTiming?.();
-    void Promise.resolve(this.options.directory.closeRoom(this.options.room.roomId)).catch((error: unknown) => this.log(`room close failed: ${readError(error)}`));
+    if (options.closeRoom !== false) {
+      void Promise.resolve(this.options.directory.closeRoom(this.options.room.roomId)).catch((error: unknown) => this.log(`room close failed: ${readError(error)}`));
+    }
     for (const [peerId, peer] of Array.from(this.peers)) {
-      this.closePeer(peerId, peer, true);
+      this.closePeer(peerId, peer, options.closeRoom !== false);
     }
   }
 
@@ -228,6 +242,14 @@ export class HostSession {
 
   private heartbeat(): void {
     this.checkPeerTimeouts();
+    if (this.options.directory.heartbeatRoom && this.fencingToken > 0) {
+      const info = this.currentRoomInfo();
+      const currentTick = this.options.getCurrentTick?.() ?? this.lastTiming?.tick ?? 0;
+      void Promise.resolve(
+        this.options.directory.heartbeatRoom(info.roomId, info.playerCount, info.status, this.fencingToken, currentTick),
+      ).catch((error: unknown) => this.log(`room heartbeat failed: ${readError(error)}`));
+      return;
+    }
     this.publishRoomState('room heartbeat failed');
   }
 
@@ -361,7 +383,12 @@ export class HostSession {
     peer.disconnectedAt = undefined;
     if (message.type === 'hello') {
       if (message.snapshotProtocol === 1 && !peer.snapshotEncoder) {
-        peer.snapshotEncoder = new SnapshotEncoder(this.options.ruleset.arena, this.options.ruleset.tickRate * 2, message.snapshotCodecVersion ?? 1);
+        peer.snapshotEncoder = new SnapshotEncoder(
+          this.options.ruleset.arena,
+          this.options.ruleset.tickRate * 2,
+          message.snapshotCodecVersion ?? 1,
+          this.fencingToken,
+        );
       }
       this.handleHello(peerId, peer, channel, message.displayName);
       return;
@@ -654,6 +681,7 @@ export class ClientSession {
   private lastSentInputSequence = -1;
   private latestSnapshotTick = -1;
   private lastKeyframeRequestAt = -Infinity;
+  private minFencingToken = 0;
 
   constructor(
     private readonly options: {
@@ -662,6 +690,30 @@ export class ClientSession {
       displayName: string;
     },
   ) {}
+
+  setMinFencingToken(token: number): void {
+    if (Number.isInteger(token) && token > this.minFencingToken) {
+      this.minFencingToken = Math.min(255, token);
+      this.snapshotDecoder?.setMinFencingToken(this.minFencingToken);
+      this.latestSnapshotTick = -1;
+    }
+  }
+
+  latestTick(): number {
+    return Math.max(0, this.latestSnapshotTick);
+  }
+
+  currentRttMs(): number {
+    return this.rttMs ?? this.clock.stats().rttMs ?? 0;
+  }
+
+  async retargetHost(room: RoomInfo): Promise<void> {
+    if (room.fencingToken !== undefined) {
+      this.setMinFencingToken(room.fencingToken);
+    }
+    this.latestSnapshotTick = -1;
+    await this.connect(room, { preserveSnapshotState: true });
+  }
 
   async connect(room: RoomInfo, options: { preserveSnapshotState?: boolean } = {}): Promise<void> {
     this.cleanupTransport();
@@ -939,7 +991,7 @@ export class ClientSession {
     }
     if (message.type === 'welcome') {
       this.localPlayerId = message.playerId;
-      this.snapshotDecoder = new SnapshotDecoder(message.ruleset.arena);
+      this.snapshotDecoder = new SnapshotDecoder(message.ruleset.arena, this.minFencingToken);
       // Reliable streams have independent ordering; don't send a keyframe until
       // this confirms welcome processing and decoder initialization completed.
       this.sendSnapshotAck(-1);
@@ -1039,8 +1091,8 @@ export class ClientSession {
     if (this.disconnected) {
       return;
     }
-    if (!room) {
-      this.roomMissingSince ??= Date.now();
+    if (!room || room.status === 'migrating') {
+      if (!room) this.roomMissingSince ??= Date.now();
       return;
     }
     this.log(`reconnecting: ${reason}`);

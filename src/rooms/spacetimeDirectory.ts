@@ -1,9 +1,10 @@
 import { DbConnection, tables, type SubscriptionHandle } from '../module_bindings';
-import type { HostedRoom, HostedRoomSignal } from '../module_bindings/types';
-import type { RoomDirectory, RoomInfo, RoomSignal, SignalKind } from './directory';
+import type { HostedRoom, HostedRoomPeer, HostedRoomSignal } from '../module_bindings/types';
+import type { PeerTelemetry, RoomDirectory, RoomInfo, RoomPeerCandidate, RoomSignal, RoomStatus, SignalKind } from './directory';
 
 const TOKEN_KEY_PREFIX = 'beat:stdb-token:';
 const ROOM_TTL_MS = 10_000;
+const MIGRATING_ROOM_TTL_MS = 14_000;
 
 export type SpacetimeRoomDirectoryConfig = {
   uri: string;
@@ -12,6 +13,9 @@ export type SpacetimeRoomDirectoryConfig = {
 
 export class SpacetimeRoomDirectory implements RoomDirectory {
   private readonly roomListeners = new Set<(rooms: RoomInfo[]) => void>();
+  private readonly peerListeners = new Map<string, Set<(peers: RoomPeerCandidate[]) => void>>();
+  private readonly peerSubscriptions = new Map<string, SubscriptionHandle>();
+  private readonly peersByRoom = new Map<string, Map<string, RoomPeerCandidate>>();
   private readonly signalListeners = new Map<string, Set<(signal: RoomSignal) => void>>();
   private readonly signalSubscriptions = new Map<string, SubscriptionHandle>();
   private readonly hostedRooms = new Map<string, RoomInfo>();
@@ -35,6 +39,24 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
   async advertiseRoom(room: RoomInfo): Promise<void> {
     this.hostedRooms.set(room.roomId, room);
     await this.withConnection((connection) => this.publishRoom(connection, room));
+  }
+
+  async heartbeatRoom(
+    roomId: string,
+    playerCount: number,
+    status: RoomStatus,
+    fencingToken: number,
+    currentTick: number,
+  ): Promise<void> {
+    await this.withConnection((connection) =>
+      connection.reducers.heartbeatHostedRoom({
+        roomId,
+        playerCount,
+        status,
+        fencingToken: BigInt(Math.max(1, Math.floor(fencingToken))),
+        currentTick: Math.max(0, Math.floor(currentTick)),
+      }),
+    );
   }
 
   private async publishRoom(connection: DbConnection, room: RoomInfo): Promise<void> {
@@ -90,12 +112,67 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     return () => this.roomListeners.delete(listener);
   }
 
+  subscribeRoomPeers(roomId: string, listener: (peers: RoomPeerCandidate[]) => void): () => void {
+    const listeners = this.peerListeners.get(roomId) ?? new Set<(peers: RoomPeerCandidate[]) => void>();
+    listeners.add(listener);
+    this.peerListeners.set(roomId, listeners);
+    void this.ensurePeerSubscription(roomId);
+    listener(this.listPeers(roomId));
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size > 0) {
+        return;
+      }
+      this.peerListeners.delete(roomId);
+      const subscription = this.peerSubscriptions.get(roomId);
+      if (subscription && !subscription.isEnded()) {
+        subscription.unsubscribe();
+      }
+      this.peerSubscriptions.delete(roomId);
+      this.peersByRoom.delete(roomId);
+    };
+  }
+
   async requestJoinRoom(roomId: string, peerId: string, displayName: string): Promise<void> {
     await this.withConnection((connection) =>
       connection.reducers.requestJoinHostedRoom({
         roomId,
         peerId,
         displayName,
+      }),
+    );
+  }
+
+  async reportPeerTelemetry(roomId: string, peerId: string, telemetry: PeerTelemetry): Promise<void> {
+    await this.withConnection((connection) =>
+      connection.reducers.reportPeerTelemetry({
+        roomId,
+        peerId,
+        highestAckedTick: Math.max(0, Math.floor(telemetry.highestAckedTick)),
+        meanRttMs: Math.max(0, Math.min(65535, Math.round(telemetry.meanRttMs))),
+        isMobile: telemetry.isMobile,
+        batteryLevelPct: Math.max(0, Math.min(100, Math.round(telemetry.batteryLevelPct))),
+        workerActive: telemetry.workerActive,
+      }),
+    );
+  }
+
+  async initiateHostMigration(roomId: string, finalTick: number): Promise<void> {
+    this.hostedRooms.delete(roomId);
+    await this.withConnection((connection) =>
+      connection.reducers.initiateHostMigration({
+        roomId,
+        finalTick: Math.max(0, Math.floor(finalTick)),
+      }),
+    );
+  }
+
+  async claimHostAuthority(roomId: string, newHostPeerId: string, expectedEpoch: number): Promise<void> {
+    await this.withConnection((connection) =>
+      connection.reducers.claimHostAuthority({
+        roomId,
+        newHostPeerId,
+        expectedEpoch: BigInt(Math.max(0, Math.floor(expectedEpoch))),
       }),
     );
   }
@@ -160,11 +237,19 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         subscription.unsubscribe();
       }
     }
+    for (const subscription of this.peerSubscriptions.values()) {
+      if (!subscription.isEnded()) {
+        subscription.unsubscribe();
+      }
+    }
     if (this.roomSubscription && !this.roomSubscription.isEnded()) {
       this.roomSubscription.unsubscribe();
     }
     this.connection?.disconnect();
     this.roomListeners.clear();
+    this.peerListeners.clear();
+    this.peerSubscriptions.clear();
+    this.peersByRoom.clear();
     this.signalListeners.clear();
     this.signalSubscriptions.clear();
   }
@@ -188,12 +273,16 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         this.connection = connection;
         this.connectionActive = true;
         this.installRoomCallbacks(connection);
+        this.installPeerCallbacks(connection);
         this.installSignalCallbacks(connection);
         this.roomSubscription = connection
           .subscriptionBuilder()
           .onApplied(() => this.emitRoomsFromCache())
           .onError((ctx) => console.warn('Room subscription failed', ctx.event))
           .subscribe(tables.hostedRoom);
+        for (const roomId of this.peerListeners.keys()) {
+          void this.ensurePeerSubscription(roomId);
+        }
         for (const peerId of this.signalListeners.keys()) {
           void this.ensureSignalSubscription(peerId);
         }
@@ -213,6 +302,12 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
           }
         }
         this.signalSubscriptions.clear();
+        for (const subscription of this.peerSubscriptions.values()) {
+          if (!subscription.isEnded()) {
+            subscription.unsubscribe();
+          }
+        }
+        this.peerSubscriptions.clear();
         if (this.roomSubscription && !this.roomSubscription.isEnded()) {
           this.roomSubscription.unsubscribe();
         }
@@ -244,6 +339,8 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
       try {
         await this.publishRoom(connection, room);
       } catch (error) {
+        // Authority may have been revoked via migration; stop trying to re-advertise if rejected.
+        this.hostedRooms.delete(room.roomId);
         console.warn('Re-advertise hosted room failed', room.roomId, error);
       }
     }
@@ -262,10 +359,42 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     });
   }
 
+  private installPeerCallbacks(connection: DbConnection): void {
+    connection.db.hostedRoomPeer.onInsert((_ctx, row) => {
+      this.storePeer(row);
+    });
+    connection.db.hostedRoomPeer.onUpdate((_ctx, _oldRow, row) => {
+      this.storePeer(row);
+    });
+    connection.db.hostedRoomPeer.onDelete((_ctx, row) => {
+      const roomPeers = this.peersByRoom.get(row.roomId);
+      if (roomPeers) {
+        roomPeers.delete(row.peerId);
+        this.emitPeers(row.roomId);
+      }
+    });
+  }
+
   private installSignalCallbacks(connection: DbConnection): void {
     connection.db.hostedRoomSignal.onInsert((_ctx, row) => {
       this.dispatchSignalRow(row);
     });
+  }
+
+  private async ensurePeerSubscription(roomId: string): Promise<void> {
+    if (this.peerSubscriptions.has(roomId)) {
+      return;
+    }
+    const connection = await this.ready;
+    if (this.destroyed || this.peerSubscriptions.has(roomId) || !this.peerListeners.has(roomId)) {
+      return;
+    }
+    const subscription = connection
+      .subscriptionBuilder()
+      .onApplied(() => this.emitPeersFromCache(roomId))
+      .onError((ctx) => console.warn(`Peer subscription failed for ${roomId}`, ctx.event))
+      .subscribe(tables.hostedRoomPeer.where((row) => row.roomId.eq(roomId)));
+    this.peerSubscriptions.set(roomId, subscription);
   }
 
   private async ensureSignalSubscription(peerId: string): Promise<void> {
@@ -299,6 +428,46 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     const room = toRoomInfo(row);
     this.rooms.set(room.roomId, room);
     this.emitRooms();
+  }
+
+  private storePeer(row: HostedRoomPeer): void {
+    const candidate = toPeerCandidate(row);
+    let roomPeers = this.peersByRoom.get(candidate.roomId);
+    if (!roomPeers) {
+      roomPeers = new Map();
+      this.peersByRoom.set(candidate.roomId, roomPeers);
+    }
+    roomPeers.set(candidate.peerId, candidate);
+    this.emitPeers(candidate.roomId);
+  }
+
+  private listPeers(roomId: string): RoomPeerCandidate[] {
+    return [...(this.peersByRoom.get(roomId)?.values() ?? [])];
+  }
+
+  private emitPeersFromCache(roomId: string): void {
+    if (!this.connection) {
+      return;
+    }
+    const roomPeers = new Map<string, RoomPeerCandidate>();
+    for (const row of this.connection.db.hostedRoomPeer.iter()) {
+      if (row.roomId === roomId) {
+        roomPeers.set(row.peerId, toPeerCandidate(row));
+      }
+    }
+    this.peersByRoom.set(roomId, roomPeers);
+    this.emitPeers(roomId);
+  }
+
+  private emitPeers(roomId: string): void {
+    const listeners = this.peerListeners.get(roomId);
+    if (!listeners) {
+      return;
+    }
+    const peers = this.listPeers(roomId);
+    for (const listener of listeners) {
+      listener(peers);
+    }
   }
 
   private emitRoomsFromCache(): void {
@@ -359,8 +528,27 @@ function toRoomInfo(row: HostedRoom): RoomInfo {
     maxPlayers: row.maxPlayers,
     transport: 'webrtc',
     status: toRoomStatus(row.status),
+    epoch: Number(row.epoch),
+    fencingToken: Number(row.fencingToken),
+    freezeTick: row.freezeTick,
     createdAt: Number(row.createdAt.toMillis()),
     lastHeartbeat: Number(row.lastHeartbeat.toMillis()),
+  };
+}
+
+function toPeerCandidate(row: HostedRoomPeer): RoomPeerCandidate {
+  return {
+    peerId: row.peerId,
+    roomId: row.roomId,
+    displayName: row.displayName,
+    state: row.state === 'accepted' ? 'accepted' : 'pending',
+    highestAckedTick: row.highestAckedTick,
+    meanRttMs: row.meanRttMs,
+    isMobile: row.isMobile,
+    batteryLevelPct: row.batteryLevelPct,
+    workerActive: row.workerActive,
+    joinedAt: Number(row.joinedAt.toMillis()),
+    updatedAt: Number(row.updatedAt.toMillis()),
   };
 }
 
@@ -391,8 +579,8 @@ function isSignalKind(value: string): value is SignalKind {
   return value === 'offer' || value === 'answer' || value === 'ice';
 }
 
-function toRoomStatus(value: string): RoomInfo['status'] {
-  if (value === 'full' || value === 'closed') {
+function toRoomStatus(value: string): RoomStatus {
+  if (value === 'full' || value === 'migrating' || value === 'closed') {
     return value;
   }
   return 'open';
@@ -401,7 +589,11 @@ function toRoomStatus(value: string): RoomInfo['status'] {
 function activeRooms(rooms: RoomInfo[]): RoomInfo[] {
   const now = Date.now();
   return rooms
-    .filter((room) => room.status !== 'closed' && now - room.lastHeartbeat < ROOM_TTL_MS)
+    .filter((room) => {
+      if (room.status === 'closed') return false;
+      const ttl = room.status === 'migrating' ? MIGRATING_ROOM_TTL_MS : ROOM_TTL_MS;
+      return now - room.lastHeartbeat < ttl;
+    })
     .sort(compareRooms);
 }
 

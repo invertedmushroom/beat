@@ -667,8 +667,16 @@ export type ObjectiveZoneSnapshot = {
   color: string;
 };
 
+export type EngineCheckpoint = {
+  version: 1;
+  tick: number;
+  ruleset: Ruleset;
+  snapshot: EngineSnapshot;
+};
+
 export type EngineCommand =
   | { type: 'init'; ruleset: Ruleset; seed: number }
+  | { type: 'restore-checkpoint'; checkpoint: EngineCheckpoint; localPlayerId?: string }
   | { type: 'add-player'; player: PlayerSpawn }
   | { type: 'remove-player'; playerId: string }
   | { type: 'input'; playerId: string; input: PlayerInput }

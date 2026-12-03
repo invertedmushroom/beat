@@ -112,9 +112,16 @@ export class SnapshotEncoder {
   private ackedTick = NO_BASELINE;
   private lastKeyframeTick = -Infinity;
   private lastEncodedTick = -1;
+  private fencingToken = 0;
   private readonly writer = new SnapshotPatchWriter();
 
-  constructor(private readonly arena: Arena, private readonly keyframeTicks: number, readonly version: CodecVersion = 3) {}
+  constructor(private readonly arena: Arena, private readonly keyframeTicks: number, readonly version: CodecVersion = 3, fencingToken = 0) {
+    this.setFencingToken(fencingToken);
+  }
+
+  setFencingToken(token: number): void {
+    this.fencingToken = Number.isInteger(token) && token >= 0 ? Math.min(255, token) : 0;
+  }
 
   acknowledge(tick: number): boolean {
     if (tick === -1) { this.ackedTick = NO_BASELINE; return true; }
@@ -154,6 +161,7 @@ export class SnapshotEncoder {
       const header = new DataView(packet.buffer);
       header.setUint16(0, MAGIC);
       header.setUint8(2, this.version);
+      header.setUint8(3, this.fencingToken);
       header.setUint32(4, snapshot.tick);
       header.setUint32(8, baseTick);
       header.setUint32(12, bytes.length);
@@ -179,19 +187,47 @@ export class SnapshotDecoder {
   private latestTick = -1;
   private reliableFrame?: Assembly;
   private referencedBaseline = NO_BASELINE;
+  private minFencingToken = 0;
   private readonly dequantizeField: (raw: number, key: string) => number;
 
-  constructor(arena: Arena) {
+  constructor(arena: Arena, minFencingToken = 0) {
     const width = arena.width;
     const height = arena.height;
     this.dequantizeField = (raw, key) => dequantizePosition(raw, key === 'x' || key === 'anchorX' ? width : height);
+    this.setMinFencingToken(minFencingToken);
+  }
+
+  /** Advance monotonic fencing-token watermark; stale/zombie host packets below this token are dropped immediately. */
+  setMinFencingToken(token: number): void {
+    if (Number.isInteger(token) && token > this.minFencingToken) {
+      this.minFencingToken = Math.min(255, token);
+      this.resetForNewEpoch();
+    }
+  }
+
+  fencingTokenWatermark(): number {
+    return this.minFencingToken;
+  }
+
+  private resetForNewEpoch(): void {
+    this.history.clear();
+    this.pending.clear();
+    this.reliableFrame = undefined;
+    this.latestTick = -1;
+    this.referencedBaseline = NO_BASELINE;
   }
 
   receive(packet: ArrayBuffer, nowMs = performance.now(), reliable = false): SnapshotDecodeResult {
     if (packet.byteLength < HEADER_BYTES || packet.byteLength > SNAPSHOT_PACKET_BYTES) return {};
     const header = new DataView(packet);
     const version = header.getUint8(2);
-    if (header.getUint16(0) !== MAGIC || (version !== 1 && version !== 2 && version !== 3) || header.getUint8(3) !== 0) return {};
+    const fencingToken = header.getUint8(3);
+    if (header.getUint16(0) !== MAGIC || (version !== 1 && version !== 2 && version !== 3)) return {};
+    if (fencingToken < this.minFencingToken) return {};
+    if (fencingToken > this.minFencingToken) {
+      this.minFencingToken = fencingToken;
+      this.resetForNewEpoch();
+    }
     const tick = header.getUint32(4), base = header.getUint32(8), size = header.getUint32(12);
     const index = header.getUint16(16), count = header.getUint16(18), hash = header.getUint32(20);
     if (tick === NO_BASELINE || tick <= this.latestTick || (base !== NO_BASELINE && base >= tick)) return {};

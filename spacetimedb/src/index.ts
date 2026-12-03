@@ -1,7 +1,9 @@
-import { ScheduleAt, type Identity } from 'spacetimedb';
+import { ScheduleAt, Timestamp, type Identity } from 'spacetimedb';
 import { schema, table, t, SenderError, type ReducerCtx } from 'spacetimedb/server';
 
 const ROOM_TTL_MS = 8_000;
+const MIGRATION_GRACE_MS = 12_000;
+const MIGRATION_PEER_TTL_MS = 12_000;
 const SIGNAL_TTL_MS = 120_000;
 const PENDING_JOIN_TTL_MS = 60_000;
 const MAX_NAME_LENGTH = 36;
@@ -26,6 +28,10 @@ const hostedRoom = table(
     status: t.string().index('btree'),
     createdAt: t.timestamp(),
     lastHeartbeat: t.timestamp().index('btree'),
+    epoch: t.u64().default(1n),
+    fencingToken: t.u64().default(1n),
+    freezeTick: t.u32().default(0),
+    migratingSince: t.timestamp().default(Timestamp.UNIX_EPOCH),
   }
 );
 
@@ -40,6 +46,11 @@ const hostedRoomPeer = table(
     state: t.string().index('btree'),
     joinedAt: t.timestamp(),
     updatedAt: t.timestamp(),
+    highestAckedTick: t.u32().default(0),
+    meanRttMs: t.u16().default(0),
+    isMobile: t.bool().default(false),
+    batteryLevelPct: t.u8().default(100),
+    workerActive: t.bool().default(true),
   }
 );
 
@@ -109,10 +120,17 @@ export const createHostedRoom = spacetimedb.reducer(
     if (existing && !sameIdentity(existing.hostIdentity, ctx.sender)) {
       throw new SenderError('Only the room host may replace this room');
     }
+    if (existing && existing.status === 'migrating') {
+      throw new SenderError('Room is migrating; authority lease revoked');
+    }
 
     const next = {
       ...args,
       hostIdentity: ctx.sender,
+      epoch: existing?.epoch ?? 1n,
+      fencingToken: existing?.fencingToken ?? 1n,
+      freezeTick: existing?.freezeTick ?? 0,
+      migratingSince: existing?.migratingSince ?? ctx.timestamp,
       createdAt: existing?.createdAt ?? ctx.timestamp,
       lastHeartbeat: ctx.timestamp,
     };
@@ -130,14 +148,23 @@ export const heartbeatHostedRoom = spacetimedb.reducer(
     roomId: t.string(),
     playerCount: t.u32(),
     status: t.string(),
+    fencingToken: t.u64(),
+    currentTick: t.u32(),
   },
-  (ctx, { roomId, playerCount, status }) => {
-    assertStatus(status);
+  (ctx, { roomId, playerCount, status, fencingToken, currentTick }) => {
+    assertActiveStatus(status);
     const room = requireOwnedRoom(ctx, roomId);
+    if (room.status === 'migrating') {
+      throw new SenderError('Room is migrating; host authority suspended');
+    }
+    if (room.fencingToken !== fencingToken) {
+      throw new SenderError('Stale fencing token: host authority already revoked');
+    }
     ctx.db.hostedRoom.roomId.update({
       ...room,
       playerCount: clampPlayerCount(playerCount, room.maxPlayers),
       status,
+      freezeTick: currentTick,
       lastHeartbeat: ctx.timestamp,
     });
   }
@@ -172,6 +199,11 @@ export const requestJoinHostedRoom = spacetimedb.reducer(
       peerId: assertId(peerId, 'peerId'),
       displayName: clampText(displayName, MAX_DISPLAY_NAME_LENGTH, 'displayName'),
       state: existing?.state === 'accepted' ? 'accepted' : 'pending',
+      highestAckedTick: existing?.highestAckedTick ?? 0,
+      meanRttMs: existing?.meanRttMs ?? 0,
+      isMobile: existing?.isMobile ?? false,
+      batteryLevelPct: existing?.batteryLevelPct ?? 100,
+      workerActive: existing?.workerActive ?? true,
       joinedAt: existing?.joinedAt ?? ctx.timestamp,
       updatedAt: ctx.timestamp,
     };
@@ -205,6 +237,102 @@ export const acceptJoinHostedRoom = spacetimedb.reducer(
   }
 );
 
+export const reportPeerTelemetry = spacetimedb.reducer(
+  {
+    roomId: t.string(),
+    peerId: t.string(),
+    highestAckedTick: t.u32(),
+    meanRttMs: t.u16(),
+    isMobile: t.bool(),
+    batteryLevelPct: t.u8(),
+    workerActive: t.bool(),
+  },
+  (ctx, args) => {
+    const membership = requireMembership(ctx, args.roomId, args.peerId);
+    if (!sameIdentity(membership.peerIdentity, ctx.sender)) {
+      throw new SenderError('Only the peer owner may report telemetry');
+    }
+    ctx.db.hostedRoomPeer.membershipId.update({
+      ...membership,
+      highestAckedTick: args.highestAckedTick,
+      meanRttMs: args.meanRttMs,
+      isMobile: args.isMobile,
+      batteryLevelPct: Math.min(100, args.batteryLevelPct),
+      workerActive: args.workerActive,
+      updatedAt: ctx.timestamp,
+    });
+  }
+);
+
+export const initiateHostMigration = spacetimedb.reducer(
+  {
+    roomId: t.string(),
+    finalTick: t.u32(),
+  },
+  (ctx, { roomId, finalTick }) => {
+    const room = requireOwnedRoom(ctx, roomId);
+    if (room.status === 'migrating' || room.status === 'closed') {
+      return;
+    }
+    ctx.db.hostedRoom.roomId.update({
+      ...room,
+      status: 'migrating',
+      epoch: room.epoch + 1n,
+      fencingToken: room.fencingToken + 1n,
+      freezeTick: finalTick > 0 ? finalTick : room.freezeTick,
+      migratingSince: ctx.timestamp,
+      lastHeartbeat: ctx.timestamp,
+    });
+  }
+);
+
+export const claimHostAuthority = spacetimedb.reducer(
+  {
+    roomId: t.string(),
+    newHostPeerId: t.string(),
+    expectedEpoch: t.u64(),
+  },
+  (ctx, { roomId, newHostPeerId, expectedEpoch }) => {
+    const room = ctx.db.hostedRoom.roomId.find(assertId(roomId, 'roomId'));
+    if (!room) {
+      throw new Error('Room not found');
+    }
+    if (room.status !== 'migrating') {
+      throw new SenderError('Room is not in migrating state');
+    }
+    const nowMs = Number(ctx.timestamp.toMillis());
+    if (nowMs - Number(room.migratingSince.toMillis()) > MIGRATION_GRACE_MS) {
+      throw new Error('Migration window expired');
+    }
+    if (room.epoch !== expectedEpoch) {
+      throw new SenderError('Epoch mismatch: stale host claim');
+    }
+    const membership = requireMembership(ctx, roomId, newHostPeerId);
+    if (!sameIdentity(membership.peerIdentity, ctx.sender)) {
+      throw new SenderError('Only the peer owner may claim host authority');
+    }
+    if (membership.state !== 'accepted') {
+      throw new SenderError('Only accepted room peers may claim host authority');
+    }
+
+    const oldHostPeerId = room.hostPeerId;
+    const nextStatus = room.playerCount >= room.maxPlayers ? 'full' : 'open';
+    ctx.db.hostedRoom.roomId.update({
+      ...room,
+      hostIdentity: ctx.sender,
+      hostPeerId: assertId(newHostPeerId, 'newHostPeerId'),
+      epoch: room.epoch + 1n,
+      fencingToken: room.fencingToken + 1n,
+      status: nextStatus,
+      lastHeartbeat: ctx.timestamp,
+    });
+    // Promoted peer is now the host; remove its client membership and prune signals targeting the old host.
+    ctx.db.hostedRoomPeer.membershipId.delete(membership.membershipId);
+    ctx.db.hostedRoomSignal.toPeerId.delete(oldHostPeerId);
+    ctx.db.hostedRoomSignal.fromPeerId.delete(oldHostPeerId);
+  }
+);
+
 export const leaveHostedRoom = spacetimedb.reducer(
   {
     roomId: t.string(),
@@ -231,7 +359,7 @@ export const sendHostedRoomSignal = spacetimedb.reducer(
     payloadJson: t.string(),
   },
   (ctx, args) => {
-    const room = requireOpenRoom(ctx, args.roomId);
+    const room = requireSignalableRoom(ctx, args.roomId);
     assertSignal(args.signalKind, args.payloadJson);
 
     const senderIsHost = room.hostPeerId === args.fromPeerId && sameIdentity(room.hostIdentity, ctx.sender);
@@ -268,8 +396,29 @@ export const sweepHostedRooms = spacetimedb.reducer(
 function pruneDirectoryRows(ctx: ReducerContext): void {
   const nowMs = Number(ctx.timestamp.toMillis());
   for (const room of ctx.db.hostedRoom.iter()) {
-    if (room.status === 'closed' || nowMs - Number(room.lastHeartbeat.toMillis()) > ROOM_TTL_MS) {
+    if (room.status === 'closed') {
       removeRoom(ctx, room.roomId);
+      continue;
+    }
+    if (room.status === 'migrating') {
+      const migratingSinceMs = Number((room.migratingSince ?? room.lastHeartbeat).toMillis());
+      if (nowMs - migratingSinceMs > MIGRATION_GRACE_MS) {
+        removeRoom(ctx, room.roomId);
+      }
+      continue;
+    }
+    if (nowMs - Number(room.lastHeartbeat.toMillis()) > ROOM_TTL_MS) {
+      if (hasSurvivingPeer(ctx, room.roomId, nowMs)) {
+        ctx.db.hostedRoom.roomId.update({
+          ...room,
+          status: 'migrating',
+          epoch: (room.epoch ?? 1n) + 1n,
+          fencingToken: (room.fencingToken ?? 1n) + 1n,
+          migratingSince: ctx.timestamp,
+        });
+      } else {
+        removeRoom(ctx, room.roomId);
+      }
     }
   }
   for (const peer of ctx.db.hostedRoomPeer.iter()) {
@@ -283,6 +432,19 @@ function pruneDirectoryRows(ctx: ReducerContext): void {
       ctx.db.hostedRoomSignal.signalId.delete(signal.signalId);
     }
   }
+}
+
+function hasSurvivingPeer(ctx: ReducerContext, roomId: string, nowMs: number): boolean {
+  for (const peer of ctx.db.hostedRoomPeer.iter()) {
+    if (
+      peer.roomId === roomId &&
+      peer.state === 'accepted' &&
+      nowMs - Number(peer.updatedAt.toMillis()) <= MIGRATION_PEER_TTL_MS
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function assertRoomShape(room: {
@@ -333,6 +495,25 @@ function requireOpenRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {
   return room;
 }
 
+function requireSignalableRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {
+  const room = ctx.db.hostedRoom.roomId.find(assertId(roomId, 'roomId'));
+  if (!room || room.status === 'closed') {
+    throw new Error('Room not found or closed');
+  }
+  const nowMs = Number(ctx.timestamp.toMillis());
+  if (room.status === 'migrating') {
+    const migratingSinceMs = Number((room.migratingSince ?? room.lastHeartbeat).toMillis());
+    if (nowMs - migratingSinceMs > MIGRATION_GRACE_MS) {
+      throw new Error('Room migration expired');
+    }
+    return room;
+  }
+  if (nowMs - Number(room.lastHeartbeat.toMillis()) > ROOM_TTL_MS) {
+    throw new Error('Room not found or expired');
+  }
+  return room;
+}
+
 function requireRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {
   const room = ctx.db.hostedRoom.roomId.find(assertId(roomId, 'roomId'));
   if (!room || Number(ctx.timestamp.toMillis() - room.lastHeartbeat.toMillis()) > ROOM_TTL_MS) {
@@ -366,8 +547,14 @@ function assertSignal(kind: string, payloadJson: string): void {
 }
 
 function assertStatus(status: string): void {
-  if (status !== 'open' && status !== 'full' && status !== 'closed') {
+  if (status !== 'open' && status !== 'full' && status !== 'migrating' && status !== 'closed') {
     throw new Error('Unsupported room status');
+  }
+}
+
+function assertActiveStatus(status: string): void {
+  if (status !== 'open' && status !== 'full' && status !== 'closed') {
+    throw new Error('Unsupported active room status');
   }
 }
 

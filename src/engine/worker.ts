@@ -18,6 +18,7 @@ import type {
   CombatTextSnapshot,
   ConstraintSnapshot,
   EffectSnapshot,
+  EngineCheckpoint,
   EngineCommand,
   EngineEvent,
   EngineSnapshot,
@@ -298,7 +299,7 @@ port.addEventListener('message', (event) => {
 
 async function dispatchCommand(command: EngineCommand): Promise<void> {
   try {
-    if (command.type === 'init') {
+    if (command.type === 'init' || command.type === 'restore-checkpoint') {
       await rapierReady;
     }
     handleCommand(command);
@@ -316,6 +317,9 @@ function handleCommand(command: EngineCommand): void {
   switch (command.type) {
     case 'init':
       initialize(command.ruleset);
+      return;
+    case 'restore-checkpoint':
+      restoreCheckpoint(command.checkpoint, command.localPlayerId);
       return;
     case 'add-player':
       addPlayer(command.player);
@@ -361,7 +365,7 @@ function handleCommand(command: EngineCommand): void {
   }
 }
 
-function initialize(nextRuleset: Ruleset): void {
+function setupWorld(nextRuleset: Ruleset): void {
   stop();
   ruleset = nextRuleset;
   world = new RAPIER.World({
@@ -404,8 +408,108 @@ function initialize(nextRuleset: Ruleset): void {
   stepIntervalMs = 1000 / nextRuleset.tickRate;
   tickAccumulator = 0;
   lastTickTime = performance.now();
+}
+
+function initialize(nextRuleset: Ruleset): void {
+  setupWorld(nextRuleset);
   tickHandle = setTimeout(runTickLoop, stepIntervalMs) as unknown as number;
   port.postMessage({ type: 'ready', ruleset: nextRuleset });
+}
+
+function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string): void {
+  const nextRuleset = checkpoint.ruleset;
+  setupWorld(nextRuleset);
+  tick = Math.max(0, Math.floor(checkpoint.tick));
+
+  const snap = checkpoint.snapshot;
+  if (snap.match) {
+    matchFinished = snap.match.finished;
+    winnerTeamId = snap.match.winnerTeamId;
+    for (const team of snap.match.teams) {
+      matchScores.set(team.id, team.score);
+    }
+  }
+
+  for (const playerSnap of snap.players) {
+    addPlayer({
+      playerId: playerSnap.playerId,
+      displayName: playerSnap.displayName,
+      hue: playerSnap.hue,
+      local: playerSnap.playerId === localPlayerId,
+      role: playerSnap.role,
+      team: playerSnap.team,
+      spawnPoint: { x: playerSnap.x, y: playerSnap.y },
+    });
+    const runtime = players.get(playerSnap.playerId);
+    if (!runtime) continue;
+    runtime.hp = playerSnap.hp;
+    runtime.maxHp = playerSnap.maxHp;
+    runtime.alive = playerSnap.alive;
+    runtime.respawnTick = playerSnap.respawnTick;
+    runtime.facing = { x: playerSnap.facingDx, y: playerSnap.facingDy };
+    runtime.lastUsedSlot = playerSnap.lastUsedSlot;
+    runtime.lastHandledInputSequence = playerSnap.lastInputSequence;
+    runtime.wasJumpPressed = Boolean(playerSnap.jumpHeld);
+    runtime.body.setTranslation({ x: playerSnap.x, y: playerSnap.y }, true);
+    runtime.body.setLinvel({ x: playerSnap.vx, y: playerSnap.vy }, true);
+    runtime.body.setEnabled(playerSnap.alive);
+
+    const abilityIds = abilityIdsForPlayer(runtime);
+    for (let slot = 0; slot < playerSnap.slotCooldownTicks.length; slot++) {
+      const remaining = playerSnap.slotCooldownTicks[slot];
+      const abilityId = abilityIds[slot];
+      if (abilityId && remaining > 0) {
+        runtime.cooldownUntil.set(abilityId, tick + remaining);
+      }
+    }
+    runtime.statuses.clear();
+    for (const status of playerSnap.statuses) {
+      const def = nextRuleset.mechanics.statuses.find((entry) => entry.id === status.id);
+      runtime.statuses.set(status.id, {
+        id: status.id,
+        name: status.name,
+        color: status.color,
+        tags: status.tags.slice(),
+        durationTicks: status.durationTicks,
+        untilTick: tick + status.remainingTicks,
+        appliedTick: Math.max(0, tick - Math.max(0, status.durationTicks - status.remainingTicks)),
+        stacks: status.stacks,
+        maxStacks: def?.maxStacks ?? Math.max(1, status.stacks),
+        movementMultiplier: status.movementMultiplier,
+        damageDealtMultiplier: status.damageDealtMultiplier,
+        damageTakenMultiplier: status.damageTakenMultiplier,
+        periodic: def?.periodic,
+      });
+    }
+    for (const res of playerSnap.resources) {
+      const existing = runtime.resources.get(res.id);
+      if (existing) {
+        existing.value = res.value;
+      }
+    }
+  }
+
+  for (const objSnap of snap.objectives) {
+    const runtimeObj = objectives.get(objSnap.objectiveId);
+    if (!runtimeObj) continue;
+    runtimeObj.activeZoneId = objSnap.activeZoneId;
+    runtimeObj.lastScoredTeamId = objSnap.lastScoredTeamId;
+    runtimeObj.controllingTeamId = objSnap.controllingTeamId;
+    runtimeObj.contestProgress = objSnap.contestProgress;
+    if (runtimeObj.definition.kind === 'relicPush') {
+      runtimeObj.lastScoreTick = tick - Math.max(0, runtimeObj.definition.scoreCooldownTicks - objSnap.scoreCooldownTicks);
+      const body = runtimeObj.bodyId ? physicsBodies.get(runtimeObj.bodyId) : undefined;
+      if (body) {
+        body.body.setTranslation({ x: objSnap.x, y: objSnap.y }, true);
+        body.body.setLinvel({ x: objSnap.vx, y: objSnap.vy }, true);
+      }
+    }
+  }
+
+  recordPoseHistory();
+  tickHandle = setTimeout(runTickLoop, stepIntervalMs) as unknown as number;
+  port.postMessage({ type: 'ready', ruleset: nextRuleset });
+  port.postMessage({ type: 'snapshot', snapshot: readSnapshot() });
 }
 
 function runTickLoop(): void {

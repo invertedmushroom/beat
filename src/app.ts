@@ -18,6 +18,7 @@ import { PointerWorldAdapter } from './input/PointerWorldAdapter';
 import { adaptProfileToRules, BUILTIN_PROFILE_IDS, type UiProfileId } from './input/profiles';
 import { getControlProfileOptions, getProfileBehavior, type OverrideKey } from './input/profileRegistry';
 import { installTapFirePointerGesture } from './input/tapFirePointerGesture';
+import { HostMigrationCoordinator } from './net/hostMigration';
 import { SnapshotSmoother, type SnapshotSmoothingStats } from './net/snapshotSmoothing';
 import { HostSession, ClientSession, type NetDiagnostics } from './net/webrtc';
 import { CanvasRenderer } from './render/CanvasRenderer';
@@ -163,6 +164,7 @@ export class BeatApp {
   private engine?: EngineClient;
   private hostSession?: HostSession;
   private clientSession?: ClientSession;
+  private migrationCoordinator?: HostMigrationCoordinator;
   private localPlayerId?: string;
   private ruleset?: Ruleset;
   private unsubscribeRooms?: () => void;
@@ -405,6 +407,8 @@ export class BeatApp {
       room,
       ruleset: this.ruleset,
       hostPeerId: this.peerId,
+      fencingToken: 1,
+      getCurrentTick: () => this.lastSnapshot?.tick ?? 0,
     });
     this.hostSession.onLog((message) => this.log(message));
     this.hostSession.onStats((stats) => {
@@ -412,6 +416,7 @@ export class BeatApp {
       this.updateNetworkLine();
     });
     await this.hostSession.start();
+    this.startMigrationCoordinator(room, true);
     this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(this.ruleset.contentHash)}`;
     this.setStatus(`hosting: ${room.name}`);
     this.log(`room open: ${room.roomId}`);
@@ -523,6 +528,7 @@ export class BeatApp {
     });
     try {
       await this.clientSession.connect(room);
+      this.startMigrationCoordinator(room, false);
       this.setStatus(`joining: ${room.name}`);
     } catch (error: unknown) {
       this.log(`join failed: ${readError(error)}`);
@@ -747,6 +753,95 @@ export class BeatApp {
     return { x: player.x, y: player.y };
   }
 
+  private startMigrationCoordinator(room: RoomInfo, isHost: boolean): void {
+    this.migrationCoordinator?.dispose();
+    this.migrationCoordinator = new HostMigrationCoordinator({
+      directory: this.directory,
+      roomId: room.roomId,
+      localPeerId: this.peerId,
+      isHost,
+      initialEpoch: room.epoch ?? 1,
+      initialFencingToken: room.fencingToken ?? 1,
+      callbacks: {
+        getCurrentTick: () => this.lastSnapshot?.tick ?? this.clientSession?.latestTick() ?? 0,
+        getTelemetry: () => ({
+          highestAckedTick: this.clientSession?.latestTick() ?? this.lastSnapshot?.tick ?? 0,
+          meanRttMs: this.clientSession?.currentRttMs() ?? 0,
+          isMobile: this.capabilities.anyCoarsePointer,
+          batteryLevelPct: 100,
+          workerActive: true,
+        }),
+        onFencingToken: (token) => {
+          this.hostSession?.setFencingToken(token);
+          this.clientSession?.setMinFencingToken(token);
+        },
+        onFreeze: (freezeTick) => {
+          this.setStatus(`migrating host (tick ${freezeTick})...`);
+        },
+        onPromotedToHost: (migratedRoom) => void this.promoteClientToHost(migratedRoom),
+        onFollowNewHost: (migratedRoom) => void this.clientSession?.retargetHost(migratedRoom),
+        onDemoted: (migratedRoom) => void this.demoteHostToClient(migratedRoom),
+        onLog: (message) => this.log(message),
+      },
+    });
+    this.migrationCoordinator.start();
+  }
+
+  private async promoteClientToHost(room: RoomInfo): Promise<void> {
+    const snap = this.lastSnapshot;
+    const ruleset = this.ruleset;
+    const localPlayerId = this.localPlayerId;
+    if (!snap || !ruleset || !localPlayerId || this.mode !== 'client') {
+      return;
+    }
+    this.clientSession?.destroy();
+    this.clientSession = undefined;
+    this.snapshotSmoother?.destroy();
+    this.snapshotSmoother = undefined;
+    this.renderer.setSnapshotProvider(undefined);
+    this.clearActiveClientSession();
+    this.mode = 'host';
+    this.engine?.destroy();
+    this.engine = new EngineClient();
+    this.engine.onNotice((message) => this.log(message));
+    await this.engine.restoreCheckpoint({ version: 1, tick: snap.tick, ruleset, snapshot: snap }, localPlayerId);
+    this.unsubscribeSnapshot?.();
+    this.unsubscribeSnapshot = this.engine.onSnapshot((snapshot) => {
+      this.consumeSnapshot(snapshot, `hosting: ${room.name}`);
+      this.hostSession?.broadcastSnapshot(snapshot);
+    });
+    this.hostSession = new HostSession({
+      directory: this.directory,
+      engine: this.engine,
+      room: { ...room, hostPeerId: this.peerId },
+      ruleset,
+      hostPeerId: this.peerId,
+      fencingToken: room.fencingToken ?? 1,
+      getCurrentTick: () => this.lastSnapshot?.tick ?? 0,
+    });
+    this.hostSession.onLog((message) => this.log(message));
+    this.hostSession.onStats((stats) => {
+      this.networkStats = stats;
+      this.updateNetworkLine();
+    });
+    await this.hostSession.start();
+    this.setStatus(`hosting (migrated): ${room.name}`);
+  }
+
+  private async demoteHostToClient(room: RoomInfo): Promise<void> {
+    if (this.mode !== 'host') return;
+    this.unsubscribeSnapshot?.();
+    this.unsubscribeSnapshot = undefined;
+    this.hostSession?.destroy({ closeRoom: false });
+    this.hostSession = undefined;
+    this.engine?.destroy();
+    this.engine = undefined;
+    this.setStatus(`host demoted: ${room.name}`);
+    if (room.status !== 'migrating' && room.status !== 'closed' && room.hostPeerId !== this.peerId) {
+      await this.joinRoom(room, { allowReservedSlot: true });
+    }
+  }
+
   private stopActiveMode(): void {
     const wasReplay = this.mode === 'replay';
     this.replays.endSession();
@@ -756,6 +851,8 @@ export class BeatApp {
     this.penHoverWorld = undefined;
     this.renderer.setAimGhost(undefined);
     this.hideArenaHint();
+    this.migrationCoordinator?.dispose();
+    this.migrationCoordinator = undefined;
     this.unsubscribeSnapshot?.();
     this.unsubscribeSnapshot = undefined;
     this.hostSession?.destroy();

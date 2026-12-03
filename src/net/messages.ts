@@ -139,7 +139,7 @@ function isRoomInfoLike(value: unknown): value is RoomInfo {
     isSafeInteger(value.playerCount) &&
     isSafeInteger(value.maxPlayers) &&
     value.transport === 'webrtc' &&
-    (value.status === 'open' || value.status === 'full' || value.status === 'closed') &&
+    (value.status === 'open' || value.status === 'full' || value.status === 'migrating' || value.status === 'closed') &&
     isFiniteNumber(value.createdAt) &&
     isFiniteNumber(value.lastHeartbeat)
   );

@@ -1,4 +1,4 @@
-import type { EngineCommand, EngineEvent, EngineSnapshot, EngineTickTiming, PlayerInput, PlayerSpawn, Ruleset } from './protocol';
+import type { EngineCheckpoint, EngineCommand, EngineEvent, EngineSnapshot, EngineTickTiming, PlayerInput, PlayerSpawn, Ruleset } from './protocol';
 
 type SnapshotListener = (snapshot: EngineSnapshot) => void;
 type NoticeListener = (message: string) => void;
@@ -25,6 +25,12 @@ export class EngineClient {
   init(ruleset: Ruleset, seed = 1): Promise<void> {
     this.timing = undefined;
     this.post({ type: 'init', ruleset, seed });
+    return this.readyPromise;
+  }
+
+  restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string): Promise<void> {
+    this.timing = undefined;
+    this.post({ type: 'restore-checkpoint', checkpoint, localPlayerId });
     return this.readyPromise;
   }
 

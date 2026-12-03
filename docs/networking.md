@@ -132,6 +132,15 @@ The private STDB `hosted_room_sweep` schedule runs every five seconds without a 
 
 The schedule is seeded idempotently on init, connection, and room advertisement so existing databases acquire it after a module update. The public `pruneHostedRooms` reducer remains available for refreshes. Expired rooms reject joins and signaling before the next sweep. Advertisements use the owner-checked `createHostedRoom` upsert so a host can restore a swept lease after suspension. Session shutdown suppresses further advertisements.
 
+### Split-brain-safe host migration
+
+`spacetimedb/src/index.ts` tracks monotonic `epoch`, `fencingToken`, `freezeTick`, and `migratingSince` columns on `hosted_room` plus candidate election telemetry (`highestAckedTick`, `meanRttMs`, `isMobile`, `batteryLevelPct`, `workerActive`) on `hosted_room_peer`:
+
+- **Autonomous migration trigger:** When a room's host lease lapses (`> 8 s`) and at least one accepted peer has reported recent activity (`<= 12 s`), the 5-second `hosted_room_sweep` transitions the room to `status = 'migrating'` and increments `epoch` and `fencingToken` instead of deleting the room. Unclaimed migrating rooms are swept after a `12 s` grace window.
+- **Voluntary mobile handoff:** `HostMigrationCoordinator` (`src/net/hostMigration.ts`) hooks `visibilitychange` (`hidden`) and `pagehide` to invoke `initiateHostMigration(roomId, finalTick)` before mobile tab suspension.
+- **Deterministic peer election & atomic claim:** Surviving peers rank accepted active candidates identically (`highestAckedTick` DESC → desktop over mobile → `batteryLevelPct` DESC → `meanRttMs` ASC → `joinedAt` ASC → `peerId`). Rank-0 calls `claimHostAuthority(roomId, peerId, expectedEpoch)` immediately; lower-ranked peers back off by `rank * 1,500 ms`. SpacetimeDB enforces `room.epoch === expectedEpoch` transactionally so exactly one successor wins and `epoch`/`fencingToken` advance again.
+- **Wire fencing & checkpoint hydration:** Header byte `3` of the 24-byte binary snapshot packet carries the 8-bit `fencingToken` (`0` for legacy/replays). `SnapshotDecoder` drops any zombie-host packet with `fencingToken < minFencingToken` before reassembly or decode, and cleanly resets its baseline chain when a newer fencing token arrives. The promoted client hydrates a fresh worker via `restore-checkpoint` from its latest authoritative snapshot and resumes authoritative simulation without resetting scores or arena positions.
+
 ## Local directory fallback
 
 `src/rooms/localDirectory.ts` is a browser-only implementation for quick same-origin testing.
