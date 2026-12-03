@@ -96,6 +96,11 @@ type RuntimePhysicsBody = {
   body: RAPIER.RigidBody;
   radius: number;
   color: string;
+  mass: number;
+  friction: number;
+  restitution: number;
+  linearDamping: number;
+  canSleep: boolean;
   createdTick: number;
   lifetimeTicks: number;
   expires: boolean;
@@ -112,6 +117,8 @@ type RuntimeConstraint = {
   anchorPoint?: Vec2;
   hiddenAnchorBody?: RAPIER.RigidBody;
   length: number;
+  stiffness: number;
+  damping: number;
   color: string;
   createdTick: number;
   lifetimeTicks: number;
@@ -318,6 +325,9 @@ function handleCommand(command: EngineCommand): void {
     case 'init':
       initialize(command.ruleset);
       return;
+    case 'export-checkpoint':
+      exportCheckpoint();
+      return;
     case 'restore-checkpoint':
       restoreCheckpoint(command.checkpoint, command.localPlayerId);
       return;
@@ -416,6 +426,130 @@ function initialize(nextRuleset: Ruleset): void {
   port.postMessage({ type: 'ready', ruleset: nextRuleset });
 }
 
+function exportCheckpoint(): void {
+  if (!ruleset) {
+    throw new Error('Cannot export checkpoint before engine initialization');
+  }
+  const npcConfigs: Record<string, RuntimeNpcConfig> = {};
+  for (const [playerId, player] of players) {
+    if (player.npc) {
+      npcConfigs[playerId] = {
+        ...player.npc.config,
+        loadoutAbilityIds: player.npc.config.loadoutAbilityIds.slice(),
+        behavior: { ...player.npc.config.behavior },
+        casting: { ...player.npc.config.casting, slots: player.npc.config.casting.slots.slice() },
+      };
+    }
+  }
+  const checkpoint: EngineCheckpoint = {
+    version: 1,
+    tick,
+    ruleset,
+    snapshot: readSnapshot(),
+    projectiles: projectiles.map((proj) => ({
+      projectileId: proj.projectileId,
+      ownerId: proj.ownerId,
+      ability: structuredClone(proj.ability),
+      x: proj.x,
+      y: proj.y,
+      dx: proj.dx,
+      dy: proj.dy,
+      ageTicks: proj.ageTicks,
+      traveled: proj.traveled,
+      hitBodies: Array.from(proj.hitBodies),
+    })),
+    melees: melees.map((melee) => ({
+      effectId: melee.effectId,
+      ownerId: melee.ownerId,
+      ability: structuredClone(melee.ability),
+      dx: melee.dx,
+      dy: melee.dy,
+      startedTick: melee.startedTick,
+      hitPlayers: Array.from(melee.hitPlayers),
+      hitBodies: Array.from(melee.hitBodies),
+    })),
+    physicsBodies: Array.from(physicsBodies.values()).map((entry) => {
+      const pos = entry.body.translation();
+      const vel = entry.body.linvel();
+      return {
+        bodyId: entry.bodyId,
+        ownerId: entry.ownerId,
+        sourceAbilityId: entry.sourceAbilityId,
+        x: pos.x,
+        y: pos.y,
+        vx: vel.x,
+        vy: vel.y,
+        radius: entry.radius,
+        color: entry.color,
+        mass: entry.mass,
+        friction: entry.friction,
+        restitution: entry.restitution,
+        linearDamping: entry.linearDamping,
+        createdTick: entry.createdTick,
+        lifetimeTicks: entry.lifetimeTicks,
+        expires: entry.expires,
+        canSleep: entry.canSleep,
+      };
+    }),
+    constraints: Array.from(constraints.values()).map((entry) => ({
+      constraintId: entry.constraintId,
+      kind: entry.kind,
+      targetId: entry.targetId,
+      ownerId: entry.ownerId,
+      sourceAbilityId: entry.sourceAbilityId,
+      anchorBodyId: entry.anchorBodyId,
+      anchorPoint: entry.anchorPoint ? { ...entry.anchorPoint } : undefined,
+      length: entry.length,
+      stiffness: entry.stiffness,
+      damping: entry.damping,
+      color: entry.color,
+      createdTick: entry.createdTick,
+      lifetimeTicks: entry.lifetimeTicks,
+    })),
+    npcConfigs,
+  };
+  port.postMessage({ type: 'checkpoint', checkpoint });
+}
+
+function resolveRestoredNpcConfig(
+  playerSnap: EngineSnapshot['players'][number],
+  nextRuleset: Ruleset,
+  checkpointConfigs?: Record<string, RuntimeNpcConfig>,
+): RuntimeNpcConfig | undefined {
+  if (playerSnap.role !== 'npc') return undefined;
+  const direct = checkpointConfigs?.[playerSnap.playerId];
+  if (direct) return direct;
+
+  // Fallback reconstruction from ruleset spawns/archetypes when promoting from a snapshot alone.
+  const allSpawns = [
+    ...nextRuleset.npcs.sessionSpawns.map((s) => ({ id: `session-npc-${s.id}`, spawn: s })),
+    ...nextRuleset.npcs.labSpawns.map((s) => ({ id: `lab-npc-${s.id}`, spawn: s })),
+  ];
+  const matchedSpawn = allSpawns.find((entry) => entry.id === playerSnap.playerId)?.spawn;
+  const archetype =
+    (matchedSpawn && nextRuleset.npcs.archetypes.find((a) => a.id === matchedSpawn.archetypeId)) ??
+    nextRuleset.npcs.archetypes.find((a) => a.name === playerSnap.displayName && a.hue === playerSnap.hue) ??
+    nextRuleset.npcs.archetypes.find((a) => a.name === playerSnap.displayName) ??
+    nextRuleset.npcs.archetypes[0];
+  if (!archetype) return undefined;
+  return {
+    archetypeId: archetype.id,
+    team: playerSnap.team ?? matchedSpawn?.team ?? archetype.team,
+    hpMultiplier: archetype.hpMultiplier,
+    speedMultiplier: archetype.speedMultiplier,
+    loadoutAbilityIds: archetype.loadout.abilityIds.slice(),
+    behavior: { ...archetype.behavior },
+    casting: { ...archetype.casting, slots: archetype.casting.slots.slice() },
+  };
+}
+
+function numericIdSuffix(id: string): number {
+  const dash = id.lastIndexOf('-');
+  if (dash < 0) return 0;
+  const parsed = Number.parseInt(id.slice(dash + 1), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string): void {
   const nextRuleset = checkpoint.ruleset;
   setupWorld(nextRuleset);
@@ -431,6 +565,7 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
   }
 
   for (const playerSnap of snap.players) {
+    const npcConfig = resolveRestoredNpcConfig(playerSnap, nextRuleset, checkpoint.npcConfigs);
     addPlayer({
       playerId: playerSnap.playerId,
       displayName: playerSnap.displayName,
@@ -438,6 +573,7 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
       local: playerSnap.playerId === localPlayerId,
       role: playerSnap.role,
       team: playerSnap.team,
+      npc: npcConfig,
       spawnPoint: playerSnap.role === 'player' ? undefined : { x: playerSnap.x, y: playerSnap.y },
     });
     const runtime = players.get(playerSnap.playerId);
@@ -456,6 +592,18 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     runtime.body.setTranslation({ x: playerSnap.x, y: playerSnap.y }, true);
     runtime.body.setLinvel({ x: playerSnap.vx, y: playerSnap.vy }, true);
     runtime.body.setEnabled(playerSnap.alive);
+
+    if (playerSnap.charging) {
+      const chargeAbility = nextRuleset.abilities.find((a) => a.id === playerSnap.charging!.abilityId);
+      if (chargeAbility) {
+        runtime.charging = {
+          slot: playerSnap.charging.slot,
+          ability: chargeAbility,
+          startedTick: Math.max(0, tick - playerSnap.charging.chargeTicks),
+          aim: { x: playerSnap.charging.aimDx, y: playerSnap.charging.aimDy },
+        };
+      }
+    }
 
     const abilityIds = abilityIdsForPlayer(runtime);
     for (let slot = 0; slot < playerSnap.slotCooldownTicks.length; slot++) {
@@ -492,6 +640,9 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
     }
   }
 
+  // Restore objectives and map original relic body IDs to newly created runtime bodies.
+  const objectiveOldBodyIds = new Set<string>();
+  const bodyIdAlias = new Map<string, string>();
   for (const objSnap of snap.objectives) {
     const runtimeObj = objectives.get(objSnap.objectiveId);
     if (!runtimeObj) continue;
@@ -505,14 +656,275 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
       if (body) {
         body.body.setTranslation({ x: objSnap.x, y: objSnap.y }, true);
         body.body.setLinvel({ x: objSnap.vx, y: objSnap.vy }, true);
+        if (objSnap.bodyId) {
+          objectiveOldBodyIds.add(objSnap.bodyId);
+          bodyIdAlias.set(objSnap.bodyId, body.bodyId);
+        }
       }
     }
+  }
+
+  // Restore non-objective dynamic physics bodies.
+  if (world) {
+    if (checkpoint.physicsBodies) {
+      for (const saved of checkpoint.physicsBodies) {
+        if (objectiveOldBodyIds.has(saved.bodyId)) continue;
+        const rb = world.createRigidBody(
+          RAPIER.RigidBodyDesc.dynamic()
+            .setTranslation(saved.x, saved.y)
+            .setLinvel(saved.vx, saved.vy)
+            .setLinearDamping(saved.linearDamping)
+            .setAngularDamping(saved.linearDamping)
+            .setCcdEnabled(true)
+            .setCanSleep(saved.canSleep),
+        );
+        world.createCollider(
+          RAPIER.ColliderDesc.ball(saved.radius)
+            .setMass(saved.mass)
+            .setFriction(saved.friction)
+            .setRestitution(saved.restitution),
+          rb,
+        );
+        physicsBodies.set(saved.bodyId, {
+          bodyId: saved.bodyId,
+          ownerId: saved.ownerId,
+          sourceAbilityId: saved.sourceAbilityId,
+          body: rb,
+          radius: saved.radius,
+          color: saved.color,
+          mass: saved.mass,
+          friction: saved.friction,
+          restitution: saved.restitution,
+          linearDamping: saved.linearDamping,
+          canSleep: saved.canSleep,
+          createdTick: saved.createdTick,
+          lifetimeTicks: saved.lifetimeTicks,
+          expires: saved.expires,
+        });
+        bodyIdAlias.set(saved.bodyId, saved.bodyId);
+        physicsBodyIndex = Math.max(physicsBodyIndex, numericIdSuffix(saved.bodyId));
+      }
+    } else {
+      for (const bodySnap of snap.physicsBodies) {
+        if (objectiveOldBodyIds.has(bodySnap.bodyId)) continue;
+        const spec = findBodySpecForAbility(nextRuleset, bodySnap.sourceAbilityId);
+        const mass = spec?.mass ?? 4;
+        const friction = spec?.friction ?? 0.2;
+        const restitution = spec?.restitution ?? 0.6;
+        const linearDamping = spec?.linearDamping ?? 0.5;
+        const rb = world.createRigidBody(
+          RAPIER.RigidBodyDesc.dynamic()
+            .setTranslation(bodySnap.x, bodySnap.y)
+            .setLinvel(bodySnap.vx, bodySnap.vy)
+            .setLinearDamping(linearDamping)
+            .setAngularDamping(linearDamping)
+            .setCcdEnabled(true)
+            .setCanSleep(false),
+        );
+        world.createCollider(
+          RAPIER.ColliderDesc.ball(bodySnap.radius).setMass(mass).setFriction(friction).setRestitution(restitution),
+          rb,
+        );
+        physicsBodies.set(bodySnap.bodyId, {
+          bodyId: bodySnap.bodyId,
+          ownerId: bodySnap.ownerId,
+          sourceAbilityId: bodySnap.sourceAbilityId,
+          body: rb,
+          radius: bodySnap.radius,
+          color: bodySnap.color,
+          mass,
+          friction,
+          restitution,
+          linearDamping,
+          canSleep: false,
+          createdTick: tick,
+          lifetimeTicks: Math.max(1, bodySnap.remainingTicks),
+          expires: true,
+        });
+        bodyIdAlias.set(bodySnap.bodyId, bodySnap.bodyId);
+        physicsBodyIndex = Math.max(physicsBodyIndex, numericIdSuffix(bodySnap.bodyId));
+      }
+    }
+
+    // Restore active spring constraints (snares and drag tethers).
+    const savedConstraints = checkpoint.constraints ?? snap.constraints.map((c) => {
+      const spring = findSpringParamsForAbility(nextRuleset, c.sourceAbilityId, c.kind);
+      return {
+        constraintId: c.constraintId,
+        kind: c.kind,
+        targetId: c.targetId,
+        ownerId: c.ownerId,
+        sourceAbilityId: c.sourceAbilityId,
+        anchorBodyId: c.anchorBodyId,
+        anchorPoint: c.anchorBodyId ? undefined : { x: c.anchorX, y: c.anchorY },
+        length: c.length,
+        stiffness: spring.stiffness,
+        damping: spring.damping,
+        color: c.color,
+        createdTick: tick,
+        lifetimeTicks: Math.max(1, c.remainingTicks),
+      };
+    });
+    for (const saved of savedConstraints) {
+      const target = players.get(saved.targetId);
+      if (!target || !target.alive) continue;
+      let anchorBody: RAPIER.RigidBody | undefined;
+      let anchorBodyId: string | undefined;
+      let anchorPoint: Vec2 | undefined;
+      let hiddenAnchorBody: RAPIER.RigidBody | undefined;
+      if (saved.anchorBodyId) {
+        const mappedId = bodyIdAlias.get(saved.anchorBodyId) ?? saved.anchorBodyId;
+        const foundBody = physicsBodies.get(mappedId);
+        if (!foundBody) continue;
+        anchorBody = foundBody.body;
+        anchorBodyId = foundBody.bodyId;
+      } else if (saved.anchorPoint) {
+        hiddenAnchorBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(saved.anchorPoint.x, saved.anchorPoint.y));
+        anchorBody = hiddenAnchorBody;
+        anchorPoint = { ...saved.anchorPoint };
+      } else {
+        continue;
+      }
+      const joint = createSpringJoint(target.body, anchorBody, saved.length, saved.stiffness, saved.damping);
+      constraints.set(saved.constraintId, {
+        constraintId: saved.constraintId,
+        kind: saved.kind,
+        targetId: saved.targetId,
+        ownerId: saved.ownerId,
+        sourceAbilityId: saved.sourceAbilityId,
+        joint,
+        anchorBodyId,
+        anchorPoint,
+        hiddenAnchorBody,
+        length: saved.length,
+        stiffness: saved.stiffness,
+        damping: saved.damping,
+        color: saved.color,
+        createdTick: saved.createdTick,
+        lifetimeTicks: saved.lifetimeTicks,
+      });
+      constraintIndex = Math.max(constraintIndex, numericIdSuffix(saved.constraintId));
+    }
+  }
+
+  // Restore active projectiles (exact from checkpoint, or reconstructed from snapshot).
+  if (checkpoint.projectiles) {
+    for (const saved of checkpoint.projectiles) {
+      projectiles.push({
+        projectileId: saved.projectileId,
+        ownerId: saved.ownerId,
+        ability: structuredClone(saved.ability),
+        x: saved.x,
+        y: saved.y,
+        dx: saved.dx,
+        dy: saved.dy,
+        ageTicks: saved.ageTicks,
+        traveled: saved.traveled,
+        rewindTicks: 0,
+        hitBodies: new Set(saved.hitBodies),
+      });
+      projectileIndex = Math.max(projectileIndex, numericIdSuffix(saved.projectileId));
+    }
+  } else {
+    for (const projSnap of snap.projectiles) {
+      const baseAbility = nextRuleset.abilities.find(
+        (candidate): candidate is ProjectileAbility => candidate.id === projSnap.abilityId && candidate.shape === 'projectile',
+      );
+      if (!baseAbility) continue;
+      const owner = players.get(projSnap.ownerId);
+      const ownerPos = owner?.body.translation();
+      const fromOwner = ownerPos ? normalized(projSnap.x - ownerPos.x, projSnap.y - ownerPos.y) : undefined;
+      const dir = fromOwner ?? (owner ? normalized(owner.input.aimDx, owner.input.aimDy) ?? owner.facing : { x: 1, y: 0 });
+      projectiles.push({
+        projectileId: projSnap.projectileId,
+        ownerId: projSnap.ownerId,
+        ability: { ...baseAbility, radius: projSnap.radius, color: projSnap.color },
+        x: projSnap.x,
+        y: projSnap.y,
+        dx: dir.x,
+        dy: dir.y,
+        ageTicks: 0,
+        traveled: 0,
+        rewindTicks: 0,
+        hitBodies: new Set(),
+      });
+      projectileIndex = Math.max(projectileIndex, numericIdSuffix(projSnap.projectileId));
+    }
+  }
+
+  // Restore active melee swings.
+  if (checkpoint.melees) {
+    for (const saved of checkpoint.melees) {
+      melees.push({
+        effectId: saved.effectId,
+        ownerId: saved.ownerId,
+        ability: structuredClone(saved.ability),
+        dx: saved.dx,
+        dy: saved.dy,
+        startedTick: saved.startedTick,
+        rewindTicks: 0,
+        hitPlayers: new Set(saved.hitPlayers),
+        hitBodies: new Set(saved.hitBodies),
+      });
+      effectIndex = Math.max(effectIndex, numericIdSuffix(saved.effectId));
+    }
+  }
+
+  // Restore active visual effects and combat texts.
+  for (const eff of snap.effects) {
+    effects.push({
+      effectId: eff.effectId,
+      kind: eff.kind,
+      x: eff.x,
+      y: eff.y,
+      radius: eff.radius,
+      color: eff.color,
+      createdTick: Math.max(0, tick - eff.ageTicks),
+      lifetimeTicks: eff.lifetimeTicks,
+    });
+    effectIndex = Math.max(effectIndex, numericIdSuffix(eff.effectId));
+  }
+  for (const txt of snap.combatTexts) {
+    combatTexts.push({
+      textId: txt.textId,
+      kind: txt.kind,
+      x: txt.x,
+      y: txt.y,
+      amount: txt.amount,
+      color: txt.color,
+      createdTick: Math.max(0, tick - txt.ageTicks),
+      lifetimeTicks: txt.lifetimeTicks,
+    });
+    combatTextIndex = Math.max(combatTextIndex, numericIdSuffix(txt.textId));
   }
 
   recordPoseHistory();
   tickHandle = setTimeout(runTickLoop, stepIntervalMs) as unknown as number;
   port.postMessage({ type: 'ready', ruleset: nextRuleset });
   port.postMessage({ type: 'snapshot', snapshot: readSnapshot() });
+}
+
+function findBodySpecForAbility(activeRuleset: Ruleset, abilityId: string | undefined): PhysicsBodySpec | undefined {
+  if (!abilityId) return undefined;
+  const ability = activeRuleset.abilities.find((entry) => entry.id === abilityId);
+  for (const effect of ability?.effects ?? []) {
+    if (effect.kind === 'spawnBody' || effect.kind === 'dragBody') return effect.body;
+    if (effect.kind === 'snare' && effect.body) return effect.body;
+  }
+  return undefined;
+}
+
+function findSpringParamsForAbility(
+  activeRuleset: Ruleset,
+  abilityId: string | undefined,
+  kind: ConstraintSnapshot['kind'],
+): { stiffness: number; damping: number } {
+  const ability = abilityId ? activeRuleset.abilities.find((entry) => entry.id === abilityId) : undefined;
+  for (const effect of ability?.effects ?? []) {
+    if (kind === 'snare' && effect.kind === 'snare') return { stiffness: effect.stiffness, damping: effect.damping };
+    if (kind === 'drag' && effect.kind === 'dragBody') return { stiffness: effect.stiffness, damping: effect.damping };
+  }
+  return { stiffness: 18, damping: 2 };
 }
 
 function runTickLoop(): void {
@@ -1520,6 +1932,11 @@ function createPhysicsBody(
     body,
     radius: spec.radius,
     color: spec.color,
+    mass: spec.mass,
+    friction: spec.friction,
+    restitution: spec.restitution,
+    linearDamping: spec.linearDamping,
+    canSleep,
     createdTick: tick,
     lifetimeTicks: spec.lifetimeTicks,
     expires,
@@ -1572,6 +1989,8 @@ function applySnare(
     anchorPoint,
     hiddenAnchorBody,
     length: effect.radius,
+    stiffness: effect.stiffness,
+    damping: effect.damping,
     color,
     createdTick: tick,
     lifetimeTicks: effect.durationTicks,
@@ -1619,6 +2038,8 @@ function applyDragBody(
     joint,
     anchorBodyId: physicsBody.bodyId,
     length: effect.leashLength,
+    stiffness: effect.stiffness,
+    damping: effect.damping,
     color,
     createdTick: tick,
     lifetimeTicks: effect.durationTicks,

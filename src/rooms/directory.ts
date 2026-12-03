@@ -47,20 +47,21 @@ export type RoomSignal = {
   toPeerId: string;
   kind: SignalKind;
   payload: unknown;
+  fencingToken?: number;
   createdAt: number;
 };
 
 export type RoomDirectory = {
   advertiseRoom(room: RoomInfo): void | Promise<void>;
   heartbeatRoom?(roomId: string, playerCount: number, status: RoomStatus, fencingToken: number, currentTick: number): void | Promise<void>;
-  closeRoom(roomId: string): void | Promise<void>;
+  closeRoom(roomId: string, fencingToken?: number): void | Promise<void>;
   listRooms(): RoomInfo[];
   refreshRooms?(): void | Promise<void>;
   subscribeRooms(listener: (rooms: RoomInfo[]) => void): () => void;
   subscribeRoomPeers?(roomId: string, listener: (peers: RoomPeerCandidate[]) => void): () => void;
   requestJoinRoom?(roomId: string, peerId: string, displayName: string): void | Promise<void>;
   reportPeerTelemetry?(roomId: string, peerId: string, telemetry: PeerTelemetry): void | Promise<void>;
-  initiateHostMigration?(roomId: string, finalTick: number): void | Promise<void>;
+  initiateHostMigration?(roomId: string, finalTick: number, fencingToken?: number): void | Promise<void>;
   claimHostAuthority?(roomId: string, newHostPeerId: string, expectedEpoch: number): void | Promise<void>;
   leaveRoom?(roomId: string, peerId: string): void | Promise<void>;
   sendSignal(signal: RoomSignal): void | Promise<void>;

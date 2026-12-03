@@ -112,6 +112,7 @@ export const createHostedRoom = spacetimedb.reducer(
     maxPlayers: t.u32(),
     transport: t.string(),
     status: t.string(),
+    fencingToken: t.u64(),
   },
   (ctx, args) => {
     assertRoomShape(args);
@@ -123,12 +124,25 @@ export const createHostedRoom = spacetimedb.reducer(
     if (existing && existing.status === 'migrating') {
       throw new SenderError('Room is migrating; authority lease revoked');
     }
+    if (existing && existing.fencingToken !== args.fencingToken) {
+      throw new SenderError('Stale fencing token: host authority already revoked');
+    }
 
     const next = {
-      ...args,
+      roomId: args.roomId,
+      hostPeerId: args.hostPeerId,
+      name: args.name,
+      rulesetId: args.rulesetId,
+      rulesetHash: args.rulesetHash,
+      contentHash: args.contentHash,
+      mapBundleId: args.mapBundleId,
+      playerCount: args.playerCount,
+      maxPlayers: args.maxPlayers,
+      transport: args.transport,
+      status: args.status,
       hostIdentity: ctx.sender,
       epoch: existing?.epoch ?? 1n,
-      fencingToken: existing?.fencingToken ?? 1n,
+      fencingToken: existing?.fencingToken ?? (args.fencingToken > 0n ? args.fencingToken : 1n),
       freezeTick: existing?.freezeTick ?? 0,
       migratingSince: existing?.migratingSince ?? ctx.timestamp,
       createdAt: existing?.createdAt ?? ctx.timestamp,
@@ -153,12 +167,9 @@ export const heartbeatHostedRoom = spacetimedb.reducer(
   },
   (ctx, { roomId, playerCount, status, fencingToken, currentTick }) => {
     assertActiveStatus(status);
-    const room = requireOwnedRoom(ctx, roomId);
+    const room = requireOwnedRoomWithToken(ctx, roomId, fencingToken);
     if (room.status === 'migrating') {
       throw new SenderError('Room is migrating; host authority suspended');
-    }
-    if (room.fencingToken !== fencingToken) {
-      throw new SenderError('Stale fencing token: host authority already revoked');
     }
     ctx.db.hostedRoom.roomId.update({
       ...room,
@@ -170,11 +181,17 @@ export const heartbeatHostedRoom = spacetimedb.reducer(
   }
 );
 
-export const closeHostedRoom = spacetimedb.reducer({ roomId: t.string() }, (ctx, { roomId }) => {
-  const room = requireOwnedRoom(ctx, roomId);
-  if (room.status === 'migrating') throw new SenderError('Room is migrating; authority lease revoked');
-  removeRoom(ctx, roomId);
-});
+export const closeHostedRoom = spacetimedb.reducer(
+  {
+    roomId: t.string(),
+    fencingToken: t.u64(),
+  },
+  (ctx, { roomId, fencingToken }) => {
+    const room = requireOwnedRoomWithToken(ctx, roomId, fencingToken);
+    if (room.status === 'migrating') throw new SenderError('Room is migrating; authority lease revoked');
+    removeRoom(ctx, roomId);
+  }
+);
 
 export const requestJoinHostedRoom = spacetimedb.reducer(
   {
@@ -229,9 +246,13 @@ export const acceptJoinHostedRoom = spacetimedb.reducer(
   {
     roomId: t.string(),
     peerId: t.string(),
+    fencingToken: t.u64(),
   },
-  (ctx, { roomId, peerId }) => {
-    requireOwnedRoom(ctx, roomId);
+  (ctx, { roomId, peerId, fencingToken }) => {
+    const room = requireOwnedRoomWithToken(ctx, roomId, fencingToken);
+    if (room.status === 'migrating') {
+      throw new SenderError('Room is migrating; authority lease revoked');
+    }
     const membership = requireMembership(ctx, roomId, peerId);
     ctx.db.hostedRoomPeer.membershipId.update({
       ...membership,
@@ -272,9 +293,10 @@ export const initiateHostMigration = spacetimedb.reducer(
   {
     roomId: t.string(),
     finalTick: t.u32(),
+    fencingToken: t.u64(),
   },
-  (ctx, { roomId, finalTick }) => {
-    const room = requireOwnedRoom(ctx, roomId);
+  (ctx, { roomId, finalTick, fencingToken }) => {
+    const room = requireOwnedRoomWithToken(ctx, roomId, fencingToken);
     if (room.status === 'migrating' || room.status === 'closed') {
       return;
     }
@@ -494,6 +516,14 @@ function requireOwnedRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {
   const room = requireRoom(ctx, roomId);
   if (!sameIdentity(room.hostIdentity, ctx.sender)) {
     throw new SenderError('Only the room host may change this room');
+  }
+  return room;
+}
+
+function requireOwnedRoomWithToken(ctx: ReducerContext, roomId: string, fencingToken: bigint): HostedRoomRow {
+  const room = requireOwnedRoom(ctx, roomId);
+  if (room.fencingToken !== fencingToken) {
+    throw new SenderError('Stale fencing token: host authority already revoked');
   }
   return room;
 }

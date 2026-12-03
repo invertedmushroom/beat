@@ -91,6 +91,7 @@ export class HostSession {
   private unsubscribeTiming?: () => void;
   private lastTiming?: EngineTickTiming;
   private readonly fencingToken: number;
+  private readonly unclaimedRestoredPeers = new Map<string, { playerId: string; lastInputSequence: number; createdAt: number }>();
 
   constructor(
     private readonly options: {
@@ -99,11 +100,26 @@ export class HostSession {
       room: RoomInfo;
       ruleset: Ruleset;
       hostPeerId: string;
+      hostPlayerId?: string;
       fencingToken?: number;
       getCurrentTick?: () => number;
+      restoredPeerPlayers?: Record<string, string>;
+      restoredPlayerSequences?: Record<string, number>;
     },
   ) {
     this.fencingToken = options.fencingToken ?? options.room.fencingToken ?? 0;
+    const now = Date.now();
+    if (options.restoredPeerPlayers) {
+      for (const [peerId, playerId] of Object.entries(options.restoredPeerPlayers)) {
+        if (peerId === options.hostPeerId || !playerId || playerId === options.hostPlayerId) continue;
+        this.unclaimedRestoredPeers.set(peerId, {
+          playerId,
+          lastInputSequence: options.restoredPlayerSequences?.[playerId] ?? 0,
+          createdAt: now,
+        });
+      }
+      this.currentPlayerCount = Math.min(options.room.maxPlayers, 1 + this.unclaimedRestoredPeers.size);
+    }
   }
 
   async start(): Promise<void> {
@@ -115,7 +131,7 @@ export class HostSession {
       this.log(`room advertise failed: ${readError(error)}`);
     }
     if (this.destroyed) {
-      await this.options.directory.closeRoom(this.options.room.roomId);
+      await this.options.directory.closeRoom(this.options.room.roomId, this.fencingToken > 0 ? this.fencingToken : undefined);
       return;
     }
     this.lastPeerTimeoutCheckAt = Date.now();
@@ -159,7 +175,7 @@ export class HostSession {
     this.unsubscribeSignals?.();
     this.unsubscribeTiming?.();
     if (options.closeRoom !== false) {
-      void Promise.resolve(this.options.directory.closeRoom(this.options.room.roomId)).catch((error: unknown) => this.log(`room close failed: ${readError(error)}`));
+      void Promise.resolve(this.options.directory.closeRoom(this.options.room.roomId, this.fencingToken > 0 ? this.fencingToken : undefined)).catch((error: unknown) => this.log(`room close failed: ${readError(error)}`));
     }
     for (const [peerId, peer] of Array.from(this.peers)) {
       this.closePeer(peerId, peer, options.closeRoom !== false);
@@ -251,8 +267,34 @@ export class HostSession {
       ...this.options.room,
       playerCount: this.currentPlayerCount,
       status: this.currentPlayerCount >= this.options.room.maxPlayers ? 'full' : 'open',
+      fencingToken: this.fencingToken > 0 ? this.fencingToken : this.options.room.fencingToken,
       lastHeartbeat: Date.now(),
     };
+  }
+
+  private currentPeerPlayers(): Record<string, string> {
+    const roster: Record<string, string> = {};
+    if (this.options.hostPlayerId) {
+      roster[this.options.hostPeerId] = this.options.hostPlayerId;
+    }
+    for (const [peerId, entry] of this.unclaimedRestoredPeers) {
+      roster[peerId] = entry.playerId;
+    }
+    for (const [peerId, peer] of this.peers) {
+      if (peer.playerId) roster[peerId] = peer.playerId;
+    }
+    return roster;
+  }
+
+  private broadcastPeerRoster(excludePeerId?: string): void {
+    const message = encodeMessage({ type: 'peer-roster', peerPlayers: this.currentPeerPlayers() });
+    for (const [peerId, peer] of this.peers) {
+      if (peerId === excludePeerId) continue;
+      if (peer.controlChannel?.readyState === 'open') {
+        peer.controlChannel.send(message);
+        this.bytesSent += message.length;
+      }
+    }
   }
 
   private publishRoomState(errorPrefix: string): void {
@@ -330,7 +372,16 @@ export class HostSession {
     await this.flushPeerIce(peerState);
     const answer = await connection.createAnswer();
     await connection.setLocalDescription(answer);
-    await this.options.directory.sendSignal(makeSignal(this.options.room.roomId, this.options.hostPeerId, signal.fromPeerId, 'answer', wrapSignalPayload(sessionId, answer)));
+    await this.options.directory.sendSignal(
+      makeSignal(
+        this.options.room.roomId,
+        this.options.hostPeerId,
+        signal.fromPeerId,
+        'answer',
+        wrapSignalPayload(sessionId, answer),
+        this.fencingToken > 0 ? this.fencingToken : undefined,
+      ),
+    );
     this.log(`answer sent to ${signal.fromPeerId}`);
     await this.flushQueuedIce(signal.fromPeerId, peerState);
   }
@@ -414,8 +465,14 @@ export class HostSession {
 
   private handleHello(peerId: string, peer: PeerState, channel: RTCDataChannel, displayName: string): void {
     const normalizedDisplayName = displayName.trim().slice(0, MAX_PEER_DISPLAY_NAME_LENGTH) || 'Player';
-    const rejoiningPlayer = Boolean(peer.playerId);
+    const reclaimed = !peer.playerId ? this.unclaimedRestoredPeers.get(peerId) : undefined;
+    const rejoiningPlayer = Boolean(peer.playerId || reclaimed);
     peer.displayName = normalizedDisplayName;
+    if (reclaimed) {
+      this.unclaimedRestoredPeers.delete(peerId);
+      peer.playerId = reclaimed.playerId;
+      peer.lastReceivedInputSequence = Math.max(peer.lastReceivedInputSequence, reclaimed.lastInputSequence);
+    }
     if (!peer.playerId && this.currentPlayerCount >= this.options.room.maxPlayers) {
       const target = peer.controlChannel?.readyState === 'open' ? peer.controlChannel : channel;
       const notice = encodeMessage({ type: 'notice', message: 'room is full' });
@@ -441,10 +498,12 @@ export class HostSession {
       });
       this.publishRoomState('room heartbeat failed');
     }
-    const response = encodeMessage({ type: 'welcome', playerId: peer.playerId, room: this.currentRoomInfo(), ruleset: this.options.ruleset });
+    const peerPlayers = this.currentPeerPlayers();
+    const response = encodeMessage({ type: 'welcome', playerId: peer.playerId, room: this.currentRoomInfo(), ruleset: this.options.ruleset, peerPlayers });
     const target = peer.controlChannel?.readyState === 'open' ? peer.controlChannel : channel;
     target.send(response);
     this.bytesSent += response.length;
+    this.broadcastPeerRoster(peerId);
     this.log(`${normalizedDisplayName} ${rejoiningPlayer ? 'rejoined' : 'joined'}`);
   }
 
@@ -522,6 +581,7 @@ export class HostSession {
     this.peers.delete(peerId);
     this.pendingIceByPeer.delete(peerId);
     if (removedPlayer) {
+      this.broadcastPeerRoster();
       this.publishRoomState('room heartbeat failed');
     }
   }
@@ -574,6 +634,19 @@ export class HostSession {
       }
       this.log(`peer timed out: ${peerId}`);
       this.closePeer(peerId, peer, false);
+    }
+    let expiredRestored = false;
+    for (const [peerId, entry] of Array.from(this.unclaimedRestoredPeers)) {
+      if (now - entry.createdAt <= HOST_PEER_TIMEOUT_MS) continue;
+      this.unclaimedRestoredPeers.delete(peerId);
+      this.options.engine.removePlayer(entry.playerId);
+      this.currentPlayerCount = Math.max(1, this.currentPlayerCount - 1);
+      expiredRestored = true;
+      this.log(`unclaimed migrated peer timed out: ${peerId}`);
+    }
+    if (expiredRestored) {
+      this.broadcastPeerRoster();
+      this.publishRoomState('room heartbeat failed');
     }
   }
 
@@ -674,8 +747,9 @@ export class ClientSession {
   private lastSentInputSequence = -1;
   private latestSnapshotTick = -1;
   private lastKeyframeRequestAt = -Infinity;
-  private minFencingToken = 0;
+  private minFencingToken = 0n;
   private transportHostPeerId?: string;
+  private peerPlayers: Record<string, string> = {};
 
   constructor(
     private readonly options: {
@@ -685,12 +759,17 @@ export class ClientSession {
     },
   ) {}
 
-  setMinFencingToken(token: number): void {
-    if (Number.isInteger(token) && token > this.minFencingToken) {
-      this.minFencingToken = Math.min(255, token);
+  setMinFencingToken(token: number | bigint): void {
+    const next = typeof token === 'bigint' ? token : Number.isInteger(token) && token > 0 ? BigInt(token) : 0n;
+    if (next > this.minFencingToken) {
+      this.minFencingToken = next;
       this.snapshotDecoder?.setMinFencingToken(this.minFencingToken);
       this.latestSnapshotTick = -1;
     }
+  }
+
+  knownPeerPlayers(): Record<string, string> {
+    return { ...this.peerPlayers };
   }
 
   latestTick(): number {
@@ -989,12 +1068,23 @@ export class ClientSession {
     }
     if (message.type === 'welcome') {
       this.localPlayerId = message.playerId;
+      if (message.peerPlayers) {
+        this.peerPlayers = { ...message.peerPlayers };
+      }
+      this.peerPlayers[this.options.peerId] = message.playerId;
       this.snapshotDecoder = new SnapshotDecoder(message.ruleset.arena, this.minFencingToken);
       // Reliable streams have independent ordering; don't send a keyframe until
       // this confirms welcome processing and decoder initialization completed.
       this.sendSnapshotAck(-1);
       for (const listener of this.welcomeListeners) {
         listener(message.playerId, message.room, message.ruleset);
+      }
+      return;
+    }
+    if (message.type === 'peer-roster') {
+      this.peerPlayers = { ...message.peerPlayers };
+      if (this.localPlayerId) {
+        this.peerPlayers[this.options.peerId] = this.localPlayerId;
       }
       return;
     }
@@ -1242,7 +1332,14 @@ export class ClientSession {
   }
 }
 
-function makeSignal(roomId: string, fromPeerId: string, toPeerId: string, kind: RoomSignal['kind'], payload: unknown): RoomSignal {
+function makeSignal(
+  roomId: string,
+  fromPeerId: string,
+  toPeerId: string,
+  kind: RoomSignal['kind'],
+  payload: unknown,
+  fencingToken?: number,
+): RoomSignal {
   return {
     signalId: createId('signal'),
     roomId,
@@ -1250,6 +1347,7 @@ function makeSignal(roomId: string, fromPeerId: string, toPeerId: string, kind: 
     toPeerId,
     kind,
     payload,
+    ...(fencingToken !== undefined ? { fencingToken } : {}),
     createdAt: Date.now(),
   };
 }

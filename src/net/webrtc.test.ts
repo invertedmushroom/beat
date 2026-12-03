@@ -145,7 +145,9 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
     expect((peers[0].keyframes.sent[0] as Uint8Array)[2]).toBe(3);
     expect((peers[1].keyframes.sent[0] as Uint8Array)[2]).toBe(2);
     expect((peers[2].snapshots.sent[0] as Uint8Array)[2]).toBe(1);
-    expect((peers[0].keyframes.sent[0] as Uint8Array)[3]).toBe(7);
+    const v3Packet = peers[0].keyframes.sent[0] as Uint8Array;
+    expect(v3Packet[3]).toBe(1); // HEADER_FLAG_FENCING_U64
+    expect(new DataView(v3Packet.buffer, v3Packet.byteOffset, v3Packet.byteLength).getBigUint64(24, false)).toBe(7n);
     expect((peers[1].keyframes.sent[0] as Uint8Array)[3]).toBe(0);
     expect((peers[2].snapshots.sent[0] as Uint8Array)[3]).toBe(0);
     now = 200;
@@ -191,3 +193,121 @@ it('shares host preparation, bounds reliable keyframes, negotiates v1/v2/v3, and
 function input(sequence: number, castSlots: number[] = []): PlayerInput {
   return { sequence, moveX: 1, moveY: 0, aimDx: 1, aimDy: 0, castSlots, slotPresses: [], slotReleases: [], sampledAtMs: sequence * 10 };
 }
+
+it('carries peer-to-player roster through promotion and reclaims restored actors without duplicating them', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval });
+  const connections: Array<{ ondatachannel?: (event: { channel: Channel }) => void }> = [];
+  vi.stubGlobal('RTCPeerConnection', class {
+    ondatachannel?: (event: { channel: Channel }) => void;
+    constructor() { connections.push(this); }
+    async setRemoteDescription() {}
+    async createAnswer() { return { type: 'answer', sdp: 'test' }; }
+    async setLocalDescription() {}
+    close() {}
+  });
+
+  let deliverSignal!: (signal: RoomSignal) => void;
+  const sentSignals: RoomSignal[] = [];
+  const closedCalls: Array<{ roomId: string; fencingToken?: number }> = [];
+  const room: RoomInfo = {
+    roomId: 'room-mig',
+    hostPeerId: 'peer-cand',
+    name: 'Migrated Arena',
+    rulesetId: 'rules',
+    rulesetHash: 'rh',
+    contentHash: 'ch',
+    mapBundleId: 'map',
+    playerCount: 3,
+    maxPlayers: 4,
+    transport: 'webrtc',
+    status: 'open',
+    epoch: 3,
+    fencingToken: 3,
+    createdAt: 0,
+    lastHeartbeat: 0,
+  };
+  const directory: RoomDirectory = {
+    advertiseRoom: () => {},
+    closeRoom: (roomId, fencingToken) => { closedCalls.push({ roomId, fencingToken }); },
+    listRooms: () => [room],
+    destroy: () => {},
+    sendSignal: (signal) => { sentSignals.push(signal); },
+    subscribeRooms: () => () => {},
+    subscribeSignals: (_id, listener) => { deliverSignal = listener; return () => {}; },
+  };
+  const addPlayer = vi.fn();
+  const removePlayer = vi.fn();
+  const submitInput = vi.fn();
+  const engine = {
+    tickTiming: () => ({ tick: 50, nextTickAtMs: 2_000, intervalMs: 1_000 / 30 }),
+    onTiming: () => () => {},
+    addPlayer,
+    removePlayer,
+    submitInput,
+  } as unknown as EngineClient;
+
+  const ruleset = createDefaultRuleset();
+  const promotedHost = new HostSession({
+    directory,
+    engine,
+    room,
+    ruleset,
+    hostPeerId: 'peer-cand',
+    hostPlayerId: 'player-cand',
+    fencingToken: 3,
+    restoredPeerPlayers: {
+      'peer-old-host': 'player-old-host',
+      'peer-cand': 'player-cand',
+      'peer-follower': 'player-follower',
+    },
+    restoredPlayerSequences: { 'player-follower': 42 },
+  });
+
+  try {
+    await promotedHost.start();
+    // Follower reconnects with offer + hello.
+    deliverSignal({
+      signalId: 'offer-follower',
+      roomId: room.roomId,
+      fromPeerId: 'peer-follower',
+      toPeerId: 'peer-cand',
+      kind: 'offer',
+      payload: { type: 'offer', sdp: 'test' },
+      createdAt: 0,
+    });
+    await vi.waitFor(() => expect(sentSignals.some((s) => s.kind === 'answer')).toBe(true));
+    // Answer signal carries the host's fencingToken (3) for STDB acceptJoinHostedRoom.
+    expect(sentSignals.find((s) => s.kind === 'answer')?.fencingToken).toBe(3);
+
+    const followerControl = new Channel('beat-control');
+    const followerInput = new Channel('beat-input');
+    connections[0].ondatachannel!({ channel: followerControl });
+    connections[0].ondatachannel!({ channel: followerInput });
+    followerControl.onmessage!({
+      data: JSON.stringify({ type: 'hello', displayName: 'Follower', snapshotProtocol: 1, snapshotCodecVersion: 2, maxSnapshotCodecVersion: 3 }),
+    });
+
+    // Must reclaim existing restored actor without creating a duplicate via engine.addPlayer!
+    expect(addPlayer).not.toHaveBeenCalled();
+    const welcome = JSON.parse(followerControl.sent[0] as string) as { type: string; playerId: string; room: RoomInfo; peerPlayers: Record<string, string> };
+    expect(welcome.type).toBe('welcome');
+    expect(welcome.playerId).toBe('player-follower');
+    expect(welcome.room.playerCount).toBe(3);
+    expect(welcome.peerPlayers['peer-follower']).toBe('player-follower');
+    expect(welcome.peerPlayers['peer-cand']).toBe('player-cand');
+
+    // Reclaimed follower's stale sequence (<= 42) is ignored, while new sequence 43 routes to restored playerId.
+    const baseInput = { moveX: 1, moveY: 0, aimDx: 1, aimDy: 0, castSlots: [], slotPresses: [], slotReleases: [], sampledAtMs: 100 };
+    followerInput.onmessage!({ data: JSON.stringify({ type: 'input', input: { ...baseInput, sequence: 42 } }) });
+    expect(submitInput).not.toHaveBeenCalled();
+    followerInput.onmessage!({ data: JSON.stringify({ type: 'input', input: { ...baseInput, sequence: 43 } }) });
+    expect(submitInput).toHaveBeenCalledWith('player-follower', expect.objectContaining({ sequence: 43 }));
+
+    // Closing the host session passes its fencingToken (3) to directory.closeRoom.
+    promotedHost.destroy();
+    expect(closedCalls).toEqual([{ roomId: 'room-mig', fencingToken: 3 }]);
+  } finally {
+    promotedHost.destroy({ closeRoom: false });
+  }
+});

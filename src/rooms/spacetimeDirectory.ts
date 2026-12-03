@@ -74,14 +74,16 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
       maxPlayers: room.maxPlayers,
       transport: room.transport,
       status: room.status,
+      fencingToken: toReducerToken(room.fencingToken),
     });
   }
 
-  async closeRoom(roomId: string): Promise<void> {
+  async closeRoom(roomId: string, fencingToken?: number): Promise<void> {
+    const token = toReducerToken(fencingToken ?? this.hostedRooms.get(roomId)?.fencingToken);
     this.hostedRooms.delete(roomId);
+    await this.withConnection((connection) => connection.reducers.closeHostedRoom({ roomId, fencingToken: token }));
     this.rooms.delete(roomId);
     this.emitRooms();
-    await this.withConnection((connection) => connection.reducers.closeHostedRoom({ roomId }));
   }
 
   listRooms(): RoomInfo[] {
@@ -157,11 +159,13 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     );
   }
 
-  async initiateHostMigration(roomId: string, finalTick: number): Promise<void> {
+  async initiateHostMigration(roomId: string, finalTick: number, fencingToken?: number): Promise<void> {
+    const token = toReducerToken(fencingToken ?? this.hostedRooms.get(roomId)?.fencingToken);
     await this.withConnection((connection) =>
       connection.reducers.initiateHostMigration({
         roomId,
         finalTick: Math.max(0, Math.floor(finalTick)),
+        fencingToken: token,
       }),
     );
     this.hostedRooms.delete(roomId);
@@ -192,6 +196,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         await connection.reducers.acceptJoinHostedRoom({
           roomId: signal.roomId,
           peerId: signal.toPeerId,
+          fencingToken: toReducerToken(signal.fencingToken ?? this.hostedRooms.get(signal.roomId)?.fencingToken),
         });
       }
       await connection.reducers.sendHostedRoomSignal({
@@ -596,6 +601,10 @@ function activeRooms(rooms: RoomInfo[]): RoomInfo[] {
       return now - room.lastHeartbeat < ROOM_TTL_MS;
     })
     .sort(compareRooms);
+}
+
+function toReducerToken(token: number | undefined): bigint {
+  return BigInt(Math.max(1, Math.floor(token ?? 1)));
 }
 
 function compareRooms(a: RoomInfo, b: RoomInfo): number {

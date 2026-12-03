@@ -14,11 +14,13 @@ import {
 export { dequantizeUnit, dequantizeVelocity, quantizeUnit, quantizeVelocity, type CodecVersion };
 export const SNAPSHOT_PACKET_BYTES = 1_000;
 const HEADER_BYTES = 24;
-const CHUNK_BYTES = SNAPSHOT_PACKET_BYTES - HEADER_BYTES;
+const EXTENDED_HEADER_BYTES = 32;
+const HEADER_FLAG_FENCING_U64 = 1;
 export const MAX_SNAPSHOT_FRAME_BYTES = 256 * 1024;
 const MAX_HISTORY = 64;
 const NO_BASELINE = 0xffffffff;
 const MAGIC = 0x4253;
+const MAX_U64 = 0xffffffffffffffffn;
 type Arena = Ruleset['arena'];
 type EncodedPayload = Readonly<{ bytes: Uint8Array; hash: number }>;
 type PreparedInternal = PreparedSnapshot & {
@@ -26,6 +28,16 @@ type PreparedInternal = PreparedSnapshot & {
 };
 export type PreparedSnapshot = Readonly<{ tick: number; value: Value }>;
 export type SnapshotFrame = { tick: number; keyframe: boolean; packets: Uint8Array[] };
+
+function toU64Token(token: number | bigint): bigint {
+  if (typeof token === 'bigint') {
+    if (token <= 0n) return 0n;
+    return token > MAX_U64 ? MAX_U64 : token;
+  }
+  if (!Number.isFinite(token) || token <= 0) return 0n;
+  const floored = Math.floor(token);
+  return BigInt(Number.isSafeInteger(floored) ? floored : Number.MAX_SAFE_INTEGER);
+}
 
 /** One immutable quantized tree shared by every peer. Lazy for throttled ticks. */
 export function prepareSnapshot(snapshot: EngineSnapshot, arena: Arena): PreparedSnapshot {
@@ -112,15 +124,15 @@ export class SnapshotEncoder {
   private ackedTick = NO_BASELINE;
   private lastKeyframeTick = -Infinity;
   private lastEncodedTick = -1;
-  private fencingToken = 0;
+  private fencingToken = 0n;
   private readonly writer = new SnapshotPatchWriter();
 
-  constructor(private readonly arena: Arena, private readonly keyframeTicks: number, readonly version: CodecVersion = 3, fencingToken = 0) {
+  constructor(private readonly arena: Arena, private readonly keyframeTicks: number, readonly version: CodecVersion = 3, fencingToken: number | bigint = 0) {
     this.setFencingToken(fencingToken);
   }
 
-  setFencingToken(token: number): void {
-    this.fencingToken = Number.isInteger(token) && token >= 0 ? Math.min(255, token) : 0;
+  setFencingToken(token: number | bigint): void {
+    this.fencingToken = toU64Token(token);
   }
 
   acknowledge(tick: number): boolean {
@@ -154,21 +166,27 @@ export class SnapshotEncoder {
       if (bytes.length > MAX_SNAPSHOT_FRAME_BYTES) throw new Error('Snapshot exceeds frame budget');
       hash = checksum(bytes);
     }
-    const count = Math.ceil(bytes.length / CHUNK_BYTES);
+    const useExtendedFencing = this.version >= 3 && this.fencingToken > 0n;
+    const headerBytes = useExtendedFencing ? EXTENDED_HEADER_BYTES : HEADER_BYTES;
+    const chunkBytes = SNAPSHOT_PACKET_BYTES - headerBytes;
+    const count = Math.ceil(bytes.length / chunkBytes);
     const packets = Array.from({ length: count }, (_, index) => {
-      const chunk = bytes.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
-      const packet = new Uint8Array(HEADER_BYTES + chunk.length);
+      const chunk = bytes.subarray(index * chunkBytes, (index + 1) * chunkBytes);
+      const packet = new Uint8Array(headerBytes + chunk.length);
       const header = new DataView(packet.buffer);
       header.setUint16(0, MAGIC);
       header.setUint8(2, this.version);
-      if (this.version >= 3) header.setUint8(3, this.fencingToken);
+      header.setUint8(3, useExtendedFencing ? HEADER_FLAG_FENCING_U64 : 0);
       header.setUint32(4, snapshot.tick);
       header.setUint32(8, baseTick);
       header.setUint32(12, bytes.length);
       header.setUint16(16, index);
       header.setUint16(18, count);
       header.setUint32(20, hash);
-      packet.set(chunk, HEADER_BYTES);
+      if (useExtendedFencing) {
+        header.setBigUint64(24, this.fencingToken, false);
+      }
+      packet.set(chunk, headerBytes);
       return packet;
     });
     remember(this.history, snapshot.tick, value, this.ackedTick);
@@ -178,7 +196,17 @@ export class SnapshotEncoder {
   }
 }
 
-type Assembly = { tick: number; base: number; size: number; hash: number; version: number; createdAt: number; chunks: Map<number, Uint8Array> };
+type Assembly = {
+  tick: number;
+  base: number;
+  size: number;
+  hash: number;
+  version: number;
+  fencingToken: bigint;
+  chunkBytes: number;
+  createdAt: number;
+  chunks: Map<number, Uint8Array>;
+};
 export type SnapshotDecodeResult = { snapshot?: EngineSnapshot; ackTick?: number; needsKeyframe?: boolean };
 
 export class SnapshotDecoder {
@@ -187,25 +215,26 @@ export class SnapshotDecoder {
   private latestTick = -1;
   private reliableFrame?: Assembly;
   private referencedBaseline = NO_BASELINE;
-  private minFencingToken = 0;
+  private minFencingToken = 0n;
   private readonly dequantizeField: (raw: number, key: string) => number;
 
-  constructor(arena: Arena, minFencingToken = 0) {
+  constructor(arena: Arena, minFencingToken: number | bigint = 0) {
     const width = arena.width;
     const height = arena.height;
     this.dequantizeField = (raw, key) => dequantizePosition(raw, key === 'x' || key === 'anchorX' ? width : height);
     this.setMinFencingToken(minFencingToken);
   }
 
-  /** Advance monotonic fencing-token watermark; stale/zombie host packets below this token are dropped immediately. */
-  setMinFencingToken(token: number): void {
-    if (Number.isInteger(token) && token > this.minFencingToken) {
-      this.minFencingToken = Math.min(255, token);
+  /** Advance monotonic 64-bit fencing-token watermark; stale/zombie host packets below this token are dropped immediately. */
+  setMinFencingToken(token: number | bigint): void {
+    const next = toU64Token(token);
+    if (next > this.minFencingToken) {
+      this.minFencingToken = next;
       this.resetForNewEpoch();
     }
   }
 
-  fencingTokenWatermark(): number {
+  fencingTokenWatermark(): bigint {
     return this.minFencingToken;
   }
 
@@ -221,8 +250,14 @@ export class SnapshotDecoder {
     if (packet.byteLength < HEADER_BYTES || packet.byteLength > SNAPSHOT_PACKET_BYTES) return {};
     const header = new DataView(packet);
     const version = header.getUint8(2);
-    const fencingToken = header.getUint8(3);
+    const flags = header.getUint8(3);
     if (header.getUint16(0) !== MAGIC || (version !== 1 && version !== 2 && version !== 3)) return {};
+    if ((flags & ~HEADER_FLAG_FENCING_U64) !== 0 || (flags !== 0 && version < 3)) return {};
+    const hasExtendedFencing = (flags & HEADER_FLAG_FENCING_U64) !== 0;
+    const headerBytes = hasExtendedFencing ? EXTENDED_HEADER_BYTES : HEADER_BYTES;
+    if (packet.byteLength < headerBytes) return {};
+    const chunkBytes = SNAPSHOT_PACKET_BYTES - headerBytes;
+    const fencingToken = hasExtendedFencing ? header.getBigUint64(24, false) : 0n;
     if (fencingToken < this.minFencingToken) return {};
     if (fencingToken > this.minFencingToken) {
       this.minFencingToken = fencingToken;
@@ -231,29 +266,38 @@ export class SnapshotDecoder {
     const tick = header.getUint32(4), base = header.getUint32(8), size = header.getUint32(12);
     const index = header.getUint16(16), count = header.getUint16(18), hash = header.getUint32(20);
     if (tick === NO_BASELINE || tick <= this.latestTick || (base !== NO_BASELINE && base >= tick)) return {};
-    if (size < 1 || size > MAX_SNAPSHOT_FRAME_BYTES || count !== Math.ceil(size / CHUNK_BYTES) || index >= count) return {};
-    if (packet.byteLength - HEADER_BYTES !== Math.min(CHUNK_BYTES, size - index * CHUNK_BYTES)) return {};
+    if (size < 1 || size > MAX_SNAPSHOT_FRAME_BYTES || count !== Math.ceil(size / chunkBytes) || index >= count) return {};
+    if (packet.byteLength - headerBytes !== Math.min(chunkBytes, size - index * chunkBytes)) return {};
     if (reliable && base !== NO_BASELINE) return {};
     for (const [id, frame] of this.pending) if (nowMs - frame.createdAt > 1_000) this.pending.delete(id);
     let frame = reliable ? this.reliableFrame : this.pending.get(tick);
     if (reliable && frame && (nowMs - frame.createdAt > 15_000 || frame.tick !== tick)) frame = undefined;
     if (!frame) {
-      frame = { tick, base, size, hash, version, createdAt: nowMs, chunks: new Map() };
+      frame = { tick, base, size, hash, version, fencingToken, chunkBytes, createdAt: nowMs, chunks: new Map() };
       if (reliable) this.reliableFrame = frame;
       else {
         while (this.pending.size >= 4) this.pending.delete(this.pending.keys().next().value!);
         this.pending.set(tick, frame);
       }
     }
-    if (frame.base !== base || frame.size !== size || frame.hash !== hash || frame.version !== version) return {};
-    frame.chunks.set(index, new Uint8Array(packet.slice(HEADER_BYTES)));
+    if (
+      frame.base !== base ||
+      frame.size !== size ||
+      frame.hash !== hash ||
+      frame.version !== version ||
+      frame.fencingToken !== fencingToken ||
+      frame.chunkBytes !== chunkBytes
+    ) {
+      return {};
+    }
+    frame.chunks.set(index, new Uint8Array(packet.slice(headerBytes)));
     if (frame.chunks.size !== count) return {};
     if (reliable) this.reliableFrame = undefined;
     else this.pending.delete(tick);
     const baseline = this.history.get(base);
     if (base !== NO_BASELINE && baseline === undefined) return { needsKeyframe: true };
     const bytes = new Uint8Array(size);
-    for (const [part, chunk] of frame.chunks) bytes.set(chunk, part * CHUNK_BYTES);
+    for (const [part, chunk] of frame.chunks) bytes.set(chunk, part * frame.chunkBytes);
     if (checksum(bytes) !== hash) return {};
     try {
       const decoded = decodeSnapshotPatch(bytes, baseline, version, this.dequantizeField);

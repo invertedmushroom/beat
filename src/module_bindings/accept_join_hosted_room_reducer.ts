@@ -13,4 +13,5 @@ import {
 export default {
   roomId: __t.string(),
   peerId: __t.string(),
+  fencingToken: __t.u64(),
 };

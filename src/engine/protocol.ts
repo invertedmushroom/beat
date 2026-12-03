@@ -667,15 +667,81 @@ export type ObjectiveZoneSnapshot = {
   color: string;
 };
 
+export type CheckpointProjectile = {
+  projectileId: string;
+  ownerId: string;
+  ability: ProjectileAbility;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  ageTicks: number;
+  traveled: number;
+  hitBodies: string[];
+};
+
+export type CheckpointMelee = {
+  effectId: string;
+  ownerId: string;
+  ability: MeleeAbility;
+  dx: number;
+  dy: number;
+  startedTick: number;
+  hitPlayers: string[];
+  hitBodies: string[];
+};
+
+export type CheckpointPhysicsBody = {
+  bodyId: string;
+  ownerId?: string;
+  sourceAbilityId?: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  color: string;
+  mass: number;
+  friction: number;
+  restitution: number;
+  linearDamping: number;
+  createdTick: number;
+  lifetimeTicks: number;
+  expires: boolean;
+  canSleep: boolean;
+};
+
+export type CheckpointConstraint = {
+  constraintId: string;
+  kind: ConstraintSnapshot['kind'];
+  targetId: string;
+  ownerId?: string;
+  sourceAbilityId?: string;
+  anchorBodyId?: string;
+  anchorPoint?: { x: number; y: number };
+  length: number;
+  stiffness: number;
+  damping: number;
+  color: string;
+  createdTick: number;
+  lifetimeTicks: number;
+};
+
 export type EngineCheckpoint = {
   version: 1;
   tick: number;
   ruleset: Ruleset;
   snapshot: EngineSnapshot;
+  projectiles?: CheckpointProjectile[];
+  melees?: CheckpointMelee[];
+  physicsBodies?: CheckpointPhysicsBody[];
+  constraints?: CheckpointConstraint[];
+  npcConfigs?: Record<string, RuntimeNpcConfig>;
 };
 
 export type EngineCommand =
   | { type: 'init'; ruleset: Ruleset; seed: number }
+  | { type: 'export-checkpoint' }
   | { type: 'restore-checkpoint'; checkpoint: EngineCheckpoint; localPlayerId?: string }
   | { type: 'add-player'; player: PlayerSpawn }
   | { type: 'remove-player'; playerId: string }
@@ -688,6 +754,7 @@ export type EngineCommand =
 
 export type EngineEvent =
   | { type: 'ready'; ruleset: Ruleset }
+  | { type: 'checkpoint'; checkpoint: EngineCheckpoint }
   | { type: 'timing'; timing: EngineTickTiming }
   | { type: 'snapshot'; snapshot: EngineSnapshot }
   | { type: 'notice'; message: string }

@@ -13,4 +13,5 @@ import {
 export default {
   roomId: __t.string(),
   finalTick: __t.u32(),
+  fencingToken: __t.u64(),
 };

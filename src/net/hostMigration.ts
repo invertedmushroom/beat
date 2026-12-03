@@ -55,6 +55,7 @@ export type HostMigrationOptions = {
 export class HostMigrationCoordinator {
   private currentEpoch: number;
   private maxObservedFencingToken: number;
+  private ownedHostFencingToken?: number;
   private isHost: boolean;
   private lastHostPeerId?: string;
   private migratingEpoch?: number;
@@ -83,6 +84,9 @@ export class HostMigrationCoordinator {
     this.currentEpoch = options.initialEpoch ?? 1;
     this.maxObservedFencingToken = options.initialFencingToken ?? 1;
     this.isHost = options.isHost;
+    if (options.isHost) {
+      this.ownedHostFencingToken = this.maxObservedFencingToken;
+    }
   }
 
   start(): void {
@@ -132,6 +136,7 @@ export class HostMigrationCoordinator {
     // 1. Zombie host demotion guard: if another peer owns the room or authority moved past us, step down immediately.
     if (wasHost && (!isNowHost || room.status === 'migrating')) {
       this.isHost = false;
+      this.ownedHostFencingToken = undefined;
       this.clearElectionTimer();
       this.startTelemetryLoop();
       this.options.callbacks.onLog?.(`host authority revoked (epoch ${nextEpoch}, token ${nextToken})`);
@@ -165,11 +170,13 @@ export class HostMigrationCoordinator {
       this.currentEpoch = Math.max(this.currentEpoch, nextEpoch);
       if (isNowHost && !wasHost) {
         this.isHost = true;
+        this.ownedHostFencingToken = nextToken;
         this.stopTelemetryLoop();
         this.options.callbacks.onLog?.(`promoted to authoritative host (epoch ${this.currentEpoch}, token ${this.maxObservedFencingToken})`);
         void this.options.callbacks.onPromotedToHost?.(room);
       } else if (!isNowHost && (wasHost || wasMigrating || hostChanged)) {
         this.isHost = false;
+        this.ownedHostFencingToken = undefined;
         this.startTelemetryLoop();
         this.options.callbacks.onLog?.(`following new host ${room.hostPeerId} (epoch ${this.currentEpoch}, token ${this.maxObservedFencingToken})`);
         void this.options.callbacks.onFollowNewHost?.(room);
@@ -184,7 +191,7 @@ export class HostMigrationCoordinator {
     const finalTick = this.options.callbacks.getCurrentTick();
     this.options.callbacks.onLog?.(`initiating voluntary host handoff (${reason}) at tick ${finalTick}`);
     try {
-      await this.options.directory.initiateHostMigration(this.options.roomId, finalTick);
+      await this.options.directory.initiateHostMigration(this.options.roomId, finalTick, this.ownedHostFencingToken);
     } catch (error: unknown) {
       this.voluntaryHandoffInFlight = false;
       this.options.callbacks.onLog?.(`voluntary host handoff failed: ${error instanceof Error ? error.message : String(error)}`);

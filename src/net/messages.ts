@@ -16,7 +16,8 @@ export type ClientToHostMessage =
   | { type: 'leave' };
 
 export type HostToClientMessage =
-  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset }
+  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; peerPlayers?: Record<string, string> }
+  | { type: 'peer-roster'; peerPlayers: Record<string, string> }
   | { type: 'snapshot'; snapshot: NetworkSnapshot }
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
@@ -89,7 +90,10 @@ function isHostMessage(value: unknown): value is HostToClientMessage {
   }
   switch (value.type) {
     case 'welcome':
-      return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfoLike(value.room) && isRecord(value.ruleset);
+      return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfoLike(value.room) && isRecord(value.ruleset) &&
+        (value.peerPlayers === undefined || isPeerPlayersRecord(value.peerPlayers));
+    case 'peer-roster':
+      return isPeerPlayersRecord(value.peerPlayers);
     case 'snapshot':
       return isNetworkSnapshot(value.snapshot);
     case 'notice':
@@ -144,6 +148,13 @@ function isRoomInfoLike(value: unknown): value is RoomInfo {
     isFiniteNumber(value.createdAt) &&
     isFiniteNumber(value.lastHeartbeat)
   );
+}
+
+function isPeerPlayersRecord(value: unknown): value is Record<string, string> {
+  if (!isRecord(value) || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > 32) return false;
+  return entries.every(([peerId, playerId]) => peerId.length > 0 && peerId.length <= 96 && typeof playerId === 'string' && playerId.length > 0 && playerId.length <= 96);
 }
 
 function isInputEventArray(value: unknown): value is number[] {

@@ -214,7 +214,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
 
     try {
       await oldHost.triggerVoluntaryHandoff('tab_hidden');
-      expect(initiateHostMigration).toHaveBeenCalledWith('room-1', 155);
+      expect(initiateHostMigration).toHaveBeenCalledWith('room-1', 155, 1);
 
       const migrating = makeRoom({ status: 'migrating', epoch: 2, fencingToken: 2 });
       oldHost.onRoomUpdated(migrating, peers);
@@ -268,14 +268,63 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     const p102 = oldHostEncoder.encode(makeSnapshot(102));
     expect(decoder.receive(p102[0].buffer as ArrayBuffer).snapshot?.tick).toBe(102);
 
-    // New host promoted with fencing token 2 resumes at tick 101 (even lower than 102) -> accepted & watermark advances to 2!
+    // New host promoted with fencing token 2 resumes at tick 101 (even lower than 102) -> accepted & watermark advances to 2n!
     const newKey101 = newHostEncoder.encode(makeSnapshot(101));
     const decodedNew = decoder.receive(newKey101[0].buffer as ArrayBuffer);
     expect(decodedNew.snapshot?.tick).toBe(101);
-    expect(decoder.fencingTokenWatermark()).toBe(2);
+    expect(decoder.fencingTokenWatermark()).toBe(2n);
 
     // Zombie old host continues sending tick 103 with stale fencing token 1 -> dropped immediately!
     const zombie103 = oldHostEncoder.encode(makeSnapshot(103));
     expect(decoder.receive(zombie103[0].buffer as ArrayBuffer)).toEqual({});
+  });
+
+  it('carries full 64-bit fencing tokens past 255 across fragmented packets while keeping token-0 24-byte headers', () => {
+    const rules = createDefaultRuleset();
+    const legacyReplayEncoder = new SnapshotEncoder(rules.arena, 60, 3, 0);
+    const replayPkts = legacyReplayEncoder.encode(makeSnapshot(1));
+    expect(replayPkts[0][3]).toBe(0); // Unfenced / replay packets retain exact 24-byte header (flags === 0).
+
+    const enc255 = new SnapshotEncoder(rules.arena, 60, 3, 255);
+    const enc256 = new SnapshotEncoder(rules.arena, 60, 3, 256);
+    const encHigh64 = new SnapshotEncoder(rules.arena, 60, 3, 0x1_0000_0001n);
+    const decoder = new SnapshotDecoder(rules.arena, 255);
+
+    const p255 = enc255.encode(makeSnapshot(10));
+    expect(decoder.receive(p255[0].buffer as ArrayBuffer).snapshot?.tick).toBe(10);
+
+    // Token 256 > 255 must be distinct from 255 (no 8-bit clamping!).
+    const p256 = enc256.encode(makeSnapshot(11));
+    expect(decoder.receive(p256[0].buffer as ArrayBuffer).snapshot?.tick).toBe(11);
+    expect(decoder.fencingTokenWatermark()).toBe(256n);
+    // Token 255 is now rejected as stale.
+    const stale255 = enc255.encode(makeSnapshot(12));
+    expect(decoder.receive(stale255[0].buffer as ArrayBuffer)).toEqual({});
+
+    // Multi-packet fragmented frame with 64-bit token > 2^32 must reassemble and reject 0x1_0000_0000n.
+    const busy = makeSnapshot(20);
+    busy.projectiles = Array.from({ length: 120 }, (_, i) => ({
+      projectileId: `proj_${i}`,
+      ownerId: 'p0',
+      abilityId: 'shot',
+      x: i / 50,
+      y: 0,
+      radius: 0.2,
+      color: '#ff0000',
+    }));
+    const fragPackets = encHigh64.encode(busy);
+    expect(fragPackets.length).toBeGreaterThan(1);
+    expect(fragPackets.every((p) => p.byteLength <= 1_000 && p[3] === 1)).toBe(true);
+    let decodedBusy: EngineSnapshot | undefined;
+    for (const pkt of fragPackets.slice().reverse()) {
+      decodedBusy = decoder.receive(pkt.buffer as ArrayBuffer).snapshot ?? decodedBusy;
+    }
+    expect(decodedBusy?.tick).toBe(20);
+    expect(decodedBusy?.projectiles).toHaveLength(120);
+    expect(decoder.fencingTokenWatermark()).toBe(0x1_0000_0001n);
+
+    const encLower64 = new SnapshotEncoder(rules.arena, 60, 3, 0x1_0000_0000n);
+    const stale64 = encLower64.encode(makeSnapshot(21));
+    expect(decoder.receive(stale64[0].buffer as ArrayBuffer)).toEqual({});
   });
 });

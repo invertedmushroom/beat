@@ -22,4 +22,5 @@ export default {
   maxPlayers: __t.u32(),
   transport: __t.string(),
   status: __t.string(),
+  fencingToken: __t.u64(),
 };

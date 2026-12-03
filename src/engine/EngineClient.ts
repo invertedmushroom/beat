@@ -11,6 +11,7 @@ export class EngineClient {
   private readonly timingListeners = new Set<(timing: EngineTickTiming) => void>();
   private readyResolver?: () => void;
   private readyRejecter?: (error: Error) => void;
+  private readonly checkpointWaiters: Array<{ resolve: (checkpoint: EngineCheckpoint) => void; reject: (error: Error) => void }> = [];
   private readyPromise = new Promise<void>((resolve, reject) => {
     this.readyResolver = resolve;
     this.readyRejecter = reject;
@@ -32,6 +33,13 @@ export class EngineClient {
     this.timing = undefined;
     this.post({ type: 'restore-checkpoint', checkpoint, localPlayerId });
     return this.readyPromise;
+  }
+
+  exportCheckpoint(): Promise<EngineCheckpoint> {
+    return new Promise<EngineCheckpoint>((resolve, reject) => {
+      this.checkpointWaiters.push({ resolve, reject });
+      this.post({ type: 'export-checkpoint' });
+    });
   }
 
   tickTiming(): EngineTickTiming | undefined {
@@ -83,11 +91,19 @@ export class EngineClient {
 
   destroy(): void {
     this.timingListeners.clear();
+    while (this.checkpointWaiters.length > 0) {
+      this.checkpointWaiters.shift()?.reject(new Error('Engine destroyed'));
+    }
     this.post({ type: 'stop' });
     this.worker.terminate();
   }
 
   private handleEvent(event: EngineEvent): void {
+    if (event.type === 'checkpoint') {
+      const waiter = this.checkpointWaiters.shift();
+      waiter?.resolve(event.checkpoint);
+      return;
+    }
     if (event.type === 'timing') {
       this.timing = event.timing;
       for (const listener of this.timingListeners) listener(event.timing);

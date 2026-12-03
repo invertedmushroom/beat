@@ -126,13 +126,13 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
   it('enforces atomic epoch compare-and-swap on claimHostAuthority and rejects zombie host heartbeats', () => {
     const state = context('host-id', 20_000);
     state.signals.set('other-room', { signalId: 'other-room', roomId: 'stale', toPeerId: 'host-peer', fromPeerId: 'other-peer' });
-    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number }) => void;
+    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number; fencingToken: bigint }) => void;
     const claim = directory.claimHostAuthority as unknown as (ctx: unknown, args: { roomId: string; newHostPeerId: string; expectedEpoch: bigint }) => void;
     const heartbeat = directory.heartbeatHostedRoom as unknown as (ctx: unknown, args: { roomId: string; playerCount: number; status: string; fencingToken: bigint; currentTick: number }) => void;
     const signal = directory.sendHostedRoomSignal as unknown as (ctx: unknown, args: { signalId: string; roomId: string; fromPeerId: string; toPeerId: string; signalKind: string; payloadJson: string }) => void;
 
     // 1. Voluntary handoff bumps epoch 1 -> 2, fencingToken 1 -> 2, freezes at tick 144.
-    initiate(state.ctx, { roomId: 'live', finalTick: 144 });
+    initiate(state.ctx, { roomId: 'live', finalTick: 144, fencingToken: 1n });
     expect(state.rooms.get('live')!.status).toBe('migrating');
     expect(state.rooms.get('live')!.epoch).toBe(2n);
     expect(state.rooms.get('live')!.fencingToken).toBe(2n);
@@ -171,9 +171,58 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
   it('keeps the host active when no eligible successor has a recent checkpoint', () => {
     const state = context();
     state.peers.get('live:peer-1')!.workerActive = false;
-    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number }) => void;
-    expect(() => initiate(state.ctx, { roomId: 'live', finalTick: 30 })).toThrow();
+    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number; fencingToken: bigint }) => void;
+    expect(() => initiate(state.ctx, { roomId: 'live', finalTick: 30, fencingToken: 1n })).toThrow();
     expect(state.rooms.get('live')!.status).toBe('open');
+  });
+
+  it('blocks a same-browser former host tab sharing the same STDB identity from closing or mutating the successor room', () => {
+    // Both Tab A (old host) and Tab B (successor) share the exact same SpacetimeDB Identity ('shared-browser-id').
+    const state = context('shared-browser-id', 20_000);
+    const live = state.rooms.get('live')!;
+    live.hostIdentity = identity('shared-browser-id');
+    live.hostPeerId = 'tab-a';
+    const peerB = state.peers.get('live:peer-1')!;
+    peerB.peerIdentity = identity('shared-browser-id');
+    peerB.peerId = 'tab-b';
+    peerB.membershipId = 'live:tab-b';
+    state.peers.delete('live:peer-1');
+    state.peers.set('live:tab-b', peerB);
+    // Add a second peer so we can also test acceptJoinHostedRoom and initiateHostMigration after promotion.
+    state.peers.set('live:tab-c', {
+      membershipId: 'live:tab-c',
+      roomId: 'live',
+      peerIdentity: identity('other-browser-id'),
+      peerId: 'tab-c',
+      state: 'accepted',
+      workerActive: true,
+      updatedAt: timestamp(19_800),
+    });
+
+    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number; fencingToken: bigint }) => void;
+    const claim = directory.claimHostAuthority as unknown as (ctx: unknown, args: { roomId: string; newHostPeerId: string; expectedEpoch: bigint }) => void;
+    const close = directory.closeHostedRoom as unknown as (ctx: unknown, args: { roomId: string; fencingToken: bigint }) => void;
+    const accept = directory.acceptJoinHostedRoom as unknown as (ctx: unknown, args: { roomId: string; peerId: string; fencingToken: bigint }) => void;
+    const heartbeat = directory.heartbeatHostedRoom as unknown as (ctx: unknown, args: { roomId: string; playerCount: number; status: string; fencingToken: bigint; currentTick: number }) => void;
+
+    // Tab A hands off with token 1n; Tab B claims authority and receives fencingToken 3n.
+    initiate(state.ctx, { roomId: 'live', finalTick: 90, fencingToken: 1n });
+    claim(state.ctx, { roomId: 'live', newHostPeerId: 'tab-b', expectedEpoch: 2n });
+    expect(state.rooms.get('live')!.hostPeerId).toBe('tab-b');
+    expect(state.rooms.get('live')!.fencingToken).toBe(3n);
+
+    // Tab A still has the SAME SpacetimeDB identity ('shared-browser-id'), but holds stale fencingToken 1n.
+    // Every host-only mutation with stale token 1n must be rejected while leaving Tab B's room alive.
+    expect(() => close(state.ctx, { roomId: 'live', fencingToken: 1n })).toThrow(/fencing token/);
+    expect(() => accept(state.ctx, { roomId: 'live', peerId: 'tab-c', fencingToken: 1n })).toThrow(/fencing token/);
+    expect(() => initiate(state.ctx, { roomId: 'live', finalTick: 91, fencingToken: 1n })).toThrow(/fencing token/);
+    expect(() => heartbeat(state.ctx, { roomId: 'live', playerCount: 2, status: 'open', fencingToken: 1n, currentTick: 91 })).toThrow(/fencing token/);
+    expect(state.rooms.has('live')).toBe(true);
+
+    // Tab B's valid token 3n succeeds.
+    accept(state.ctx, { roomId: 'live', peerId: 'tab-c', fencingToken: 3n });
+    close(state.ctx, { roomId: 'live', fencingToken: 3n });
+    expect(state.rooms.has('live')).toBe(false);
   });
 
   it('admits only returning accepted members when a migrated room is full', () => {
