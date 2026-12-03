@@ -250,5 +250,17 @@ simulation ticks, so skipped snapshots cannot hide a renewed cooldown. Scoring a
 non-resetting relic preserves its timeline. Changed body IDs also clear history.
 Despawns remove history. A Hermite point inside static geometry falls back to linear
 interpolation, then to a bracketing anchor if needed. During gaps beyond available
-samples, dynamic bodies hold their newest authoritative anchor. This rendering layer
-does not predict player-ball impulses or replay dynamic contacts locally.
+samples, dynamic bodies hold their newest authoritative anchor.
+
+When a live local player is active in a ruleset with `relicPush` objectives,
+`src/net/relicRollback.ts` runs an isolated client Rapier2D world containing the
+static arena, the local player body, and the dynamic relic bodies (with the
+ruleset's exact mass, radius, damping, friction, and restitution). Unacknowledged
+local inputs replay immediately against the relics (bounded to at most `10` ticks),
+eliminating local player-ball clip latency. When an authoritative snapshot diverges
+from the 64-tick predicted relic history by more than `4 cm` or `0.2 m/s`, the
+predictor rolls back to the authoritative state, replays up to `10` pending ticks,
+and smooths each relic's accumulated visual residual exponentially (`25 s⁻¹`, ~95%
+settled in `120 ms`), snapping immediately above `2.4 m`, on static-geometry
+penetration, on `bodyId` replacement, or on authoritative score resets. Spectators
+without a local player continue using the delayed Hermite timeline.

@@ -3,6 +3,7 @@ import { applyPlatformGravity } from '../engine/platformMovement';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../engine/playerMovement';
 import { canStartCharge } from '../engine/charge';
 import type { CollisionPrediction } from './collisionPrediction';
+import type { AuthoritativeRelicState, RelicRollbackPredictor } from './relicRollback';
 
 export const REMOTE_BUFFER_TICKS = 2;
 export const MAX_REMOTE_BUFFER_TICKS = 4.5;
@@ -43,6 +44,8 @@ export type SnapshotSmoothingStats = {
   arrivalJitterMs: number;
   targetBufferTicks: number;
   clockDilation: number;
+  relicRollbacks: number;
+  relicSnapCorrections: number;
 };
 
 export class SnapshotSmoother {
@@ -72,6 +75,8 @@ export class SnapshotSmoother {
   private snapshotGapMax = 0;
   private pendingInputCount = 0;
   private collisionPrediction?: CollisionPrediction;
+  private relicRollback?: RelicRollbackPredictor;
+  private readonly pendingRelicResetIds = new Set<string>();
   private destroyed = false;
   readonly ready: Promise<void>;
 
@@ -79,16 +84,26 @@ export class SnapshotSmoother {
     private readonly ruleset: Ruleset,
     private localPlayerId?: string,
   ) {
-    this.ready = import('./collisionPrediction').then(({ CollisionPrediction }) => CollisionPrediction.create(ruleset)).then((prediction) => {
-      if (this.destroyed) prediction.destroy();
-      else this.collisionPrediction = prediction;
-    }).catch((error: unknown) => console.warn('Remote collision prediction unavailable', error));
+    this.ready = Promise.all([
+      import('./collisionPrediction').then(({ CollisionPrediction }) => CollisionPrediction.create(ruleset)).then((prediction) => {
+        if (this.destroyed) prediction.destroy();
+        else this.collisionPrediction = prediction;
+      }),
+      import('./relicRollback').then(({ RelicRollbackPredictor }) => RelicRollbackPredictor.create(ruleset)).then((predictor) => {
+        if (!predictor) return;
+        if (this.destroyed) predictor.destroy();
+        else this.relicRollback = predictor;
+      }),
+    ]).then(() => undefined).catch((error: unknown) => console.warn('Remote collision prediction unavailable', error));
   }
 
   destroy(): void {
     this.destroyed = true;
     this.collisionPrediction?.destroy();
     this.collisionPrediction = undefined;
+    this.relicRollback?.destroy();
+    this.relicRollback = undefined;
+    this.pendingRelicResetIds.clear();
     this.predictionHistory.clear();
     this.bodyHistory.clear();
     this.objectiveHistory.clear();
@@ -100,6 +115,8 @@ export class SnapshotSmoother {
     this.predictionHistory.clear();
     this.alignedPrediction = undefined;
     this.correctionOffset = { x: 0, y: 0 };
+    this.relicRollback?.reset();
+    this.pendingRelicResetIds.clear();
   }
 
   pushAuthoritative(snapshot: EngineSnapshot, receivedAtMs = performance.now()): void {
@@ -181,10 +198,42 @@ export class SnapshotSmoother {
       return this.interpolatePlayer(player, renderTick, dt);
     });
     snapshot.projectiles = snapshot.projectiles.map((projectile) => this.interpolateProjectile(projectile, renderTick, dt));
-    snapshot.physicsBodies = snapshot.physicsBodies.map((body) => this.interpolateCircle(body, this.bodyHistory.get(body.bodyId), renderTick));
+    const localAuthPlayer = this.localPlayerId
+      ? this.latest.players.find((entry) => entry.playerId === this.localPlayerId)
+      : undefined;
+    const predictedRelics = localAuthPlayer && this.relicRollback?.hasRelics()
+      ? this.relicRollback.predict({
+          authTick: this.latest.tick,
+          localPlayer: localAuthPlayer,
+          authRelics: extractAuthoritativeRelics(this.latest.objectives, this.pendingRelicResetIds),
+          pendingInputs,
+          dtSeconds: dt,
+        })
+      : undefined;
+    if (predictedRelics) {
+      this.pendingRelicResetIds.clear();
+    }
+    const predictedRelicsByBodyId = new Map<string, { x: number; y: number; vx: number; vy: number }>();
+    if (predictedRelics) {
+      for (const pose of predictedRelics.values()) {
+        if (pose.bodyId) predictedRelicsByBodyId.set(pose.bodyId, pose);
+      }
+    }
+
+    snapshot.physicsBodies = snapshot.physicsBodies.map((body) => {
+      const predicted = predictedRelicsByBodyId.get(body.bodyId);
+      if (predicted) {
+        return { ...body, x: predicted.x, y: predicted.y, vx: predicted.vx, vy: predicted.vy };
+      }
+      return this.interpolateCircle(body, this.bodyHistory.get(body.bodyId), renderTick);
+    });
     const bodies = new Map(snapshot.physicsBodies.map((body) => [body.bodyId, body]));
     snapshot.objectives = snapshot.objectives.map((objective) => {
       if (objective.kind !== 'relicPush') return objective;
+      const predicted = predictedRelics?.get(objective.objectiveId);
+      if (predicted) {
+        return { ...objective, x: predicted.x, y: predicted.y, vx: predicted.vx, vy: predicted.vy };
+      }
       const body = objective.bodyId ? bodies.get(objective.bodyId) : undefined;
       const position = body ?? this.interpolateCircle(objective, this.objectiveHistory.get(objective.objectiveId), renderTick);
       return { ...objective, x: position.x, y: position.y, vx: position.vx, vy: position.vy };
@@ -198,6 +247,7 @@ export class SnapshotSmoother {
       const previous = this.latest?.objectives.find((entry) => entry.objectiveId === objective.objectiveId);
       if (!previous) continue;
       if (objective.bodyId !== previous.bodyId || this.hasRelicReset(previous, objective, elapsedTicks)) {
+        this.pendingRelicResetIds.add(objective.objectiveId);
         this.objectiveHistory.delete(objective.objectiveId);
         if (previous.bodyId) this.bodyHistory.delete(previous.bodyId);
         if (objective.bodyId) this.bodyHistory.delete(objective.bodyId);
@@ -285,6 +335,8 @@ export class SnapshotSmoother {
       arrivalJitterMs: this.arrivalJitterMs,
       targetBufferTicks: this.targetBufferTicks(),
       clockDilation: this.clockDilation,
+      relicRollbacks: this.relicRollback?.stats().rollbacks ?? 0,
+      relicSnapCorrections: this.relicRollback?.stats().snapCorrections ?? 0,
     };
   }
 
@@ -602,6 +654,26 @@ function newestTick<T>(history: Array<Timed<T>>): number {
 
 function olderTick<T>(history: Array<Timed<T>>): number {
   return history[history.length - 2]?.tick ?? newestTick(history);
+}
+
+function extractAuthoritativeRelics(
+  objectives: readonly ObjectiveSnapshot[],
+  resetObjectiveIds: ReadonlySet<string>,
+): AuthoritativeRelicState[] {
+  const result: AuthoritativeRelicState[] = [];
+  for (const objective of objectives) {
+    if (objective.kind !== 'relicPush') continue;
+    result.push({
+      objectiveId: objective.objectiveId,
+      bodyId: objective.bodyId,
+      x: objective.x,
+      y: objective.y,
+      vx: objective.vx,
+      vy: objective.vy,
+      reset: resetObjectiveIds.has(objective.objectiveId),
+    });
+  }
+  return result;
 }
 
 function clamp(value: number, min: number, max: number): number {
