@@ -1,6 +1,10 @@
 import type { EngineTickTiming } from '../engine/protocol';
 
 export const INPUT_ARRIVAL_LEAD_MS = 20;
+export const MAX_INPUT_ARRIVAL_LEAD_MS = 60;
+const MIN_RTT_OUTLIER_MARGIN_MS = 5;
+const MAX_RTT_OUTLIER_MARGIN_MS = 40;
+const MAX_JITTER_DELTA_MS = 100;
 const MAX_SAMPLE_GAP_MS = 15_000;
 
 type Sample = { client: number; server: number; rtt: number };
@@ -11,6 +15,8 @@ export class AffineClockSync {
   private origin?: Sample;
   private rate = 1;
   private offset = 0;
+  private jitterMs = 0;
+  private lastRtt?: number;
   private timing?: EngineTickTiming;
   private lastReceivedAt = -Infinity;
 
@@ -19,6 +25,8 @@ export class AffineClockSync {
     this.origin = undefined;
     this.rate = 1;
     this.offset = 0;
+    this.jitterMs = 0;
+    this.lastRtt = undefined;
     this.timing = undefined;
     this.lastReceivedAt = -Infinity;
   }
@@ -29,10 +37,17 @@ export class AffineClockSync {
     if (rtt < 0 || rtt > 2_000) return false;
     if (t4 - this.lastReceivedAt > MAX_SAMPLE_GAP_MS) this.reset();
     this.lastReceivedAt = t4;
+    if (this.lastRtt !== undefined) {
+      // RFC 3550 inter-sample RTT jitter EWMA (1/16 smoothing, outlier-clamped delta).
+      const delta = Math.min(MAX_JITTER_DELTA_MS, Math.abs(rtt - this.lastRtt));
+      this.jitterMs += (delta - this.jitterMs) / 16;
+    }
+    this.lastRtt = rtt;
     this.samples.push({ client: (t1 + t4) / 2, server: (t2 + t3) / 2, rtt });
     this.samples = this.samples.filter((sample) => t4 - sample.client < 60_000).slice(-64);
     const minRtt = Math.min(...this.samples.map((sample) => sample.rtt));
-    const good = this.samples.filter((sample) => sample.rtt <= minRtt + 5);
+    const rttMargin = Math.max(MIN_RTT_OUTLIER_MARGIN_MS, Math.min(MAX_RTT_OUTLIER_MARGIN_MS, 1.5 * this.jitterMs));
+    const good = this.samples.filter((sample) => sample.rtt <= minRtt + rttMargin);
     const clientMean = good.reduce((sum, sample) => sum + sample.client, 0) / good.length;
     // Subtract an origin before summing server timestamps (worker clock uses timeOrigin).
     const serverOrigin = good[0].server;
@@ -61,18 +76,31 @@ export class AffineClockSync {
     return this.origin ? this.origin.server + this.rate * (clientMs - this.origin.client) : clientMs;
   }
 
-  /** Send at the first phase whose estimated arrival precedes a worker tick by 20ms. */
+  /** Dynamic jitter headroom before a worker tick (one-way RTT is accounted for separately). */
+  inputLeadMs(): number {
+    return Math.min(MAX_INPUT_ARRIVAL_LEAD_MS, Math.max(INPUT_ARRIVAL_LEAD_MS, 8 + 2 * this.jitterMs));
+  }
+
+  /** Send at the first phase whose estimated arrival precedes a worker tick by the active lead margin. */
   inputDelayMs(nowMs: number): number {
     if (!this.origin || !this.timing || nowMs - this.lastReceivedAt > 5_000) return 0;
     const { nextTickAtMs, intervalMs } = this.timing;
     const oneWay = this.origin.rtt * this.rate / 2;
-    const earliestArrival = this.toServer(nowMs) + oneWay + INPUT_ARRIVAL_LEAD_MS;
+    const leadMs = this.inputLeadMs();
+    const earliestArrival = this.toServer(nowMs) + oneWay + leadMs;
     const periods = Math.max(0, Math.ceil((earliestArrival - nextTickAtMs) / intervalMs));
-    const sendAt = nextTickAtMs + periods * intervalMs - oneWay - INPUT_ARRIVAL_LEAD_MS;
+    const sendAt = nextTickAtMs + periods * intervalMs - oneWay - leadMs;
     return Math.max(0, Math.min(intervalMs / this.rate, (sendAt - this.toServer(nowMs)) / this.rate));
   }
 
-  stats(): { rate: number; offsetMs: number; rttMs?: number; samples: number } {
-    return { rate: this.rate, offsetMs: this.offset, rttMs: this.origin?.rtt, samples: this.samples.length };
+  stats(): { rate: number; offsetMs: number; rttMs?: number; jitterMs: number; inputLeadMs: number; samples: number } {
+    return {
+      rate: this.rate,
+      offsetMs: this.offset,
+      rttMs: this.origin?.rtt,
+      jitterMs: this.jitterMs,
+      inputLeadMs: this.inputLeadMs(),
+      samples: this.samples.length,
+    };
   }
 }

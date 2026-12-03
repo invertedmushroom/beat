@@ -66,6 +66,7 @@ export type NetDiagnostics = {
   pendingInputs?: number;
   clockRate?: number;
   clockOffsetMs?: number;
+  clockJitterMs?: number;
   clockSamples?: number;
 };
 
@@ -1117,6 +1118,7 @@ export class ClientSession {
       pendingInputs: this.pendingInputQueue.size(),
       clockRate: this.clock.stats().rate,
       clockOffsetMs: this.clock.stats().offsetMs,
+      clockJitterMs: this.clock.stats().jitterMs,
       clockSamples: this.clock.stats().samples,
     };
     for (const listener of this.statsListeners) {

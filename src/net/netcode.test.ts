@@ -3,7 +3,14 @@ import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerInput } from '../engine/protocol';
 import { fromNetworkSnapshot, toNetworkSnapshot } from './compactSnapshot';
 import { PendingInputQueue } from './pendingInputs';
-import { replayPendingInputs, SnapshotSmoother } from './snapshotSmoothing';
+import {
+  MAX_CLOCK_DILATION,
+  MAX_REMOTE_BUFFER_TICKS,
+  MIN_CLOCK_DILATION,
+  REMOTE_BUFFER_TICKS,
+  replayPendingInputs,
+  SnapshotSmoother,
+} from './snapshotSmoothing';
 import { nextPlayerMovement, playerAim } from '../engine/playerMovement';
 import { CollisionPrediction } from './collisionPrediction';
 import RAPIER from '@dimforge/rapier2d-compat';
@@ -374,6 +381,86 @@ describe('responsive netcode helpers', () => {
       const rendered = smoother.render(100)!;
       expect(rendered.physicsBodies[0].x).toBe(edge);
       expect(rendered.objectives[0].x).toBe(edge);
+    } finally { smoother.destroy(); }
+  });
+
+  it('keeps remote playback monotonic under arrival jitter via clamped PI dilation and adaptive buffer depth', () => {
+    const rules = createDefaultRuleset();
+    const tickMs = 1_000 / rules.tickRate;
+    const smoother = new SnapshotSmoother(rules, 'local');
+    try {
+      // Seed 4 steady ticks so interpolation history is populated.
+      for (let tick = 1; tick <= 4; tick++) {
+        smoother.pushAuthoritative(snapshotAt(tick, [playerAt('remote', tick * 0.25, 0, 7.5)]), tick * tickMs);
+      }
+      let clockMs = 4 * tickMs;
+      let prevX = smoother.render(clockMs)!.players[0].x;
+      let nextTick = 5;
+      // Inject 30 ticks of +/-20 ms arrival jitter while rendering at 60 Hz.
+      for (let step = 0; step < 60; step++) {
+        clockMs += tickMs / 2;
+        const jitterOffset = nextTick % 2 === 0 ? 20 : -18;
+        const arrivalMs = nextTick * tickMs + jitterOffset;
+        if (clockMs >= arrivalMs && nextTick <= 34) {
+          smoother.pushAuthoritative(snapshotAt(nextTick, [playerAt('remote', nextTick * 0.25, 0, 7.5)]), clockMs);
+          nextTick++;
+        }
+        const x = smoother.render(clockMs)!.players[0].x;
+        expect(x).toBeGreaterThanOrEqual(prevX - 1e-9);
+        const st = smoother.stats();
+        expect(st.clockDilation).toBeGreaterThanOrEqual(MIN_CLOCK_DILATION);
+        expect(st.clockDilation).toBeLessThanOrEqual(MAX_CLOCK_DILATION);
+        expect(st.targetBufferTicks).toBeGreaterThanOrEqual(REMOTE_BUFFER_TICKS);
+        expect(st.targetBufferTicks).toBeLessThanOrEqual(MAX_REMOTE_BUFFER_TICKS);
+        prevX = x;
+      }
+      const peakBuffer = smoother.stats().targetBufferTicks;
+      expect(smoother.stats().arrivalJitterMs).toBeGreaterThan(8);
+      expect(peakBuffer).toBeGreaterThan(REMOTE_BUFFER_TICKS + 0.2);
+
+      // Calm network: jitter decays and target buffer shrinks smoothly back toward baseline.
+      for (let i = 0; i < 60; i++) {
+        const tick = nextTick++;
+        const at = tick * tickMs;
+        smoother.pushAuthoritative(snapshotAt(tick, [playerAt('remote', tick * 0.25, 0, 7.5)]), at);
+        const x = smoother.render(at)!.players[0].x;
+        expect(x).toBeGreaterThanOrEqual(prevX - 1e-9);
+        prevX = x;
+      }
+      expect(smoother.stats().targetBufferTicks).toBeLessThan(peakBuffer);
+    } finally { smoother.destroy(); }
+  });
+
+  it('interpolates remote facing and aim along the shortest arc across +/-pi and 180-degree flips', () => {
+    const rules = createDefaultRuleset();
+    rules.player.aim.mode = 'free';
+    const smoother = new SnapshotSmoother(rules, 'local');
+    try {
+      const fromRad = (170 * Math.PI) / 180;
+      const toRad = (-170 * Math.PI) / 180;
+      const p1 = {
+        ...playerAt('remote', 0, 0),
+        facingDx: Math.cos(fromRad),
+        facingDy: Math.sin(fromRad),
+        aimDx: 1,
+        aimDy: 0,
+      };
+      const p2 = {
+        ...playerAt('remote', 1, 0),
+        facingDx: Math.cos(toRad),
+        facingDy: Math.sin(toRad),
+        aimDx: -1,
+        aimDy: 0,
+      };
+      smoother.pushAuthoritative(snapshotAt(10, [p1]), 1);
+      smoother.pushAuthoritative(snapshotAt(14, [p2]), 100);
+      // First render initializes renderTick = 12 (midpoint t = 0.5 between ticks 10 and 14).
+      const rendered = smoother.render(100)!.players[0];
+      expect(rendered.facingDx).toBeCloseTo(-1, 5);
+      expect(rendered.facingDy).toBeCloseTo(0, 5);
+      // 0 deg -> 180 deg must rotate smoothly through +90 deg rather than collapsing to (0, 0).
+      expect(rendered.aimDx).toBeCloseTo(0, 5);
+      expect(rendered.aimDy).toBeCloseTo(1, 5);
     } finally { smoother.destroy(); }
   });
 });

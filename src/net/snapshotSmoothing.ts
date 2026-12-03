@@ -5,11 +5,19 @@ import { canStartCharge } from '../engine/charge';
 import type { CollisionPrediction } from './collisionPrediction';
 
 export const REMOTE_BUFFER_TICKS = 2;
+export const MAX_REMOTE_BUFFER_TICKS = 4.5;
+export const MIN_CLOCK_DILATION = 0.98;
+export const MAX_CLOCK_DILATION = 1.02;
 export const MAX_EXTRAPOLATION_SECONDS = 0.15;
 export const MAX_SNAPSHOT_HISTORY = 12;
 export const LOCAL_RECONCILE_RATE = 9;
 export const LOCAL_SNAP_DISTANCE = 2.4;
 const MAX_PREDICTION_HISTORY = 128;
+const JITTER_DEADZONE_MS = 4;
+const MAX_JITTER_DELTA_MS = 250;
+const PI_KP = 0.12;
+const PI_KI = 0.03;
+const PI_INTEGRAL_CLAMP = 2;
 export type AlignedPrediction = Readonly<{ tick: number; x: number; y: number }>;
 type PredictionStep = { steps: number; sequence: number; x: number; y: number };
 
@@ -32,11 +40,19 @@ export type SnapshotSmoothingStats = {
   remoteExtrapolationSeconds: number;
   snapshotGapEwma: number;
   snapshotGapMax: number;
+  arrivalJitterMs: number;
+  targetBufferTicks: number;
+  clockDilation: number;
 };
 
 export class SnapshotSmoother {
   private latest?: EngineSnapshot;
-  private latestReceivedAtMs = 0;
+  private latestReceivedAtMs?: number;
+  private snapshotCount = 0;
+  private arrivalJitterMs = 0;
+  private renderTick?: number;
+  private bufferErrorIntegral = 0;
+  private clockDilation = 1;
   private readonly playerHistory = new Map<string, Array<Timed<PlayerSnapshot>>>();
   private readonly projectileHistory = new Map<string, Array<Timed<ProjectileSnapshot>>>();
   private readonly bodyHistory = new Map<string, Array<Timed<BodySnapshot>>>();
@@ -114,14 +130,25 @@ export class SnapshotSmoother {
     if (!sameLife) this.predictionHistory.clear();
     for (const tick of this.predictionHistory.keys()) if (tick <= snapshot.tick) this.predictionHistory.delete(tick);
     if (this.latest && snapshot.tick > this.latest.tick) {
-      const gap = (snapshot.tick - this.latest.tick) / this.ruleset.tickRate;
+      const tickDelta = snapshot.tick - this.latest.tick;
+      const gap = tickDelta / this.ruleset.tickRate;
       this.snapshotGapEwma = this.snapshotGapEwma * 0.9 + gap * 0.1;
       this.snapshotGapMax = Math.max(this.snapshotGapMax, gap);
+      if (this.latestReceivedAtMs !== undefined) {
+        const actualDeltaMs = receivedAtMs - this.latestReceivedAtMs;
+        if (actualDeltaMs >= 0 && actualDeltaMs <= 1_000) {
+          const expectedDeltaMs = gap * 1_000;
+          const transitDeltaMs = Math.min(MAX_JITTER_DELTA_MS, Math.abs(actualDeltaMs - expectedDeltaMs));
+          // RFC 3550 snapshot inter-arrival jitter EWMA.
+          this.arrivalJitterMs += (transitDeltaMs - this.arrivalJitterMs) / 16;
+        }
+      }
     }
 
     this.ingestDynamics(snapshot);
     this.latest = snapshot;
     this.latestReceivedAtMs = receivedAtMs;
+    this.snapshotCount += 1;
     this.ingestPlayers(snapshot);
     this.ingestProjectiles(snapshot);
   }
@@ -145,8 +172,7 @@ export class SnapshotSmoother {
     this.pendingInputCount = pendingInputs.length;
 
     const snapshot = cloneSnapshot(this.latest);
-    const elapsedTicks = this.latestReceivedAtMs > 0 ? ((nowMs - this.latestReceivedAtMs) / 1000) * this.ruleset.tickRate : 0;
-    const renderTick = this.latest.tick + Math.max(0, elapsedTicks) - REMOTE_BUFFER_TICKS;
+    const renderTick = this.advanceRenderTick(nowMs, dt);
 
     snapshot.players = snapshot.players.map((player) => {
       if (player.playerId === this.localPlayerId) {
@@ -211,6 +237,41 @@ export class SnapshotSmoother {
     return t < 0.5 ? { x: older.x, y: older.y } : { x: newer.x, y: newer.y };
   }
 
+  private targetBufferTicks(): number {
+    if (this.snapshotCount < 3) return REMOTE_BUFFER_TICKS;
+    const effectiveJitterMs = Math.max(0, this.arrivalJitterMs - JITTER_DEADZONE_MS);
+    const jitterTicks = (2 * effectiveJitterMs * this.ruleset.tickRate) / 1_000;
+    return Math.min(MAX_REMOTE_BUFFER_TICKS, REMOTE_BUFFER_TICKS + jitterTicks);
+  }
+
+  private advanceRenderTick(nowMs: number, dt: number): number {
+    const latest = this.latest!;
+    const elapsedTicks = this.latestReceivedAtMs !== undefined
+      ? Math.max(0, ((nowMs - this.latestReceivedAtMs) / 1_000) * this.ruleset.tickRate)
+      : 0;
+    const targetTick = latest.tick + elapsedTicks - this.targetBufferTicks();
+    if (this.renderTick === undefined) {
+      this.renderTick = targetTick;
+      this.clockDilation = 1;
+      this.bufferErrorIntegral = 0;
+      return this.renderTick;
+    }
+    const errorTicks = targetTick - this.renderTick;
+    const snapThreshold = Math.max(6, this.ruleset.tickRate * 0.25);
+    if (Math.abs(errorTicks) > snapThreshold) {
+      this.renderTick = targetTick;
+      this.clockDilation = 1;
+      this.bufferErrorIntegral = 0;
+      return this.renderTick;
+    }
+    if (dt > 0) {
+      this.bufferErrorIntegral = clamp(this.bufferErrorIntegral + errorTicks * dt, -PI_INTEGRAL_CLAMP, PI_INTEGRAL_CLAMP);
+      this.clockDilation = clamp(1 + PI_KP * errorTicks + PI_KI * this.bufferErrorIntegral, MIN_CLOCK_DILATION, MAX_CLOCK_DILATION);
+      this.renderTick += dt * this.ruleset.tickRate * this.clockDilation;
+    }
+    return this.renderTick;
+  }
+
   stats(): SnapshotSmoothingStats {
     return {
       predictionErrorEwma: this.predictionErrorEwma,
@@ -221,6 +282,9 @@ export class SnapshotSmoother {
       remoteExtrapolationSeconds: this.remoteExtrapolationSeconds,
       snapshotGapEwma: this.snapshotGapEwma,
       snapshotGapMax: this.snapshotGapMax,
+      arrivalJitterMs: this.arrivalJitterMs,
+      targetBufferTicks: this.targetBufferTicks(),
+      clockDilation: this.clockDilation,
     };
   }
 
@@ -295,17 +359,15 @@ export class SnapshotSmoother {
       return player;
     }
     const result = interpolateTimed(history, renderTick, this.ruleset.tickRate, (older, newer, t, extrapolateSeconds) => {
-      const facingDx = normalizeOr(lerp(older.facingDx, newer.facingDx, t), lerp(older.facingDy, newer.facingDy, t), {
-        x: newer.facingDx,
-        y: newer.facingDy,
-      }).x;
-      const facingDy = normalizeOr(lerp(older.facingDx, newer.facingDx, t), lerp(older.facingDy, newer.facingDy, t), {
-        x: newer.facingDx,
-        y: newer.facingDy,
-      }).y;
+      const facing = extrapolateSeconds === undefined
+        ? slerpDirection(older.facingDx, older.facingDy, newer.facingDx, newer.facingDy, t)
+        : normalizeOr(newer.facingDx, newer.facingDy, { x: newer.facingDx, y: newer.facingDy });
       const isFacingAim = this.ruleset.player.aim.mode === 'facing';
-      const aimDx = isFacingAim ? facingDx : normalizeOr(newer.aimDx, newer.aimDy, { x: newer.aimDx, y: newer.aimDy }).x;
-      const aimDy = isFacingAim ? facingDy : normalizeOr(newer.aimDx, newer.aimDy, { x: newer.aimDx, y: newer.aimDy }).y;
+      const aim = isFacingAim
+        ? facing
+        : extrapolateSeconds === undefined
+          ? slerpDirection(older.aimDx, older.aimDy, newer.aimDx, newer.aimDy, t)
+          : normalizeOr(newer.aimDx, newer.aimDy, { x: newer.aimDx, y: newer.aimDy });
       const predicted = extrapolateSeconds === undefined ? undefined : this.collisionPrediction?.predict(newer, extrapolateSeconds);
 
       return {
@@ -314,10 +376,10 @@ export class SnapshotSmoother {
         y: extrapolateSeconds === undefined ? lerp(older.y, newer.y, t) : predicted?.y ?? newer.y,
         vx: predicted?.vx ?? newer.vx,
         vy: predicted?.vy ?? newer.vy,
-        aimDx,
-        aimDy,
-        facingDx,
-        facingDy,
+        aimDx: aim.x,
+        aimDy: aim.y,
+        facingDx: facing.x,
+        facingDy: facing.y,
       };
     });
     this.noteExtrapolation(`player:${player.playerId}`, result.extrapolating, result.extrapolatedSeconds, dt);
@@ -540,6 +602,23 @@ function newestTick<T>(history: Array<Timed<T>>): number {
 
 function olderTick<T>(history: Array<Timed<T>>): number {
   return history[history.length - 2]?.tick ?? newestTick(history);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function slerpDirection(ax: number, ay: number, bx: number, by: number, t: number): { x: number; y: number } {
+  const from = normalized(ax, ay);
+  const to = normalized(bx, by);
+  if (!from || !to) return to ?? from ?? { x: bx, y: by };
+  const start = Math.atan2(from.y, from.x);
+  const end = Math.atan2(to.y, to.x);
+  let delta = end - start;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta <= -Math.PI) delta += Math.PI * 2;
+  const angle = start + delta * clamp(t, 0, 1);
+  return { x: Math.cos(angle), y: Math.sin(angle) };
 }
 
 function lerp(a: number, b: number, t: number): number {

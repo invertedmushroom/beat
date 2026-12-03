@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerSnapshot } from '../engine/protocol';
-import { AffineClockSync, INPUT_ARRIVAL_LEAD_MS } from './clockSync';
+import { AffineClockSync, INPUT_ARRIVAL_LEAD_MS, MAX_INPUT_ARRIVAL_LEAD_MS } from './clockSync';
 import { CollisionPrediction } from './collisionPrediction';
 import {
   prepareSnapshot, SnapshotDecoder, SnapshotEncoder, SNAPSHOT_PACKET_BYTES,
@@ -57,6 +57,49 @@ describe('affine clock and input phase', () => {
     clock.observe(0, 100, 100, 20);
     clock.observe(30_000, 60_000, 60_000, 30_020);
     expect(clock.stats().samples).toBe(1);
+    expect(clock.stats().jitterMs).toBe(0);
+    expect(clock.inputLeadMs()).toBe(INPUT_ARRIVAL_LEAD_MS);
+  });
+
+  it('tracks RFC 3550 RTT jitter, adapts outlier filtering, and scales input lead without double-counting RTT', () => {
+    const clock = new AffineClockSync();
+    const rate = 1.0003;
+    const offset = 100_000;
+    const intervalMs = 1_000 / 30;
+    const server = (time: number) => offset + rate * time;
+    // Simulate a 120 ms base RTT link with alternating +24 ms jitter (typical Wi-Fi/cellular).
+    for (let i = 0; i < 40; i++) {
+      const t1 = i * 500;
+      const rtt = i % 2 === 0 ? 120 : 144;
+      const half = rtt / 2;
+      clock.observe(t1, server(t1 + half), server(t1 + half + 2), t1 + rtt + 2, {
+        tick: i + 1,
+        nextTickAtMs: server(t1 + rtt + 200),
+        intervalMs,
+      });
+    }
+    // A 500 ms queue spike must still be filtered out of the affine fit.
+    clock.observe(20_000, server(20_060), server(20_062), 20_562);
+    const stats = clock.stats();
+    expect(stats.jitterMs).toBeGreaterThan(18);
+    expect(stats.jitterMs).toBeLessThan(30);
+    expect(stats.rate).toBeCloseTo(rate, 4);
+    const leadMs = clock.inputLeadMs();
+    expect(leadMs).toBeGreaterThan(INPUT_ARRIVAL_LEAD_MS);
+    expect(leadMs).toBeLessThanOrEqual(MAX_INPUT_ARRIVAL_LEAD_MS);
+
+    // Verify inputDelayMs accounts for one-way RTT once (60 ms) plus dynamic leadMs, never double-counting RTT.
+    const now = 20_570;
+    const nextTickAtMs = server(20_580);
+    clock.updateTiming({ tick: 50, nextTickAtMs, intervalMs });
+    const delay = clock.inputDelayMs(now);
+    const arrival = clock.toServer(now + delay) + (stats.rttMs! * stats.rate) / 2;
+    const tickTime = nextTickAtMs + Math.round((arrival + leadMs - nextTickAtMs) / intervalMs) * intervalMs;
+    expect(tickTime - arrival).toBeCloseTo(leadMs, 4);
+
+    clock.reset();
+    expect(clock.stats().jitterMs).toBe(0);
+    expect(clock.inputLeadMs()).toBe(INPUT_ARRIVAL_LEAD_MS);
   });
 });
 
