@@ -1,7 +1,17 @@
 import type { EngineSnapshot, Ruleset } from '../engine/protocol';
-import { fromNetworkSnapshot, isNetworkSnapshot, toNetworkSnapshot } from './compactSnapshot';
-import { decodeSnapshotPatch, SnapshotPatchWriter, type Value } from './snapshotBinary';
+import { fromNetworkSnapshot, isNetworkSnapshot } from './compactSnapshot';
+import {
+  decodeSnapshotPatch,
+  dequantizeUnit,
+  dequantizeVelocity,
+  quantizeUnit,
+  quantizeVelocity,
+  SnapshotPatchWriter,
+  type CodecVersion,
+  type Value,
+} from './snapshotBinary';
 
+export { dequantizeUnit, dequantizeVelocity, quantizeUnit, quantizeVelocity, type CodecVersion };
 export const SNAPSHOT_PACKET_BYTES = 1_000;
 const HEADER_BYTES = 24;
 const CHUNK_BYTES = SNAPSHOT_PACKET_BYTES - HEADER_BYTES;
@@ -10,13 +20,37 @@ const MAX_HISTORY = 64;
 const NO_BASELINE = 0xffffffff;
 const MAGIC = 0x4253;
 type Arena = Ruleset['arena'];
+type EncodedPayload = Readonly<{ bytes: Uint8Array; hash: number }>;
+type PreparedInternal = PreparedSnapshot & {
+  encodeCached?: (version: CodecVersion, baseline: Value | undefined, writer: SnapshotPatchWriter) => EncodedPayload;
+};
 export type PreparedSnapshot = Readonly<{ tick: number; value: Value }>;
 export type SnapshotFrame = { tick: number; keyframe: boolean; packets: Uint8Array[] };
 
 /** One immutable quantized tree shared by every peer. Lazy for throttled ticks. */
 export function prepareSnapshot(snapshot: EngineSnapshot, arena: Arena): PreparedSnapshot {
   let value: Value;
-  return { tick: snapshot.tick, get value() { return value ??= positions(toNetworkSnapshot(snapshot) as unknown as Value, arena); } };
+  let cache: Map<number, Map<Value | undefined, EncodedPayload>> | undefined;
+  const prepared: PreparedInternal = {
+    tick: snapshot.tick,
+    get value() { return value ??= cloneQuantizedRoot(snapshot, arena); },
+    encodeCached(version, baseline, writer) {
+      let byBaseline = cache?.get(version);
+      const hit = byBaseline?.get(baseline);
+      if (hit) return hit;
+      const encoded = writer.encode(prepared.value, baseline, version);
+      if (encoded.length > MAX_SNAPSHOT_FRAME_BYTES) throw new Error('Snapshot exceeds frame budget');
+      const entry: EncodedPayload = { bytes: encoded.slice(), hash: checksum(encoded) };
+      if (!cache) cache = new Map();
+      if (!byBaseline) {
+        byBaseline = new Map();
+        cache.set(version, byBaseline);
+      }
+      byBaseline.set(baseline, entry);
+      return entry;
+    },
+  };
+  return prepared;
 }
 
 export function quantizePosition(value: number, extent: number): number {
@@ -27,21 +61,40 @@ export function dequantizePosition(value: number, extent: number): number {
   return (value / 65535 - 0.5) * extent;
 }
 
-function positions(value: Value, arena: Arena, decode = false, key = ''): Value {
-  if (typeof value === 'number' && ['x', 'y', 'anchorX', 'anchorY'].includes(key)) {
-    const extent = key === 'x' || key === 'anchorX' ? arena.width : arena.height;
-    return decode ? dequantizePosition(value, extent) : quantizePosition(value, extent);
+function cloneQuantizedRoot(snapshot: EngineSnapshot, arena: Arena): Value {
+  const result: { [key: string]: Value } = {};
+  const source = snapshot as unknown as Record<string, Value>;
+  for (const field in source) {
+    if (!Object.hasOwn(source, field) || field === 'mechanicTraces' || field === 'aiTraces') continue;
+    result[field] = cloneQuantized(source[field], arena, field);
   }
-  if (Array.isArray(value)) return value.map((entry) => positions(entry, arena, decode));
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([field, entry]) => [field, positions(entry, arena, decode, field)]));
+  return result;
+}
+
+function cloneQuantized(value: Value, arena: Arena, key: string): Value {
+  if (typeof value === 'number') {
+    if (key === 'x' || key === 'anchorX') return quantizePosition(value, arena.width);
+    if (key === 'y' || key === 'anchorY') return quantizePosition(value, arena.height);
+    return value;
   }
-  return value;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array<Value>(len);
+    for (let i = 0; i < len; i++) out[i] = cloneQuantized(value[i], arena, '');
+    return out;
+  }
+  const out: { [key: string]: Value } = {};
+  for (const field in value) {
+    if (!Object.hasOwn(value, field)) continue;
+    out[field] = cloneQuantized(value[field], arena, field);
+  }
+  return out;
 }
 
 function checksum(bytes: Uint8Array): number {
   let hash = 2166136261;
-  for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
+  for (let i = 0; i < bytes.length; i++) hash = Math.imul(hash ^ bytes[i], 16777619);
   return hash >>> 0;
 }
 
@@ -61,7 +114,7 @@ export class SnapshotEncoder {
   private lastEncodedTick = -1;
   private readonly writer = new SnapshotPatchWriter();
 
-  constructor(private readonly arena: Arena, private readonly keyframeTicks: number, readonly version: 1 | 2 = 2) {}
+  constructor(private readonly arena: Arena, private readonly keyframeTicks: number, readonly version: CodecVersion = 3) {}
 
   acknowledge(tick: number): boolean {
     if (tick === -1) { this.ackedTick = NO_BASELINE; return true; }
@@ -83,10 +136,18 @@ export class SnapshotEncoder {
     if (baseline === undefined && !keyframesAvailable) return undefined;
     const baseTick = baseline === undefined ? NO_BASELINE : this.ackedTick;
     const value = snapshot.value;
-    const bytes = this.writer.encode(value, baseline, this.version);
-    if (bytes.length > MAX_SNAPSHOT_FRAME_BYTES) throw new Error('Snapshot exceeds frame budget');
+    const cached = (snapshot as PreparedInternal).encodeCached?.(this.version, baseline, this.writer);
+    let bytes: Uint8Array;
+    let hash: number;
+    if (cached) {
+      bytes = cached.bytes;
+      hash = cached.hash;
+    } else {
+      bytes = this.writer.encode(value, baseline, this.version);
+      if (bytes.length > MAX_SNAPSHOT_FRAME_BYTES) throw new Error('Snapshot exceeds frame budget');
+      hash = checksum(bytes);
+    }
     const count = Math.ceil(bytes.length / CHUNK_BYTES);
-    const hash = checksum(bytes);
     const packets = Array.from({ length: count }, (_, index) => {
       const chunk = bytes.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
       const packet = new Uint8Array(HEADER_BYTES + chunk.length);
@@ -118,14 +179,19 @@ export class SnapshotDecoder {
   private latestTick = -1;
   private reliableFrame?: Assembly;
   private referencedBaseline = NO_BASELINE;
+  private readonly dequantizeField: (raw: number, key: string) => number;
 
-  constructor(private readonly arena: Arena) {}
+  constructor(arena: Arena) {
+    const width = arena.width;
+    const height = arena.height;
+    this.dequantizeField = (raw, key) => dequantizePosition(raw, key === 'x' || key === 'anchorX' ? width : height);
+  }
 
   receive(packet: ArrayBuffer, nowMs = performance.now(), reliable = false): SnapshotDecodeResult {
     if (packet.byteLength < HEADER_BYTES || packet.byteLength > SNAPSHOT_PACKET_BYTES) return {};
     const header = new DataView(packet);
     const version = header.getUint8(2);
-    if (header.getUint16(0) !== MAGIC || (version !== 1 && version !== 2) || header.getUint8(3) !== 0) return {};
+    if (header.getUint16(0) !== MAGIC || (version !== 1 && version !== 2 && version !== 3) || header.getUint8(3) !== 0) return {};
     const tick = header.getUint32(4), base = header.getUint32(8), size = header.getUint32(12);
     const index = header.getUint16(16), count = header.getUint16(18), hash = header.getUint32(20);
     if (tick === NO_BASELINE || tick <= this.latestTick || (base !== NO_BASELINE && base >= tick)) return {};
@@ -154,11 +220,10 @@ export class SnapshotDecoder {
     for (const [part, chunk] of frame.chunks) bytes.set(chunk, part * CHUNK_BYTES);
     if (checksum(bytes) !== hash) return {};
     try {
-      const value = decodeSnapshotPatch(bytes, baseline, version);
-      const decoded = positions(value, this.arena, true);
+      const decoded = decodeSnapshotPatch(bytes, baseline, version, this.dequantizeField);
       if (!isNetworkSnapshot(decoded) || decoded.tick !== tick) return {};
       if (base !== NO_BASELINE) this.referencedBaseline = base;
-      remember(this.history, tick, value, this.referencedBaseline);
+      remember(this.history, tick, decoded, this.referencedBaseline);
       this.latestTick = tick;
       for (const id of this.pending.keys()) if (id <= tick) this.pending.delete(id);
       return { snapshot: fromNetworkSnapshot(decoded), ackTick: tick };

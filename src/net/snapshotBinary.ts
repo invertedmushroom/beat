@@ -7,14 +7,25 @@ const LEGACY_KEYS = ('tick nowMs rulesetId match objectives players projectiles 
   'slowMultiplier slowTicks slowColor tags stacks movementMultiplier damageDealtMultiplier damageTakenMultiplier value max ' +
   'slot abilityId chargeTicks maxTicks ratio projectileId ownerId effectId ageTicks lifetimeTicks sourceAbilityId constraintId targetId ' +
   'anchorBodyId anchorX anchorY length textId amount').split(' ');
-// V2 appends jumpHeld as ID 88. V1 keeps the literal field name.
+// V2+ appends jumpHeld as ID 88. V1 keeps the literal field name.
 const KEYS = [...LEGACY_KEYS, 'jumpHeld'];
 const KEY_IDS = new Map(KEYS.map((key, index) => [key, index + 1]));
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
+export type CodecVersion = 1 | 2 | 3;
 export type Value = null | undefined | boolean | number | string | Value[] | { [key: string]: Value };
-const enum Tag { Same, Null, False, True, Int, Float, String, Array, Object, Undefined, U16, ObjectDelta, ArrayDelta, KeyedArrayDelta }
+export type PositionDequantizer = (raw: number, key: string) => number;
+
+export const VELOCITY_SCALE = 256;
+export const VELOCITY_MIN = -128;
+export const VELOCITY_MAX = 32767 / VELOCITY_SCALE;
+export const UNIT_SCALE = 32767;
+
+const enum Tag {
+  Same, Null, False, True, Int, Float, String, Array, Object, Undefined, U16,
+  ObjectDelta, ArrayDelta, KeyedArrayDelta, I16Vel, I16Unit,
+}
 const MAX_ITEMS = 16_384;
 const MAX_DEPTH = 24;
 const MAX_BYTES = 256 * 1024;
@@ -22,19 +33,52 @@ const ENTITY_KEYS: Record<string, string> = { players: 'playerId', projectiles: 
   physicsBodies: 'bodyId', constraints: 'constraintId', objectives: 'objectiveId', zones: 'zoneId', statuses: 'id', resources: 'id', teams: 'id' };
 const indices = new WeakMap<Value[], Map<string, number> | null>();
 
-export function encodeSnapshotPatch(value: Value, baseline?: Value): Uint8Array {
-  return new SnapshotPatchWriter().encode(value, baseline).slice();
+export function quantizeVelocity(value: number): number {
+  return Math.round(Math.max(VELOCITY_MIN, Math.min(VELOCITY_MAX, value)) * VELOCITY_SCALE);
 }
 
-export function decodeSnapshotPatch(bytes: Uint8Array, baseline?: Value, version = 2): Value {
-  const reader = new Reader(bytes, version);
-  const result = reader.value(baseline, 0);
+export function dequantizeVelocity(raw: number): number {
+  return raw / VELOCITY_SCALE;
+}
+
+export function quantizeUnit(value: number): number {
+  return Math.round(Math.max(-1, Math.min(1, value)) * UNIT_SCALE);
+}
+
+export function dequantizeUnit(raw: number): number {
+  return raw / UNIT_SCALE;
+}
+
+export function encodeSnapshotPatch(value: Value, baseline?: Value, version: CodecVersion = 2): Uint8Array {
+  return new SnapshotPatchWriter().encode(value, baseline, version).slice();
+}
+
+export function decodeSnapshotPatch(
+  bytes: Uint8Array,
+  baseline?: Value,
+  version: number = 2,
+  dequantizeU16?: PositionDequantizer,
+): Value {
+  const reader = new Reader(bytes, version, dequantizeU16);
+  const result = reader.value(baseline, 0, '');
   if (reader.offset !== bytes.length) throw new Error('Trailing snapshot bytes');
   return result;
 }
 
 function isObject(value: Value): value is { [key: string]: Value } {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isPositionKey(key: string): boolean {
+  return key === 'x' || key === 'y' || key === 'anchorX' || key === 'anchorY';
+}
+
+function isVelocityKey(key: string): boolean {
+  return key === 'vx' || key === 'vy';
+}
+
+function isUnitKey(key: string): boolean {
+  return key === 'aimDx' || key === 'aimDy' || key === 'facingDx' || key === 'facingDy' || key === 'ratio';
 }
 
 function entityIndex(values: Value[], key: string): Map<string, number> | null {
@@ -50,17 +94,39 @@ function entityIndex(values: Value[], key: string): Map<string, number> | null {
   return result;
 }
 
+function sameEntityOrder(value: Value[], baseline: Value[], idKey: string): boolean {
+  if (value.length !== baseline.length) return false;
+  for (let i = 0; i < value.length; i++) {
+    const a = value[i];
+    const b = baseline[i];
+    if (!isObject(a) || !isObject(b)) return false;
+    const id = a[idKey];
+    if (typeof id !== 'string' || id !== b[idKey]) return false;
+  }
+  return true;
+}
+
+function uintSize(value: number): number {
+  let size = 1;
+  while (value >= 128) {
+    value = Math.floor(value / 128);
+    size++;
+  }
+  return size;
+}
+
 /** Reused per peer. The returned view is borrowed until the next encode call. */
 export class SnapshotPatchWriter {
   private bytes = new Uint8Array(4096);
   private data = new DataView(this.bytes.buffer);
   private offset = 0;
-  private version = 2;
+  private version: CodecVersion = 2;
+  private oldIndices = new Int32Array(256);
 
-  encode(value: Value, baseline?: Value, version = 2): Uint8Array {
+  encode(value: Value, baseline?: Value, version: CodecVersion = 2): Uint8Array {
     this.offset = 0;
     this.version = version;
-    this.patch(value, baseline, '');
+    if (!this.patch(value, baseline, '')) this.byte(Tag.Same);
     return this.bytes.subarray(0, this.offset);
   }
 
@@ -74,17 +140,28 @@ export class SnapshotPatchWriter {
     this.data = new DataView(grown.buffer);
   }
   private byte(value: number): void { this.ensure(1); this.bytes[this.offset++] = value; }
+  private i16(value: number): void {
+    this.ensure(2);
+    this.bytes[this.offset++] = value & 255;
+    this.bytes[this.offset++] = (value >>> 8) & 255;
+  }
   private uint(value: number): void {
     do { const low = value % 128; value = Math.floor(value / 128); this.byte(low | (value > 0 ? 128 : 0)); } while (value > 0);
   }
-  private reserveCount(): number { this.ensure(5); const at = this.offset; this.offset += 5; return at; }
+  // Optimistically reserve 1 byte: counts < 128 patch in O(1) without copyWithin.
+  private reserveCount(): number { this.ensure(1); const at = this.offset; this.bytes[this.offset++] = 0; return at; }
   private finishCount(at: number, count: number): void {
+    if (count < 128) {
+      this.bytes[at] = count;
+      return;
+    }
+    const extra = uintSize(count) - 1;
     const end = this.offset;
+    this.ensure(extra);
+    this.bytes.copyWithin(at + 1 + extra, at + 1, end);
     this.offset = at;
     this.uint(count);
-    const countEnd = this.offset;
-    this.bytes.copyWithin(countEnd, at + 5, end);
-    this.offset = end - (at + 5 - countEnd);
+    this.offset = end + extra;
   }
   private string(value: string): void {
     const at = this.reserveCount();
@@ -100,14 +177,32 @@ export class SnapshotPatchWriter {
     if (!id) this.string(value);
   }
 
+  private valuesEqual(value: Value, baseline: Value, key: string): boolean {
+    if (Object.is(value, baseline)) return true;
+    if (this.version < 3 || typeof value !== 'number' || typeof baseline !== 'number') return false;
+    if (isVelocityKey(key) && value >= VELOCITY_MIN && value <= VELOCITY_MAX && baseline >= VELOCITY_MIN && baseline <= VELOCITY_MAX) {
+      return Math.round(value * VELOCITY_SCALE) === Math.round(baseline * VELOCITY_SCALE);
+    }
+    if (isUnitKey(key) && value >= -1 && value <= 1 && baseline >= -1 && baseline <= 1) {
+      return Math.round(value * UNIT_SCALE) === Math.round(baseline * UNIT_SCALE);
+    }
+    return false;
+  }
+
   private patch(value: Value, baseline: Value, key: string): boolean {
-    const start = this.offset;
-    if (Object.is(value, baseline)) { this.byte(Tag.Same); return false; }
+    if (this.valuesEqual(value, baseline, key)) return false;
     if (Array.isArray(value) && Array.isArray(baseline)) {
       const entityKey = ENTITY_KEYS[key];
-      if (this.version >= 2 && entityKey && entityIndex(value, entityKey) && entityIndex(baseline, entityKey)) {
-        return this.keyedArray(value, baseline, entityKey);
+      if (this.version >= 2 && entityKey) {
+        if (sameEntityOrder(value, baseline, entityKey)) {
+          return this.keyedArraySameOrder(value, baseline);
+        }
+        const oldIds = entityIndex(baseline, entityKey);
+        if (oldIds && entityIndex(value, entityKey)) {
+          return this.keyedArrayReordered(value, baseline, entityKey, oldIds);
+        }
       }
+      const start = this.offset;
       this.byte(Tag.ArrayDelta);
       this.uint(value.length);
       const at = this.reserveCount();
@@ -118,49 +213,91 @@ export class SnapshotPatchWriter {
         if (this.patch(value[i], baseline[i], '')) count++;
         else this.offset = entryStart;
       }
-      if (count === 0 && value.length === baseline.length) { this.offset = start; this.byte(Tag.Same); return false; }
+      if (count === 0 && value.length === baseline.length) { this.offset = start; return false; }
       this.finishCount(at, count);
       return true;
     }
     if (isObject(value) && isObject(baseline)) {
-      this.byte(Tag.ObjectDelta);
-      const at = this.reserveCount();
+      let headerAt = -1;
       let count = 0;
       for (const field in value) {
         if (!Object.hasOwn(value, field)) continue;
+        const nextVal = value[field];
+        const baseVal = baseline[field];
+        if (this.valuesEqual(nextVal, baseVal, field)) continue;
+        if (headerAt < 0) {
+          this.byte(Tag.ObjectDelta);
+          headerAt = this.reserveCount();
+        }
         const entryStart = this.offset;
         this.key(field);
-        if (this.patch(value[field], baseline[field], field)) count++;
+        if (this.patch(nextVal, baseVal, field)) count++;
         else this.offset = entryStart;
       }
       for (const field in baseline) {
         if (!Object.hasOwn(baseline, field) || Object.hasOwn(value, field) || baseline[field] === undefined) continue;
+        if (headerAt < 0) {
+          this.byte(Tag.ObjectDelta);
+          headerAt = this.reserveCount();
+        }
         this.key(field);
         this.byte(Tag.Undefined);
         count++;
       }
-      if (count === 0) { this.offset = start; this.byte(Tag.Same); return false; }
-      this.finishCount(at, count);
+      if (count === 0) {
+        if (headerAt >= 0) this.offset = headerAt - 1;
+        return false;
+      }
+      this.finishCount(headerAt, count);
       return true;
     }
     this.value(value, key);
     return true;
   }
 
-  private keyedArray(value: Value[], baseline: Value[], idKey: string): boolean {
+  private keyedArraySameOrder(value: Value[], baseline: Value[]): boolean {
     const start = this.offset;
-    const oldIds = entityIndex(baseline, idKey)!;
-    const oldIndex = (i: number) => oldIds.get((value[i] as Record<string, Value>)[idKey] as string) ?? -1;
     this.byte(Tag.KeyedArrayDelta);
     this.uint(value.length);
+    if (value.length === 0) {
+      this.offset = start;
+      return false;
+    }
+    this.uint(1); // 1 contiguous run covering 0..length-1
+    this.uint(1); // base + 1 = 0 + 1
+    this.uint(value.length);
+    const changesAt = this.reserveCount();
+    let count = 0;
+    for (let i = 0; i < value.length; i++) {
+      const entryStart = this.offset;
+      this.uint(i);
+      if (this.patch(value[i], baseline[i], '')) count++;
+      else this.offset = entryStart;
+    }
+    if (count === 0) { this.offset = start; return false; }
+    this.finishCount(changesAt, count);
+    return true;
+  }
+
+  private keyedArrayReordered(value: Value[], baseline: Value[], idKey: string, oldIds: Map<string, number>): boolean {
+    const start = this.offset;
+    const len = value.length;
+    if (this.oldIndices.length < len) this.oldIndices = new Int32Array(Math.max(len, this.oldIndices.length * 2));
+    const oldIndices = this.oldIndices;
+    for (let i = 0; i < len; i++) {
+      oldIndices[i] = oldIds.get((value[i] as Record<string, Value>)[idKey] as string) ?? -1;
+    }
+    this.byte(Tag.KeyedArrayDelta);
+    this.uint(len);
     const runsAt = this.reserveCount();
-    let runs = 0, sameOrder = value.length === baseline.length;
+    let runs = 0;
+    let sameOrder = len === baseline.length;
     // Contiguous baseline runs make a head despawn constant-size, preserving
     // exact order even when a collection is reordered or new entities inserted.
-    for (let i = 0; i < value.length;) {
-      const base = oldIndex(i);
+    for (let i = 0; i < len;) {
+      const base = oldIndices[i];
       let length = 1;
-      while (i + length < value.length && oldIndex(i + length) === (base < 0 ? -1 : base + length)) length++;
+      while (i + length < len && oldIndices[i + length] === (base < 0 ? -1 : base + length)) length++;
       if (base !== i) sameOrder = false;
       this.uint(base + 1);
       this.uint(length);
@@ -170,13 +307,14 @@ export class SnapshotPatchWriter {
     this.finishCount(runsAt, runs);
     const changesAt = this.reserveCount();
     let count = 0;
-    for (let i = 0; i < value.length; i++) {
+    for (let i = 0; i < len; i++) {
       const entryStart = this.offset;
       this.uint(i);
-      if (this.patch(value[i], baseline[oldIndex(i)], '')) count++;
+      const oldIdx = oldIndices[i];
+      if (this.patch(value[i], oldIdx >= 0 ? baseline[oldIdx] : undefined, '')) count++;
       else this.offset = entryStart;
     }
-    if (sameOrder && count === 0) { this.offset = start; this.byte(Tag.Same); return false; }
+    if (sameOrder && count === 0) { this.offset = start; return false; }
     this.finishCount(changesAt, count);
     return true;
   }
@@ -186,8 +324,27 @@ export class SnapshotPatchWriter {
     if (value === null) { this.byte(Tag.Null); return; }
     if (typeof value === 'boolean') { this.byte(value ? Tag.True : Tag.False); return; }
     if (typeof value === 'number') {
-      if (key === 'x' || key === 'y' || key === 'anchorX' || key === 'anchorY') {
+      if (isPositionKey(key)) {
         this.byte(Tag.U16); this.byte(value & 255); this.byte(value >>> 8);
+      } else if (this.version >= 3 && isVelocityKey(key) && value >= VELOCITY_MIN && value <= VELOCITY_MAX) {
+        const q = Math.round(value * VELOCITY_SCALE);
+        if (q % VELOCITY_SCALE === 0) {
+          const intVal = q / VELOCITY_SCALE;
+          this.byte(Tag.Int); this.uint(intVal >= 0 ? intVal * 2 : -intVal * 2 - 1);
+        } else {
+          this.byte(Tag.I16Vel); this.i16(q);
+        }
+      } else if (this.version >= 3 && isUnitKey(key) && value >= -1 && value <= 1) {
+        const q = Math.round(value * UNIT_SCALE);
+        if (q === 0) {
+          this.byte(Tag.Int); this.byte(0);
+        } else if (q === UNIT_SCALE) {
+          this.byte(Tag.Int); this.byte(2);
+        } else if (q === -UNIT_SCALE) {
+          this.byte(Tag.Int); this.byte(1);
+        } else {
+          this.byte(Tag.I16Unit); this.i16(q);
+        }
       } else if (Number.isSafeInteger(value) && Math.abs(value) < 0x40000000) {
         this.byte(Tag.Int); this.uint(value >= 0 ? value * 2 : -value * 2 - 1);
       } else {
@@ -201,7 +358,7 @@ export class SnapshotPatchWriter {
     if (typeof value === 'string') { this.byte(Tag.String); this.string(value); return; }
     if (Array.isArray(value)) {
       this.byte(Tag.Array); this.uint(value.length);
-      for (const entry of value) this.value(entry, '');
+      for (let i = 0; i < value.length; i++) this.value(value[i], '');
       return;
     }
     this.byte(Tag.Object);
@@ -219,10 +376,21 @@ class Reader {
   offset = 0;
   private budget = 100_000;
   private readonly data: DataView;
-  constructor(private readonly bytes: Uint8Array, private readonly version: number) { this.data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); }
+  constructor(
+    private readonly bytes: Uint8Array,
+    private readonly version: number,
+    private readonly dequantizeU16?: PositionDequantizer,
+  ) {
+    this.data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
   private byte(): number {
     if (this.offset >= this.bytes.length) throw new Error('Truncated snapshot');
     return this.bytes[this.offset++];
+  }
+  private i16(): number {
+    const lo = this.byte();
+    const hi = this.byte();
+    return ((lo | (hi << 8)) << 16) >> 16;
   }
   private uint(): number {
     let value = 0;
@@ -252,7 +420,7 @@ class Reader {
     if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') throw new Error('Invalid snapshot field');
     return key;
   }
-  value(baseline: Value, depth: number): Value {
+  value(baseline: Value, depth: number, fieldKey: string): Value {
     if (depth > MAX_DEPTH || --this.budget < 0) throw new Error('Snapshot nesting too deep');
     const tag = this.byte();
     switch (tag) {
@@ -262,15 +430,31 @@ class Reader {
       case Tag.False: return false;
       case Tag.True: return true;
       case Tag.Int: { const value = this.uint(); return value % 2 === 0 ? value / 2 : -(value + 1) / 2; }
-      case Tag.U16: return this.byte() + this.byte() * 256;
+      case Tag.U16: {
+        const raw = this.byte() + this.byte() * 256;
+        if (!this.dequantizeU16) return raw;
+        if (!isPositionKey(fieldKey)) throw new Error('Invalid u16 snapshot field');
+        return this.dequantizeU16(raw, fieldKey);
+      }
+      case Tag.I16Vel: {
+        if (this.version < 3) throw new Error('Unknown snapshot tag');
+        return this.i16() / VELOCITY_SCALE;
+      }
+      case Tag.I16Unit: {
+        if (this.version < 3) throw new Error('Unknown snapshot tag');
+        const raw = this.i16();
+        if (raw < -UNIT_SCALE) throw new Error('Invalid quantized unit value');
+        return raw / UNIT_SCALE;
+      }
       case Tag.Float: {
+        if (this.offset + 8 > this.bytes.length) throw new Error('Truncated snapshot float');
         const value = this.data.getFloat64(this.offset, true);
         this.offset += 8;
         if (!Number.isFinite(value)) throw new Error('Non-finite snapshot number');
         return value;
       }
       case Tag.String: return this.string();
-      case Tag.Array: return Array.from({ length: this.count() }, () => this.value(undefined, depth + 1));
+      case Tag.Array: return Array.from({ length: this.count() }, () => this.value(undefined, depth + 1, ''));
       case Tag.Object:
       case Tag.ObjectDelta: {
         if (tag === Tag.ObjectDelta && !isObject(baseline)) throw new Error('Invalid object baseline');
@@ -281,7 +465,7 @@ class Reader {
           const key = this.key();
           if (keys.has(key)) throw new Error('Duplicate snapshot field');
           keys.add(key);
-          const value = this.value(result[key], depth + 1);
+          const value = this.value(result[key], depth + 1, key);
           if (value === undefined) delete result[key];
           else result[key] = value;
         }
@@ -299,7 +483,7 @@ class Reader {
           const index = this.uint();
           if (index >= length || index <= previous) throw new Error('Invalid snapshot array index');
           previous = index;
-          result[index] = this.value(result[index], depth + 1);
+          result[index] = this.value(result[index], depth + 1, '');
         }
         return result;
       }
@@ -324,7 +508,7 @@ class Reader {
           const index = this.uint();
           if (index >= length || index <= previous) throw new Error('Invalid snapshot entity index');
           previous = index;
-          result[index] = this.value(result[index], depth + 1);
+          result[index] = this.value(result[index], depth + 1, '');
         }
         if (result.some((entry) => entry === undefined)) throw new Error('Missing new snapshot entity');
         return result;

@@ -180,7 +180,7 @@ export class HostSession {
     }
     try {
       if (peer.snapshotEncoder) {
-        const reliable = peer.snapshotEncoder.version === 2;
+        const reliable = peer.snapshotEncoder.version >= 2;
         if (reliable && !peer.keyframeReady) return;
         const keyframeChannel = peer.keyframeChannel;
         const keyframeAvailable = !reliable || (keyframeChannel?.readyState === 'open' &&
@@ -870,7 +870,7 @@ export class ClientSession {
       return;
     }
     channel.onopen = () => {
-      channel.send(encodeMessage({ type: 'hello', displayName: this.options.displayName, snapshotProtocol: 1, snapshotCodecVersion: 2 }));
+      channel.send(encodeMessage({ type: 'hello', displayName: this.options.displayName, snapshotProtocol: 1, snapshotCodecVersion: 3 }));
       this.sendPing();
       this.log('control channel open');
     };

@@ -26,7 +26,7 @@ describe('bounded replay archives', () => {
     expect(() => parseReplay(missingDiagnostics.buffer)).toThrow();
     expect(() => withGhost.record(snapshot(2), { ...diagnostics, predictedPosition: { x: NaN, y: 0 } })).toThrow(/prediction/);
   });
-  it.each([1, 2] as const)('imports archives containing codec v%s snapshots', (version) => {
+  it.each([1, 2, 3] as const)('imports archives containing codec v%s snapshots', (version) => {
     const encoder = new SnapshotEncoder(rules.arena, 60, version);
     const frames = [1, 2].map((tick) => {
       const packets = encoder.encode(snapshot(tick));
@@ -219,10 +219,10 @@ describe('visual replay playback', () => {
       player.seek(500 / rules.tickRate);
       const rendered = player.frame(0).snapshot.players[0];
       const expected = midpoint * Math.PI / 180;
-      expect(rendered.facingDx).toBeCloseTo(Math.cos(expected), 6);
-      expect(rendered.facingDy).toBeCloseTo(Math.sin(expected), 6);
-      expect(rendered.aimDx).toBeCloseTo(Math.cos(expected), 6);
-      expect(rendered.aimDy).toBeCloseTo(Math.sin(expected), 6);
+      expect(rendered.facingDx).toBeCloseTo(Math.cos(expected), 4);
+      expect(rendered.facingDy).toBeCloseTo(Math.sin(expected), 4);
+      expect(rendered.aimDx).toBeCloseTo(Math.cos(expected), 4);
+      expect(rendered.aimDy).toBeCloseTo(Math.sin(expected), 4);
       // Seeking must not mutate a decoded baseline or change its recorded direction.
       player.seek(0);
       expect(player.frame(0).snapshot.players[0].facingDx).toBe(before.players[0].facingDx);

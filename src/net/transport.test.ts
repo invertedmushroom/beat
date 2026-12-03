@@ -3,7 +3,10 @@ import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerSnapshot } from '../engine/protocol';
 import { AffineClockSync, INPUT_ARRIVAL_LEAD_MS } from './clockSync';
 import { CollisionPrediction } from './collisionPrediction';
-import { prepareSnapshot, SnapshotDecoder, SnapshotEncoder, SNAPSHOT_PACKET_BYTES, quantizePosition, dequantizePosition } from './snapshotCodec';
+import {
+  prepareSnapshot, SnapshotDecoder, SnapshotEncoder, SNAPSHOT_PACKET_BYTES,
+  quantizePosition, dequantizePosition, quantizeVelocity, dequantizeVelocity, quantizeUnit, dequantizeUnit,
+} from './snapshotCodec';
 import { decodeSnapshotPatch, SnapshotPatchWriter } from './snapshotBinary';
 import { SnapshotSmoother } from './snapshotSmoothing';
 import { decodeClientMessage, decodeHostMessage } from './messages';
@@ -184,7 +187,7 @@ describe('quantized acknowledged snapshot transport', () => {
     expect(receive(new SnapshotDecoder(arena), oldPackets)?.tick).toBe(1);
   });
 
-  it.each([1, 2] as const)('round-trips entity changes with negotiated codec version %s', (version) => {
+  it.each([1, 2, 3] as const)('round-trips entity changes with negotiated codec version %s', (version) => {
     const sender = new SnapshotEncoder(arena, 60, version);
     const receiver = new SnapshotDecoder(arena);
     let current = snapshot(1);
@@ -204,6 +207,95 @@ describe('quantized acknowledged snapshot transport', () => {
       expect(decoded.players[0].jumpHeld).toBe(current.players[0].jumpHeld);
       sender.acknowledge(tick);
     }
+  });
+
+  it('quantizes v3 velocity and unit vectors with bounded error, float fallback, and wire savings', () => {
+    for (let i = 0; i <= 500; i++) {
+      const v = -128 + (i / 500) * (127.99609375 + 128);
+      expect(Math.abs(v - dequantizeVelocity(quantizeVelocity(v)))).toBeLessThanOrEqual(1 / 512 + 1e-9);
+    }
+    for (let i = 0; i <= 500; i++) {
+      const u = -1 + (i / 500) * 2;
+      expect(Math.abs(u - dequantizeUnit(quantizeUnit(u)))).toBeLessThanOrEqual(1 / 65534 + 1e-9);
+    }
+
+    const v2 = new SnapshotEncoder(arena, 60, 2);
+    const v3 = new SnapshotEncoder(arena, 60, 3);
+    const decV2 = new SnapshotDecoder(arena);
+    const decV3 = new SnapshotDecoder(arena);
+    const base = snapshot(1);
+    const basePrepared = prepareSnapshot(base, arena);
+    receive(decV2, v2.encodePrepared(basePrepared)!.packets);
+    receive(decV3, v3.encodePrepared(basePrepared)!.packets);
+    v2.acknowledge(1);
+    v3.acknowledge(1);
+
+    const moved = snapshot(2);
+    for (let i = 0; i < moved.players.length; i++) {
+      const angle = (i + 0.37) * 0.7;
+      moved.players[i].vx = 11.345 + i * 14.123; // Exercises up to ~110 m/s (< 120 maxFallSpeed).
+      moved.players[i].vy = -9.876 - i * 3.21;
+      moved.players[i].aimDx = Math.cos(angle);
+      moved.players[i].aimDy = Math.sin(angle);
+      moved.players[i].facingDx = Math.cos(angle + 0.5);
+      moved.players[i].facingDy = Math.sin(angle + 0.5);
+    }
+    const movedPrepared = prepareSnapshot(moved, arena);
+    const v2Packets = v2.encodePrepared(movedPrepared)!.packets;
+    const v3Packets = v3.encodePrepared(movedPrepared)!.packets;
+    const v2Bytes = v2Packets.reduce((sum, p) => sum + p.byteLength, 0);
+    const v3Bytes = v3Packets.reduce((sum, p) => sum + p.byteLength, 0);
+    expect(v3Bytes).toBeLessThan(v2Bytes * 0.65);
+
+    const decodedV2 = receive(decV2, v2Packets)!;
+    const decodedV3 = receive(decV3, v3Packets)!;
+    for (let i = 0; i < moved.players.length; i++) {
+      expect(decodedV2.players[i].vx).toBe(moved.players[i].vx);
+      expect(Math.abs(decodedV3.players[i].vx - moved.players[i].vx)).toBeLessThanOrEqual(1 / 512 + 1e-9);
+      expect(Math.abs(decodedV3.players[i].vy - moved.players[i].vy)).toBeLessThanOrEqual(1 / 512 + 1e-9);
+      expect(Math.abs(decodedV3.players[i].aimDx - moved.players[i].aimDx)).toBeLessThanOrEqual(1 / 65534 + 1e-9);
+      expect(Math.abs(decodedV3.players[i].facingDy - moved.players[i].facingDy)).toBeLessThanOrEqual(1 / 65534 + 1e-9);
+    }
+
+    // Sub-quantization velocity/aim jitter produces zero delta changes for those fields.
+    v3.acknowledge(2);
+    const jitter = structuredClone(moved);
+    jitter.tick = 3;
+    jitter.nowMs = moved.nowMs;
+    for (const p of jitter.players) {
+      p.vx += 0.0001;
+      p.aimDx = Math.max(-1, Math.min(1, p.aimDx + 1e-7));
+    }
+    const jitterPackets = v3.encode(jitter);
+    expect(jitterPackets).toHaveLength(1);
+    expect(jitterPackets[0].byteLength).toBeLessThan(80);
+    const decodedJitter = receive(decV3, jitterPackets)!;
+    expect(decodedJitter.tick).toBe(3);
+
+    // Out-of-range velocity falls back cleanly to Float64 without clipping.
+    v3.acknowledge(3);
+    const extreme = structuredClone(jitter);
+    extreme.tick = 4;
+    extreme.players[0].vx = 250.125;
+    extreme.players[0].vy = -199.5;
+    const decodedExtreme = receive(decV3, v3.encode(extreme))!;
+    expect(decodedExtreme.players[0].vx).toBe(250.125);
+    expect(decodedExtreme.players[0].vy).toBe(-199.5);
+  });
+
+  it('rejects v3-only tags on v1/v2 decoders and rejects malformed quantized payloads', () => {
+    const writer = new SnapshotPatchWriter();
+    const velBytes = writer.encode({ vx: 4.25 }, undefined, 3).slice();
+    const unitBytes = writer.encode({ aimDx: 0.5 }, undefined, 3).slice();
+    expect(decodeSnapshotPatch(velBytes, undefined, 3)).toEqual({ vx: 4.25 });
+    expect((decodeSnapshotPatch(unitBytes, undefined, 3) as { aimDx: number }).aimDx).toBeCloseTo(0.5, 4);
+    expect(() => decodeSnapshotPatch(velBytes, undefined, 2)).toThrow(/tag/);
+    expect(() => decodeSnapshotPatch(velBytes, undefined, 1)).toThrow(/tag/);
+    expect(() => decodeSnapshotPatch(unitBytes, undefined, 2)).toThrow(/tag/);
+    // I16Unit raw = -32768 is outside [-32767, 32767] and must be rejected.
+    expect(() => decodeSnapshotPatch(Uint8Array.of(15, 0x00, 0x80), undefined, 3)).toThrow(/unit/);
+    // Tag.U16 on a non-position field must be rejected when dequantizing inline.
+    expect(() => decodeSnapshotPatch(Uint8Array.of(8, 1, 21, 10, 0, 0), undefined, 3, (raw) => raw)).toThrow(/u16/);
   });
 
   it('allows slow reliable keyframe assembly independently of newer incomplete datagrams', () => {

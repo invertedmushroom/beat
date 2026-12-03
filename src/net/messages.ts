@@ -9,7 +9,7 @@ const MAX_REDUNDANT_INPUTS = 64;
 const MAX_INPUT_EVENTS = 16;
 
 export type ClientToHostMessage =
-  | { type: 'hello'; displayName: string; snapshotProtocol?: 1; snapshotCodecVersion?: 2 }
+  | { type: 'hello'; displayName: string; snapshotProtocol?: 1; snapshotCodecVersion?: 2 | 3 }
   | { type: 'input'; input: PlayerInput; redundantInputs?: PlayerInput[] }
   | { type: 'ping'; sentAtMs: number }
   | { type: 'snapshot-ack'; tick: number }
@@ -58,7 +58,7 @@ function isClientMessage(value: unknown): value is ClientToHostMessage {
     case 'hello':
       return typeof value.displayName === 'string' && value.displayName.trim().length > 0 && value.displayName.length <= MAX_DISPLAY_NAME_LENGTH &&
         (value.snapshotProtocol === undefined || value.snapshotProtocol === 1) &&
-        (value.snapshotCodecVersion === undefined || (value.snapshotProtocol === 1 && value.snapshotCodecVersion === 2));
+        (value.snapshotCodecVersion === undefined || (value.snapshotProtocol === 1 && (value.snapshotCodecVersion === 2 || value.snapshotCodecVersion === 3)));
     case 'ping':
       return isFiniteNumber(value.sentAtMs);
     case 'leave':
