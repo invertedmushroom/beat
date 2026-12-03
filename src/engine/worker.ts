@@ -311,7 +311,8 @@ async function dispatchCommand(command: EngineCommand): Promise<void> {
     }
     handleCommand(command);
   } catch (error) {
-    port.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+    const type = command.type === 'export-checkpoint' ? 'checkpoint-error' : 'error';
+    port.postMessage({ type, message: error instanceof Error ? error.message : String(error) });
   }
 }
 

@@ -5,6 +5,7 @@ type NoticeListener = (message: string) => void;
 
 export class EngineClient {
   private readonly worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  private destroyed = false;
   private readonly snapshotListeners = new Set<SnapshotListener>();
   private readonly noticeListeners = new Set<NoticeListener>();
   private timing?: EngineTickTiming;
@@ -36,9 +37,10 @@ export class EngineClient {
   }
 
   exportCheckpoint(): Promise<EngineCheckpoint> {
+    if (this.destroyed) return Promise.reject(new Error('Engine destroyed'));
     return new Promise<EngineCheckpoint>((resolve, reject) => {
-      this.checkpointWaiters.push({ resolve, reject });
       this.post({ type: 'export-checkpoint' });
+      this.checkpointWaiters.push({ resolve, reject });
     });
   }
 
@@ -90,6 +92,8 @@ export class EngineClient {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.timingListeners.clear();
     while (this.checkpointWaiters.length > 0) {
       this.checkpointWaiters.shift()?.reject(new Error('Engine destroyed'));
@@ -99,6 +103,10 @@ export class EngineClient {
   }
 
   private handleEvent(event: EngineEvent): void {
+    if (event.type === 'checkpoint-error') {
+      this.checkpointWaiters.shift()?.reject(new Error(event.message));
+      return;
+    }
     if (event.type === 'checkpoint') {
       const waiter = this.checkpointWaiters.shift();
       waiter?.resolve(event.checkpoint);

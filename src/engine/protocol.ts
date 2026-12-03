@@ -755,6 +755,7 @@ export type EngineCommand =
 export type EngineEvent =
   | { type: 'ready'; ruleset: Ruleset }
   | { type: 'checkpoint'; checkpoint: EngineCheckpoint }
+  | { type: 'checkpoint-error'; message: string }
   | { type: 'timing'; timing: EngineTickTiming }
   | { type: 'snapshot'; snapshot: EngineSnapshot }
   | { type: 'notice'; message: string }

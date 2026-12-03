@@ -206,7 +206,8 @@ export const requestJoinHostedRoom = spacetimedb.reducer(
     if (room.status !== 'open' && room.status !== 'full') {
       throw new Error('Room is not open');
     }
-    if (existing?.state !== 'accepted' && (room.status === 'full' || room.playerCount >= room.maxPlayers)) {
+    const state = membershipStateForJoin(ctx, existing);
+    if (state === 'pending' && (room.status === 'full' || room.playerCount >= room.maxPlayers)) {
       throw new Error('Room is full');
     }
     if (existing && !sameIdentity(existing.peerIdentity, ctx.sender)) {
@@ -219,7 +220,7 @@ export const requestJoinHostedRoom = spacetimedb.reducer(
       peerIdentity: ctx.sender,
       peerId: assertId(peerId, 'peerId'),
       displayName: clampText(displayName, MAX_DISPLAY_NAME_LENGTH, 'displayName'),
-      state: existing?.state === 'accepted' ? 'accepted' : 'pending',
+      state,
       highestAckedTick: existing?.highestAckedTick ?? 0,
       meanRttMs: existing?.meanRttMs ?? 0,
       isMobile: existing?.isMobile ?? false,
@@ -355,8 +356,8 @@ export const claimHostAuthority = spacetimedb.reducer(
       status: nextStatus,
       lastHeartbeat: ctx.timestamp,
     });
-    // Promoted peer is now the host; remove its client membership and prune signals targeting the old host.
     ctx.db.hostedRoomPeer.membershipId.delete(membership.membershipId);
+    if (oldHostPeerId !== newHostPeerId) reserveFormerHostSeat(ctx, room);
     removePeerSignals(ctx, roomId, oldHostPeerId);
   }
 );
@@ -450,6 +451,7 @@ function pruneDirectoryRows(ctx: ReducerContext): void {
   }
   for (const peer of ctx.db.hostedRoomPeer.iter()) {
     if (!ctx.db.hostedRoom.roomId.find(peer.roomId) ||
+        returnReservationExpired(ctx, peer) ||
         (peer.state === 'pending' && nowMs - Number(peer.updatedAt.toMillis()) > PENDING_JOIN_TTL_MS)) {
       ctx.db.hostedRoomPeer.membershipId.delete(peer.membershipId);
     }
@@ -467,6 +469,38 @@ function removePeerSignals(ctx: ReducerContext, roomId: string, peerId: string):
       ctx.db.hostedRoomSignal.signalId.delete(signal.signalId);
     }
   }
+}
+
+function reserveFormerHostSeat(ctx: ReducerContext, room: HostedRoomRow): void {
+  const membershipId = makeMembershipId(room.roomId, room.hostPeerId);
+  const reservation = {
+    membershipId,
+    roomId: room.roomId,
+    peerId: room.hostPeerId,
+    peerIdentity: room.hostIdentity,
+    displayName: room.hostPeerId.slice(0, MAX_DISPLAY_NAME_LENGTH),
+    state: 'returning',
+    highestAckedTick: 0,
+    meanRttMs: 0,
+    isMobile: false,
+    batteryLevelPct: 100,
+    workerActive: false,
+    joinedAt: ctx.timestamp,
+    updatedAt: ctx.timestamp,
+  };
+  const peers = ctx.db.hostedRoomPeer;
+  if (peers.membershipId.find(membershipId)) peers.membershipId.update(reservation);
+  else peers.insert(reservation);
+}
+
+function returnReservationExpired(ctx: ReducerContext, peer: HostedRoomPeerRow): boolean {
+  return peer.state === 'returning' && ctx.timestamp.toMillis() - peer.joinedAt.toMillis() > BigInt(PENDING_JOIN_TTL_MS);
+}
+
+function membershipStateForJoin(ctx: ReducerContext, peer: HostedRoomPeerRow | null): string {
+  if (peer?.state === 'accepted') return 'accepted';
+  if (peer?.state === 'returning' && !returnReservationExpired(ctx, peer)) return 'returning';
+  return 'pending';
 }
 
 function isActiveSuccessor(peer: HostedRoomPeerRow, nowMs: number): boolean {

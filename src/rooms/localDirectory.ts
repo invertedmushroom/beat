@@ -101,11 +101,11 @@ export class LocalRoomDirectory implements RoomDirectory {
     if (this.seenSignals.has(signal.signalId)) {
       return;
     }
-    this.seenSignals.add(signal.signalId);
     const listeners = this.signalListeners.get(signal.toPeerId);
     if (!listeners) {
       return;
     }
+    this.seenSignals.add(signal.signalId);
     for (const listener of listeners) {
       listener(signal);
     }

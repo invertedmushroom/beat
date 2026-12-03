@@ -235,4 +235,30 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
     state.ctx.sender = identity('another-identity');
     expect(() => join(state.ctx, args)).toThrow();
   });
+
+  it('reserves the former host seat across a full-room handoff until admission or timeout', () => {
+    const state = context();
+    Object.assign(state.rooms.get('live')!, { maxPlayers: 2, status: 'full' });
+    const initiate = directory.initiateHostMigration as unknown as (ctx: unknown, args: { roomId: string; finalTick: number; fencingToken: bigint }) => void;
+    const claim = directory.claimHostAuthority as unknown as (ctx: unknown, args: { roomId: string; newHostPeerId: string; expectedEpoch: bigint }) => void;
+    const join = directory.requestJoinHostedRoom as unknown as (ctx: unknown, args: { roomId: string; peerId: string; displayName: string }) => void;
+    initiate(state.ctx, { roomId: 'live', finalTick: 100, fencingToken: 1n });
+    state.ctx.sender = identity('peer-1-id');
+    claim(state.ctx, { roomId: 'live', newHostPeerId: 'peer-1', expectedEpoch: 2n });
+
+    const returning = { roomId: 'live', peerId: 'host-peer', displayName: 'Original' };
+    expect(() => join(state.ctx, returning)).toThrow(/another identity/);
+    state.ctx.sender = identity('host-id');
+    join(state.ctx, returning);
+    join(state.ctx, returning);
+    expect(state.rooms.get('live')!.playerCount).toBe(2);
+    expect(state.peers.get('live:host-peer')).toMatchObject({ state: 'returning', workerActive: false, displayName: 'Original' });
+    expect(() => join(state.ctx, { ...returning, peerId: 'unreserved' })).toThrow(/full/);
+
+    state.ctx.timestamp = timestamp(81_000);
+    state.rooms.get('live')!.lastHeartbeat = state.ctx.timestamp;
+    expect(() => join(state.ctx, returning)).toThrow(/full/);
+    sdk.scheduled[0]()(state.ctx);
+    expect(state.peers.has('live:host-peer')).toBe(false);
+  });
 });
