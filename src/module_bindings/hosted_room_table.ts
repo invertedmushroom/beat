@@ -29,4 +29,5 @@ export default __t.row({
   fencingToken: __t.u64().name("fencing_token"),
   freezeTick: __t.u32().name("freeze_tick"),
   migratingSince: __t.timestamp().name("migrating_since"),
+  departedHostPeerId: __t.string().name("departed_host_peer_id"),
 });

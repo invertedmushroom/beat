@@ -794,7 +794,7 @@ test('authored effects are visible in multiplayer combat', async ({ context, pag
   await expect.poll(async () => host.evaluate(() => window.__BEAT_SNAPSHOT__?.combatTexts.some((text) => text.kind === 'heal') ?? false)).toBeTruthy();
 });
 
-test('mobile client returns to menu when host leaves', async ({ context, page: host }) => {
+test('opening the host menu keeps the match live until the host confirms ending it', async ({ context, page: host }) => {
   const roomName = `Host Leave Lab ${Date.now()}`;
   await host.goto('/');
   await host.locator('#display-name').fill('Host');
@@ -813,6 +813,16 @@ test('mobile client returns to menu when host leaves', async ({ context, page: h
 
   await host.bringToFront();
   await host.getByRole('button', { name: 'Menu' }).click();
+  await expect(host.getByRole('dialog')).toBeVisible();
+  const tick = await client.evaluate(() => window.__BEAT_SNAPSHOT__!.tick);
+  host.once('dialog', dialog => dialog.dismiss());
+  await host.getByRole('button', { name: 'End match for everyone' }).click();
+  await expect.poll(() => client.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(tick);
+  await host.getByRole('button', { name: 'Resume match' }).click();
+  await expect(host.getByRole('dialog')).toHaveCount(0);
+  await host.getByRole('button', { name: 'Menu' }).click();
+  host.once('dialog', dialog => dialog.accept());
+  await host.getByRole('button', { name: 'End match for everyone' }).click();
   await expect(client.locator('#menu-view')).toBeVisible();
   await expect.poll(async () => client.evaluate(() => window.__BEAT_SNAPSHOT__ === undefined)).toBeTruthy();
   await expect(roomRow).toHaveCount(0);

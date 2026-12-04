@@ -32,6 +32,7 @@ const hostedRoom = table(
     fencingToken: t.u64().default(1n),
     freezeTick: t.u32().default(0),
     migratingSince: t.timestamp().default(Timestamp.UNIX_EPOCH),
+    departedHostPeerId: t.string().default(''),
   }
 );
 
@@ -145,6 +146,7 @@ export const createHostedRoom = spacetimedb.reducer(
       fencingToken: existing?.fencingToken ?? (args.fencingToken > 0n ? args.fencingToken : 1n),
       freezeTick: existing?.freezeTick ?? 0,
       migratingSince: existing?.migratingSince ?? ctx.timestamp,
+      departedHostPeerId: existing?.departedHostPeerId ?? '',
       createdAt: existing?.createdAt ?? ctx.timestamp,
       lastHeartbeat: ctx.timestamp,
     };
@@ -290,31 +292,26 @@ export const reportPeerTelemetry = spacetimedb.reducer(
   }
 );
 
-export const initiateHostMigration = spacetimedb.reducer(
-  {
-    roomId: t.string(),
-    finalTick: t.u32(),
-    fencingToken: t.u64(),
-  },
-  (ctx, { roomId, finalTick, fencingToken }) => {
-    const room = requireOwnedRoomWithToken(ctx, roomId, fencingToken);
-    if (room.status === 'migrating' || room.status === 'closed') {
-      return;
-    }
-    if (!hasSurvivingPeer(ctx, roomId, Number(ctx.timestamp.toMillis()))) {
-      throw new SenderError('No active successor available');
-    }
-    ctx.db.hostedRoom.roomId.update({
-      ...room,
-      status: 'migrating',
-      epoch: room.epoch + 1n,
-      fencingToken: room.fencingToken + 1n,
-      freezeTick: finalTick > 0 ? finalTick : room.freezeTick,
-      migratingSince: ctx.timestamp,
-      lastHeartbeat: ctx.timestamp,
-    });
-  }
-);
+const handoffParams = { roomId: t.string(), finalTick: t.u32(), fencingToken: t.u64() };
+
+export const initiateHostMigration = spacetimedb.reducer(handoffParams, (ctx, { roomId, finalTick, fencingToken }) => {
+  beginHostMigration(ctx, requireOwnedRoomWithToken(ctx, roomId, fencingToken), finalTick, '');
+});
+
+export const passHostingAndLeave = spacetimedb.reducer(handoffParams, (ctx, { roomId, finalTick, fencingToken }) => {
+  const room = requireOwnedRoomWithToken(ctx, roomId, fencingToken);
+  beginHostMigration(ctx, room, finalTick, room.hostPeerId);
+});
+
+function beginHostMigration(ctx: ReducerContext, room: HostedRoomRow, finalTick: number, departedHostPeerId: string): void {
+  if (room.status === 'migrating' || room.status === 'closed') throw new SenderError('Room is no longer active');
+  if (!hasSurvivingPeer(ctx, room.roomId, Number(ctx.timestamp.toMillis()))) throw new SenderError('No active successor available');
+  ctx.db.hostedRoom.roomId.update({
+    ...room, status: 'migrating', departedHostPeerId,
+    epoch: room.epoch + 1n, fencingToken: room.fencingToken + 1n,
+    freezeTick: finalTick || room.freezeTick, migratingSince: ctx.timestamp, lastHeartbeat: ctx.timestamp,
+  });
+}
 
 export const claimHostAuthority = spacetimedb.reducer(
   {
@@ -346,18 +343,21 @@ export const claimHostAuthority = spacetimedb.reducer(
     }
 
     const oldHostPeerId = room.hostPeerId;
-    const nextStatus = room.playerCount >= room.maxPlayers ? 'full' : 'open';
+    const hostLeft = room.departedHostPeerId === oldHostPeerId;
+    const playerCount = hostLeft ? Math.max(1, room.playerCount - 1) : room.playerCount;
+    const nextStatus = playerCount >= room.maxPlayers ? 'full' : 'open';
     ctx.db.hostedRoom.roomId.update({
       ...room,
       hostIdentity: ctx.sender,
       hostPeerId: assertId(newHostPeerId, 'newHostPeerId'),
+      playerCount,
       epoch: room.epoch + 1n,
       fencingToken: room.fencingToken + 1n,
       status: nextStatus,
       lastHeartbeat: ctx.timestamp,
     });
     ctx.db.hostedRoomPeer.membershipId.delete(membership.membershipId);
-    if (oldHostPeerId !== newHostPeerId) reserveFormerHostSeat(ctx, room);
+    if (!hostLeft && oldHostPeerId !== newHostPeerId) reserveFormerHostSeat(ctx, room);
     removePeerSignals(ctx, roomId, oldHostPeerId);
   }
 );
@@ -440,6 +440,7 @@ function pruneDirectoryRows(ctx: ReducerContext): void {
         ctx.db.hostedRoom.roomId.update({
           ...room,
           status: 'migrating',
+          departedHostPeerId: '',
           epoch: (room.epoch ?? 1n) + 1n,
           fencingToken: (room.fencingToken ?? 1n) + 1n,
           migratingSince: ctx.timestamp,

@@ -36,6 +36,7 @@ export type HostMigrationCallbacks = {
   onPromotedToHost?: (room: RoomInfo) => void | Promise<void>;
   onFollowNewHost?: (room: RoomInfo) => void | Promise<void>;
   onDemoted?: (room: RoomInfo) => void | Promise<void>;
+  onDepartureExpired?: () => void;
   onLog?: (message: string) => void;
 };
 
@@ -68,6 +69,7 @@ export class HostMigrationCoordinator {
   private unsubscribeRooms?: () => void;
   private unsubscribePeers?: () => void;
   private voluntaryHandoffInFlight = false;
+  private departing = false;
   private disposed = false;
 
   private readonly visibilityListener = () => {
@@ -97,6 +99,8 @@ export class HostMigrationCoordinator {
       const room = rooms.find((candidate) => candidate.roomId === this.options.roomId);
       if (room) {
         this.onRoomUpdated(room);
+      } else if (this.departing && this.migratingEpoch !== undefined) {
+        this.options.callbacks.onDepartureExpired?.();
       }
     });
     this.unsubscribePeers = this.options.directory.subscribeRoomPeers?.(this.options.roomId, (peers) => {
@@ -115,6 +119,13 @@ export class HostMigrationCoordinator {
 
   epoch(): RoomCounter {
     return wireRoomCounter(this.currentEpoch);
+  }
+
+  canPassHosting(): boolean {
+    const now = Date.now();
+    return this.isHost && !!this.options.directory.initiateHostMigration &&
+      this.latestPeers.some(peer => peer.peerId !== this.options.localPeerId && peer.state === 'accepted' &&
+        peer.workerActive && now - peer.updatedAt <= 12_000);
   }
 
   /** Directly process a room update (also invoked by directory subscription). */
@@ -166,7 +177,7 @@ export class HostMigrationCoordinator {
     const wasMigrating = this.migratingEpoch !== undefined;
     this.migratingEpoch = undefined;
     this.pendingElection = undefined;
-    this.voluntaryHandoffInFlight = false;
+    if (wasMigrating || hostChanged) this.voluntaryHandoffInFlight = false;
     this.clearElectionTimer();
 
     if (nextEpoch > this.currentEpoch || wasMigrating || hostChanged) {
@@ -187,17 +198,23 @@ export class HostMigrationCoordinator {
     }
   }
 
-  async triggerVoluntaryHandoff(reason: string): Promise<void> {
-    if (this.disposed || !this.isHost || this.voluntaryHandoffInFlight) return;
-    if (!this.options.directory.initiateHostMigration || this.ownedHostFencingToken === undefined) return;
+  async triggerVoluntaryHandoff(reason: 'tab_hidden' | 'pagehide' | 'leave'): Promise<boolean> {
+    if (this.disposed || !this.isHost || this.voluntaryHandoffInFlight) return false;
+    if (!this.options.directory.initiateHostMigration || this.ownedHostFencingToken === undefined) return false;
     this.voluntaryHandoffInFlight = true;
+    this.departing = reason === 'leave';
     const finalTick = this.options.callbacks.getCurrentTick();
     this.options.callbacks.onLog?.(`initiating voluntary host handoff (${reason}) at tick ${finalTick}`);
     try {
-      await this.options.directory.initiateHostMigration(this.options.roomId, finalTick, wireRoomCounter(this.ownedHostFencingToken));
+      const token = wireRoomCounter(this.ownedHostFencingToken);
+      if (this.departing) await this.options.directory.initiateHostMigration(this.options.roomId, finalTick, token, 'leave');
+      else await this.options.directory.initiateHostMigration(this.options.roomId, finalTick, token);
+      return true;
     } catch (error: unknown) {
       this.voluntaryHandoffInFlight = false;
+      this.departing = false;
       this.options.callbacks.onLog?.(`voluntary host handoff failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
   }
 

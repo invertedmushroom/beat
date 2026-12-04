@@ -126,6 +126,13 @@ export class BeatApp {
   private workbenchButton!: HTMLButtonElement;
   private workbenchBackButton!: HTMLButtonElement;
   private leaveButton!: HTMLButtonElement;
+  private hostMenu!: HTMLDialogElement;
+  private passHostingButton!: HTMLButtonElement;
+  private endMatchButton!: HTMLButtonElement;
+  private resumeMatchButton!: HTMLButtonElement;
+  private hostMenuStatus!: HTMLElement;
+  private passingHost?: HostMigrationCoordinator;
+  private handoffError = '';
   private refreshRoomsButton!: HTMLButtonElement;
   private roomList!: HTMLDivElement;
   private roomSummary!: HTMLDivElement;
@@ -239,7 +246,17 @@ export class BeatApp {
       this.showWorkbench();
     });
     this.workbenchBackButton.addEventListener('click', () => this.showMenu());
-    this.leaveButton.addEventListener('click', () => this.stopActiveMode());
+    this.leaveButton.addEventListener('click', () => this.openMatchMenu());
+    this.resumeMatchButton.addEventListener('click', () => {
+      if (this.hostSession) this.hostMenu.close();
+      else this.stopActiveMode();
+    });
+    this.passHostingButton.addEventListener('click', () => void this.leaveAndPassHosting());
+    this.endMatchButton.addEventListener('click', () => {
+      if (this.hostSession && !this.passingHost && window.confirm('End this match and disconnect everyone?')) this.stopActiveMode();
+    });
+    this.hostMenu.addEventListener('keydown', event => event.stopPropagation());
+    this.hostMenu.addEventListener('keyup', event => event.stopPropagation());
     this.controlProfileSelect.addEventListener('change', () => this.handleControlProfileChange());
     this.refreshRoomsButton.addEventListener('click', () => void this.refreshRoomsNow());
     for (const button of this.fullscreenButtons) {
@@ -316,6 +333,11 @@ export class BeatApp {
     this.workbenchButton = requireNode<HTMLButtonElement>('#open-workbench');
     this.workbenchBackButton = requireNode<HTMLButtonElement>('#workbench-back-menu');
     this.leaveButton = requireNode<HTMLButtonElement>('#leave-room');
+    this.hostMenu = requireNode<HTMLDialogElement>('#host-menu');
+    this.passHostingButton = requireNode<HTMLButtonElement>('#pass-hosting');
+    this.endMatchButton = requireNode<HTMLButtonElement>('#end-match');
+    this.resumeMatchButton = requireNode<HTMLButtonElement>('#resume-match');
+    this.hostMenuStatus = requireNode<HTMLElement>('#host-menu-status');
     this.refreshRoomsButton = requireNode<HTMLButtonElement>('#refresh-rooms');
     this.roomList = requireNode<HTMLDivElement>('#room-list');
     this.roomSummary = requireNode<HTMLDivElement>('#room-summary');
@@ -416,6 +438,7 @@ export class BeatApp {
     });
     this.hostSession.onLog((message) => this.log(message));
     this.hostSession.onStats((stats) => {
+      this.syncHostMenu();
       this.networkStats = stats;
       this.updateNetworkLine();
     });
@@ -541,7 +564,7 @@ export class BeatApp {
   }
 
   private handleInput(input: PlayerInput): void {
-    if (!this.localPlayerId) {
+    if (!this.localPlayerId || this.hostMenu.open) {
       return;
     }
     const adjusted = this.applyProfileOverrides(input);
@@ -784,6 +807,10 @@ export class BeatApp {
         onPromotedToHost: (migratedRoom) => this.promoteClientToHost(migratedRoom).catch((error: unknown) => this.log(`host promotion failed: ${readError(error)}`)),
         onFollowNewHost: (migratedRoom) => this.followNewHost(migratedRoom),
         onDemoted: (migratedRoom) => this.demoteHostToClient(migratedRoom),
+        onDepartureExpired: () => {
+          this.stopActiveMode();
+          this.setStatus('The room closed before another player took over.');
+        },
         onLog: (message) => this.log(message),
       },
     });
@@ -797,7 +824,7 @@ export class BeatApp {
     if (!snap || !ruleset || !localPlayerId || this.mode !== 'client') {
       return;
     }
-    const { snapshot, restoredPeerPlayers, restoredPlayerSequences } = promotionRoster(snap, this.peerId, localPlayerId);
+    const { snapshot, restoredPeerPlayers, restoredPlayerSequences } = promotionRoster(snap, this.peerId, localPlayerId, room.departedHostPeerId);
     this.clientSession?.destroy();
     this.clientSession = undefined;
     this.snapshotSmoother?.destroy();
@@ -833,11 +860,15 @@ export class BeatApp {
     });
     this.hostSession.onLog((message) => this.log(message));
     this.hostSession.onStats((stats) => {
+      this.syncHostMenu();
       this.networkStats = stats;
       this.updateNetworkLine();
     });
     await this.hostSession.start();
-    if (this.engine === engine) this.setStatus(`hosting (migrated): ${room.name}`);
+    if (this.engine === engine) {
+      this.setStatus(`hosting (migrated): ${room.name}`);
+      this.showArenaHint('You are now hosting');
+    }
   }
 
   private demoteHostToClient(room: RoomInfo): void {
@@ -848,19 +879,70 @@ export class BeatApp {
     this.hostSession = undefined;
     this.engine?.destroy();
     this.engine = undefined;
+    this.syncHostMenu();
     this.setStatus(`host demoted: ${room.name}`);
   }
 
   private async followNewHost(room: RoomInfo): Promise<void> {
+    const name = this.lastSnapshot?.players.find(player => player.peerId === room.hostPeerId)?.displayName;
+    const notice = name ? `${name} is now hosting` : 'Another player is now hosting';
+    if (this.mode === 'host' && room.departedHostPeerId === this.peerId) {
+      this.stopActiveMode();
+      this.setStatus(notice);
+      return;
+    }
     try {
       if (this.clientSession) await this.clientSession.retargetHost(room);
       else if (this.mode === 'host') await this.joinRoom(room, { allowReservedSlot: true });
+      if (this.mode === 'client') this.showArenaHint(notice);
     } catch (error: unknown) {
       this.log(`host reconnect failed: ${readError(error)}`);
     }
   }
 
+  private openMatchMenu(): void {
+    if (this.mode !== 'host') {
+      this.stopActiveMode();
+      return;
+    }
+    this.tapMoveTarget = undefined;
+    this.pendingTapFire = undefined;
+    this.input.reset();
+    this.handoffError = '';
+    this.hostMenu.showModal();
+    this.syncHostMenu();
+  }
+
+  private syncHostMenu(): void {
+    if (!this.hostMenu.open) return;
+    const available = this.migrationCoordinator?.canPassHosting() ?? false;
+    this.passHostingButton.hidden = !available && !this.passingHost;
+    this.passHostingButton.disabled = !!this.passingHost || !this.hostSession;
+    this.endMatchButton.hidden = !this.hostSession;
+    this.endMatchButton.disabled = !!this.passingHost;
+    this.resumeMatchButton.textContent = this.hostSession ? 'Resume match' : 'Leave to lobby';
+    this.resumeMatchButton.disabled = !!this.passingHost && !!this.hostSession;
+    const unavailable = this.directory.initiateHostMigration ? 'No other player is ready to host.' : 'This directory cannot transfer hosting.';
+    const status = this.passingHost ? 'Waiting for a new host…' : this.handoffError || (available ? '' : unavailable);
+    if (this.hostMenuStatus.textContent !== status) this.hostMenuStatus.textContent = status;
+  }
+
+  private async leaveAndPassHosting(): Promise<void> {
+    const coordinator = this.migrationCoordinator;
+    if (!this.hostSession || !coordinator || this.passingHost) return;
+    this.passingHost = coordinator;
+    this.syncHostMenu();
+    const accepted = await coordinator.triggerVoluntaryHandoff('leave');
+    if (this.passingHost !== coordinator || accepted) return;
+    this.passingHost = undefined;
+    this.handoffError = 'Hosting could not be passed. Check for an available player and try again.';
+    this.syncHostMenu();
+  }
+
   private stopActiveMode(): void {
+    this.hostMenu.close();
+    this.hostMenuStatus.textContent = '';
+    this.passingHost = undefined;
     const wasReplay = this.mode === 'replay';
     this.replays.endSession();
     this.input.reset(Boolean(this.localPlayerId));
@@ -2358,6 +2440,15 @@ function shellHtml(): string {
           <button class="button arena-action-button" type="button" data-wake-lock data-wake-lock-compact aria-label="Keep screen awake" aria-pressed="false">☀</button>
           <button id="export-live-replay" class="button arena-action-button" type="button" disabled>Save replay</button>
         </div>
+        <dialog id="host-menu" class="host-menu" aria-labelledby="host-menu-title">
+          <h2 id="host-menu-title">Match menu</h2>
+          <div class="host-menu__actions">
+            <button id="resume-match" class="button" type="button" autofocus>Resume match</button>
+            <button id="pass-hosting" class="button button--primary" type="button" hidden>Leave and pass hosting</button>
+            <button id="end-match" class="button" type="button">End match for everyone</button>
+          </div>
+          <p id="host-menu-status" role="status"></p>
+        </dialog>
         <div id="replay-live-status" class="replay-live-status" role="status"></div>
         <section id="replay-controls" class="replay-controls" aria-label="Replay controls" hidden>
           <div class="replay-controls__row">

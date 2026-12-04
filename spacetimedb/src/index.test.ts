@@ -176,6 +176,26 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
     expect(state.rooms.get('live')!.status).toBe('open');
   });
 
+  it('only releases the departing host seat when a successor claims the room', () => {
+    const state = context();
+    const leave = directory.passHostingAndLeave as unknown as (ctx: unknown, args: { roomId: string; finalTick: number; fencingToken: bigint }) => void;
+    const claim = directory.claimHostAuthority as unknown as (ctx: unknown, args: { roomId: string; newHostPeerId: string; expectedEpoch: bigint }) => void;
+    const request = { roomId: 'live', finalTick: 88, fencingToken: 1n };
+    const peer = state.peers.get('live:peer-1')!;
+    peer.workerActive = false;
+    expect(() => leave(state.ctx, request)).toThrow(/successor/);
+    expect(state.rooms.get('live')).toMatchObject({ status: 'open', playerCount: 2, fencingToken: 1n });
+    peer.workerActive = true;
+    expect(() => leave(state.ctx, { ...request, fencingToken: 0n })).toThrow();
+    leave(state.ctx, request);
+    expect(state.rooms.get('live')).toMatchObject({ status: 'migrating', playerCount: 2, departedHostPeerId: 'host-peer' });
+    expect(() => leave(state.ctx, request)).toThrow();
+    state.ctx.sender = identity('peer-1-id');
+    claim(state.ctx, { roomId: 'live', newHostPeerId: 'peer-1', expectedEpoch: 2n });
+    expect(state.rooms.get('live')).toMatchObject({ status: 'open', playerCount: 1, departedHostPeerId: 'host-peer' });
+    expect(state.peers.has('live:host-peer')).toBe(false);
+  });
+
   it('blocks a same-browser former host tab sharing the same STDB identity from closing or mutating the successor room', () => {
     // Both Tab A (old host) and Tab B (successor) share the exact same SpacetimeDB Identity ('shared-browser-id').
     const state = context('shared-browser-id', 20_000);

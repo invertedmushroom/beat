@@ -19,6 +19,7 @@ export type RoomInfo = {
   fencingToken?: RoomCounter;
   freezeTick?: number;
   migratingSince?: number;
+  departedHostPeerId?: string;
   createdAt: number;
   lastHeartbeat: number;
 };
@@ -63,7 +64,7 @@ export type RoomDirectory = {
   subscribeRoomPeers?(roomId: string, listener: (peers: RoomPeerCandidate[]) => void): () => void;
   requestJoinRoom?(roomId: string, peerId: string, displayName: string): void | Promise<void>;
   reportPeerTelemetry?(roomId: string, peerId: string, telemetry: PeerTelemetry): void | Promise<void>;
-  initiateHostMigration?(roomId: string, finalTick: number, fencingToken?: RoomCounter): void | Promise<void>;
+  initiateHostMigration?(roomId: string, finalTick: number, fencingToken?: RoomCounter, intent?: 'leave'): void | Promise<void>;
   claimHostAuthority?(roomId: string, newHostPeerId: string, expectedEpoch: RoomCounter): void | Promise<void>;
   leaveRoom?(roomId: string, peerId: string): void | Promise<void>;
   sendSignal(signal: RoomSignal): void | Promise<void>;

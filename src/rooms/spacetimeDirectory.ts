@@ -161,15 +161,12 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     );
   }
 
-  async initiateHostMigration(roomId: string, finalTick: number, fencingToken?: RoomCounter): Promise<void> {
+  async initiateHostMigration(roomId: string, finalTick: number, fencingToken?: RoomCounter, intent?: 'leave'): Promise<void> {
     const token = toReducerToken(fencingToken ?? this.hostedRooms.get(roomId)?.fencingToken);
-    await this.withConnection((connection) =>
-      connection.reducers.initiateHostMigration({
-        roomId,
-        finalTick: Math.max(0, Math.floor(finalTick)),
-        fencingToken: token,
-      }),
-    );
+    const args = { roomId, finalTick: Math.max(0, Math.floor(finalTick)), fencingToken: token };
+    await this.withConnection(({ reducers }) => intent === 'leave'
+      ? reducers.passHostingAndLeave(args)
+      : reducers.initiateHostMigration(args));
     this.hostedRooms.delete(roomId);
   }
 
@@ -526,6 +523,7 @@ export function toRoomInfo(row: HostedRoom): RoomInfo {
   return {
     roomId: row.roomId,
     hostPeerId: row.hostPeerId,
+    departedHostPeerId: row.departedHostPeerId || undefined,
     name: row.name,
     rulesetId: row.rulesetId,
     rulesetHash: row.rulesetHash,

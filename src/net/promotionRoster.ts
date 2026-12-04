@@ -1,6 +1,6 @@
 import type { EngineSnapshot, PlayerSnapshot } from '../engine/protocol';
 
-export function promotionRoster(snapshot: EngineSnapshot, localPeerId: string, localPlayerId: string) {
+export function promotionRoster(snapshot: EngineSnapshot, localPeerId: string, localPlayerId: string, departedHostPeerId?: string) {
   const owners = new Map<string, string>();
   const sequences = new Map<string, number>();
   const players: PlayerSnapshot[] = [];
@@ -10,7 +10,7 @@ export function promotionRoster(snapshot: EngineSnapshot, localPeerId: string, l
       continue;
     }
     const peerId = actor.playerId === localPlayerId ? localPeerId : actor.peerId;
-    if (!peerId || owners.has(peerId) || sequences.has(actor.playerId)) continue;
+    if (!peerId || peerId === departedHostPeerId || owners.has(peerId) || sequences.has(actor.playerId)) continue;
     if (peerId === localPeerId && actor.playerId !== localPlayerId) continue;
     owners.set(peerId, actor.playerId);
     sequences.set(actor.playerId, actor.lastInputSequence);

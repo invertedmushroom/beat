@@ -861,6 +861,19 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   gap: 8px;
 }
 
+.host-menu {
+  width: min(320px, 90vw);
+  padding: 20px;
+  color: #f3efe3;
+  background: #1b1e22;
+  border: 1px solid #77776d;
+  border-radius: 8px;
+}
+.host-menu::backdrop { background: rgb(0 0 0 / 55%); }
+.host-menu h2 { margin: 0 0 16px; }
+.host-menu__actions { display: grid; gap: 8px; }
+#host-menu-status:empty { display: none; }
+
 .arena-action-button {
   min-width: 68px;
 }

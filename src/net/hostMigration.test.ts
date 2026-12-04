@@ -78,7 +78,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     const lease = previous + 1n;
     const rules = createDefaultRuleset();
     const room = toRoomInfo({
-      ...makeRoom(), hostIdentity: new Identity(1n), epoch: lease, fencingToken: lease, freezeTick: 10,
+      ...makeRoom(), hostIdentity: new Identity(1n), epoch: lease, fencingToken: lease, freezeTick: 10, departedHostPeerId: '',
       createdAt: Timestamp.UNIX_EPOCH, lastHeartbeat: Timestamp.UNIX_EPOCH, migratingSince: Timestamp.UNIX_EPOCH,
     });
     const welcome = decodeHostMessage(encodeMessage({ type: 'welcome', snapshotWireVersion: 4, playerId: 'player', ruleset: rules, room }));
@@ -94,7 +94,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     });
     coordinator.onRoomUpdated(welcome.room);
     expect(onFencingToken).toHaveBeenCalledWith(lease.toString());
-    void coordinator.triggerVoluntaryHandoff('test');
+    void coordinator.triggerVoluntaryHandoff('pagehide');
     expect(initiateHostMigration).toHaveBeenCalledWith(room.roomId, 10, lease.toString());
     const receiver = new SnapshotDecoder(rules.arena, readRoomCounter(coordinator.fencingToken()));
     for (const token of [previous, lease]) {
@@ -123,6 +123,31 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
       'mobile-high-tick',
       'desktop-stale',
     ]);
+  });
+
+  it('offers departure only for a recent candidate and allows retry after rejection', async () => {
+    let accept!: () => void;
+    const request = vi.fn().mockRejectedValueOnce(new Error('No active successor available'))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { accept = resolve; }));
+    const coordinator = new HostMigrationCoordinator({
+      roomId: 'room-1', localPeerId: 'host-1', isHost: true,
+      directory: { initiateHostMigration: request } as unknown as RoomDirectory,
+      callbacks: { getCurrentTick: () => 55, getTelemetry: () => makeCandidate({}) },
+    });
+    const room = makeRoom();
+    coordinator.onRoomUpdated(room, [makeCandidate({ updatedAt: Date.now() - 13_000 })]);
+    expect(coordinator.canPassHosting()).toBe(false);
+    coordinator.onRoomUpdated(room, [makeCandidate({ updatedAt: Date.now() })]);
+    expect(coordinator.canPassHosting()).toBe(true);
+    expect(await coordinator.triggerVoluntaryHandoff('leave')).toBe(false);
+    const retry = coordinator.triggerVoluntaryHandoff('leave');
+    coordinator.onRoomUpdated(room);
+    expect(await coordinator.triggerVoluntaryHandoff('pagehide')).toBe(false);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith('room-1', 55, 1, 'leave');
+    accept();
+    expect(await retry).toBe(true);
+    coordinator.dispose();
   });
 
   it('claims immediately for rank-0, backs off for rank-1, and cancels fallback when rank-0 wins', async () => {
