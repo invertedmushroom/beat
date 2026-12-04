@@ -24,7 +24,6 @@ export class ReplayFeature {
   private player?: ReplayPlayer;
   private rules?: Ruleset;
   private rulesJson = '';
-  private source?: ReplaySource;
   private recorded = false;
   private recordingFailed = false;
   private generation = 0;
@@ -77,12 +76,12 @@ export class ReplayFeature {
     if (this.destroyed || this.recordingFailed) return;
     try {
       const rulesChanged = rules !== this.rules && JSON.stringify(rules) !== this.rulesJson;
-      if (!this.recorder || this.source !== source || rulesChanged) {
+      // Promotion changes the recording role within the same match.
+      if (!this.recorder || rulesChanged) {
         this.generation++;
         this.retained = undefined;
         this.notice = undefined;
         this.rulesJson = JSON.stringify(rules);
-        this.source = source;
         this.recorded = false;
         this.recorder = new ReplayRecorder({ version: 1, ruleset: rules, source, localPlayerId, recordedAt: Date.now() });
       }

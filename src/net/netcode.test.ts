@@ -3,6 +3,7 @@ import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerInput } from '../engine/protocol';
 import { fromNetworkSnapshot, toNetworkSnapshot } from './compactSnapshot';
 import { PendingInputQueue } from './pendingInputs';
+import { promotionRoster } from './promotionRoster';
 import {
   MAX_CLOCK_DILATION,
   MAX_REMOTE_BUFFER_TICKS,
@@ -16,6 +17,31 @@ import { CollisionPrediction } from './collisionPrediction';
 import RAPIER from '@dimforge/rapier2d-compat';
 
 describe('responsive netcode helpers', () => {
+  it('removes departed host physics and dependent joints only on an intentional handoff', () => {
+    const snapshot = snapshotAt(10, [
+      { ...playerAt('p1', -1, 0), peerId: 'old-host' },
+      { ...playerAt('p2', 1, 0), peerId: 'successor' },
+    ]);
+    const prop = { bodyId: 'orb', ownerId: 'p1', x: 0, y: 0, vx: 0, vy: 0, radius: 1, color: '#fff', remainingTicks: 30 };
+    const relic = { ...prop, bodyId: 'relic', ownerId: undefined };
+    const otherProp = { ...prop, bodyId: 'other-orb', ownerId: 'p2' };
+    snapshot.physicsBodies = [prop, relic, otherProp];
+    const snare = { constraintId: 'snare', kind: 'snare' as const, ownerId: 'p1', targetId: 'p2', anchorX: 0, anchorY: 0, length: 2, color: '#fff', remainingTicks: 30 };
+    const kept = { ...snare, constraintId: 'surviving-joint', ownerId: 'p2', anchorBodyId: 'relic' };
+    snapshot.constraints = [snare, { ...kept, constraintId: 'old-anchor', anchorBodyId: 'orb' },
+      { ...kept, constraintId: 'old-target', targetId: 'p1' }, kept];
+
+    const departure = promotionRoster(snapshot, 'successor', 'p2', 'old-host');
+    expect(departure.restoredPeerPlayers).toEqual({ successor: 'p2' });
+    expect(departure.snapshot.physicsBodies).toEqual([relic, otherProp]);
+    expect(departure.snapshot.constraints).toEqual([kept]);
+
+    const suspension = promotionRoster(snapshot, 'successor', 'p2');
+    expect(suspension.restoredPeerPlayers).toEqual({ 'old-host': 'p1', successor: 'p2' });
+    expect(suspension.snapshot.physicsBodies).toHaveLength(3);
+    expect(suspension.snapshot.constraints).toHaveLength(4);
+  });
+
   it('strips debug traces from network snapshots and restores render shape', () => {
     const snapshot = snapshotAt(4, [playerAt('p1', 0, 0)]);
     snapshot.mechanicTraces = [{ traceId: 'trace', tick: 4, kind: 'event', result: 'queued' }];

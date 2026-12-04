@@ -4,20 +4,24 @@ import { readRoomCounter, wireRoomCounter, type RoomCounter } from '../rooms/roo
 
 export const ELECTION_BACKOFF_SLOT_MS = 1_500;
 export const TELEMETRY_INTERVAL_MS = 2_000;
+const SUCCESSOR_TELEMETRY_TTL_MS = 12_000;
+
+function isActiveSuccessor(peer: RoomPeerCandidate, now: number): boolean {
+  return peer.state === 'accepted' && peer.workerActive && now - peer.updatedAt <= SUCCESSOR_TELEMETRY_TTL_MS;
+}
 
 /**
  * Deterministic total-order successor election:
- * 1. Eligible peers only (workerActive && accepted)
+ * 1. Accepted peers with recent active-worker telemetry
  * 2. Highest acknowledged simulation tick (freshest baseline)
  * 3. Desktop before mobile (avoid background-throttled phones)
  * 4. Higher battery level
  * 5. Lowest mean RTT
  * 6. Earliest join timestamp, then lexicographical peerId tie-breaker
  */
-export function rankSuccessorCandidates(peers: readonly RoomPeerCandidate[]): RoomPeerCandidate[] {
+export function rankSuccessorCandidates(peers: readonly RoomPeerCandidate[], now = Date.now()): RoomPeerCandidate[] {
   return peers
-    .filter((peer) => peer.workerActive && peer.state === 'accepted')
-    .slice()
+    .filter((peer) => isActiveSuccessor(peer, now))
     .sort((a, b) => {
       if (b.highestAckedTick !== a.highestAckedTick) return b.highestAckedTick - a.highestAckedTick;
       if (a.isMobile !== b.isMobile) return a.isMobile ? 1 : -1;
@@ -124,8 +128,7 @@ export class HostMigrationCoordinator {
   canPassHosting(): boolean {
     const now = Date.now();
     return this.isHost && !!this.options.directory.initiateHostMigration &&
-      this.latestPeers.some(peer => peer.peerId !== this.options.localPeerId && peer.state === 'accepted' &&
-        peer.workerActive && now - peer.updatedAt <= 12_000);
+      this.latestPeers.some(peer => peer.peerId !== this.options.localPeerId && isActiveSuccessor(peer, now));
   }
 
   /** Directly process a room update (also invoked by directory subscription). */

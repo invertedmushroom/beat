@@ -26,7 +26,7 @@ function makeCandidate(overrides: Partial<RoomPeerCandidate>): RoomPeerCandidate
     batteryLevelPct: 100,
     workerActive: true,
     joinedAt: 1_000,
-    updatedAt: 2_000,
+    updatedAt: Date.now(),
     ...overrides,
   };
 }
@@ -108,21 +108,23 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     coordinator.dispose();
   });
   it('ranks candidates deterministically by freshness, desktop/battery, RTT, join order, and peerId', () => {
+    const now = Date.now();
     const candidates = [
       makeCandidate({ peerId: 'pending-fresh', state: 'pending', highestAckedTick: 999 }),
       makeCandidate({ peerId: 'dead-worker', workerActive: false, highestAckedTick: 999 }),
       makeCandidate({ peerId: 'mobile-high-tick', isMobile: true, highestAckedTick: 200, batteryLevelPct: 40, meanRttMs: 10 }),
       makeCandidate({ peerId: 'desktop-high-tick', isMobile: false, highestAckedTick: 200, batteryLevelPct: 80, meanRttMs: 40 }),
       makeCandidate({ peerId: 'desktop-low-rtt', isMobile: false, highestAckedTick: 200, batteryLevelPct: 80, meanRttMs: 15 }),
-      makeCandidate({ peerId: 'desktop-stale', isMobile: false, highestAckedTick: 195, meanRttMs: 5 }),
+      makeCandidate({ peerId: 'last-eligible', highestAckedTick: 195, updatedAt: now - 12_000 }),
+      makeCandidate({ peerId: 'expired', highestAckedTick: 999, updatedAt: now - 12_001 }),
     ];
 
-    const ranked = rankSuccessorCandidates(candidates);
+    const ranked = rankSuccessorCandidates(candidates, now);
     expect(ranked.map((c) => c.peerId)).toEqual([
       'desktop-low-rtt',
       'desktop-high-tick',
       'mobile-high-tick',
-      'desktop-stale',
+      'last-eligible',
     ]);
   });
 
@@ -171,6 +173,9 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     };
 
     const peers = [
+      ...Array.from({ length: 9 }, (_, i) => makeCandidate({
+        peerId: `offline-${i}`, highestAckedTick: 200, updatedAt: Date.now() - 12_001,
+      })),
       makeCandidate({ peerId: 'peer-rank-0', highestAckedTick: 150, meanRttMs: 20 }),
       makeCandidate({ peerId: 'peer-rank-1', highestAckedTick: 140, meanRttMs: 25 }),
     ];

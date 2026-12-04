@@ -33,7 +33,7 @@ Before editing any file, respect these hard invariants:
 2. **Lazy Rapier WASM chunking:** Never statically value-import any module that imports `@dimforge/rapier2d-compat` from the main UI bundle (`index.js` must stay ~400–430 kB, with `rapier-*.js` in its own lazy chunk and zero Vite `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
 3. **Worker stays 100% asset- and DOM-free:** The simulation worker never loads images, audio, Canvas, or WebGL — only collision geometry, deterministic seeded PRNG, and gameplay math, so headless Vitest soak tests and Web Workers run cleanly.
 4. **Deterministic presentation timing (no `setTimeout` animations):** Never replicate sprite frame indices or particle coordinates over WebRTC, and never drive animation state transitions with wall-clock `setTimeout`. Replicate compact semantic state (`anim`, `animStartTick`, `flipX`) + monotonic discrete events (`id`, `tick`, `kind`, `x`, `y`, `actorId?`), and derive exact sprite frames / VFX progress deterministically from `(snapshot.tick - animStartTick)` or frame `dt` so pause and `.beat` replay scrubbing stay frame-accurate forward and backward.
-5. **Live state, level bounds, and replay compatibility:** Keep canonical `PlayerInput` stable (`moveX`, `moveY`, `aimDx`, `aimDy`, 4 action slots). Give each built-in game an ID, a content version, a deterministic quantization `worldBounds` envelope (or keyframe-synchronized bounds update across level transitions), and validated state before its first networked level. Select the matching module at join and replay import. Existing `.beat` archives identify Arena Classic implicitly.
+5. **Live state, level bounds, and replay compatibility:** Keep canonical `PlayerInput` stable (`moveX`, `moveY`, `aimDx`, `aimDy`, 4 action slots). Give each built-in game an ID, a content version, a fixed quantization `worldBounds` envelope, and validated state before its first networked level. Select the matching module at join and replay import. Existing `.beat` archives identify Arena Classic implicitly.
 6. **Verification before handoff:** Every milestone must run and pass fresh after its final edit:
    ```powershell
    npm test
@@ -132,7 +132,7 @@ export interface GameModule<TState = unknown, TConfig = Record<string, unknown>>
   readonly version: number;
   readonly tickRate: number;
   readonly maxPlayers: number;
-  /** Quantization & camera world bounds envelope (or updated via keyframe on level change). */
+  /** Fixed quantization envelope shared by the host, clients, and replay. */
   readonly worldBounds: { width: number; height: number };
   readonly camera: GameCameraSpec;
 
@@ -158,7 +158,7 @@ export interface GameClientModule {
 }
 ```
 
-> **Spatial precision & multi-level bounds policy:** `quantizePosition` maps `worldBounds` into `uint16` (`65,535` steps). Using a fixed game-level quantization envelope up to **250 m** wide gives `<= 3.8 mm` precision without changing encoder bounds mid-match. When a multi-level game changes level dimensions beyond its initial envelope, emit an authoritative keyframe with updated `worldBounds` and reset encoder/decoder bounds cleanly. If a future open-world RPG exceeds ~500 m, extend `snapshotCodec.ts` with chunk/zone-relative coordinates or 24-bit positions in a dedicated follow-up.
+> A 250 m wide `worldBounds` envelope gives `quantizePosition` a horizontal step of about 3.8 mm. Use one fixed envelope for the first co-op level. Subsequent levels can share it. Revisit synchronized bounds changes when an authored level exceeds that envelope.
 
 ---
 
@@ -207,25 +207,25 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
   * [`src/engine/protocol.ts`](../src/engine/protocol.ts) (module ID & version, camera spec, optional `anim`/`events` presentation fields, `worldBounds`, validated module snapshot/recovery data; keep existing `.beat` archives resolving implicitly to `arena-classic`)
   * [`src/render/CanvasRenderer.ts`](../src/render/CanvasRenderer.ts) (become thin viewport/camera/culling host delegating world drawing to active `GameClientModule.render`)
   * [`src/net/snapshotSmoothing.ts`](../src/net/snapshotSmoothing.ts) (accept optional per-game `ClientPredictor` instead of hardcoding Arena Classic prediction for all games)
-  * [`src/net/snapshotCodec.ts`](../src/net/snapshotCodec.ts) (use game `worldBounds` envelope; support keyframe-synced bounds update when a game transitions level sizes)
+  * [`src/net/snapshotCodec.ts`](../src/net/snapshotCodec.ts) (use the game's fixed `worldBounds` envelope and carry recovery state in keyframes and deltas)
   * `src/games/eventQueue.test.ts` *(new — real `@dimforge/rapier2d-compat` WASM tests)*
 * **Key Tasks:**
   1. Instantiate `new RAPIER.EventQueue(true)` in the worker step loop and pass `world.step(eventQueue)` + drained `GameRapierEvents` into the active `GameModule`.
   2. Add a collider-handle → entity metadata lookup helper (inspired by `dive`’s collider tagging) so game modules map Rapier handles cleanly to players, sensors, switches, moving platforms, hazards, or dynamic props.
-  3. Wire `seed` from `EngineClient.init(ruleset, seed)` into `mulberry32` and include PRNG state in `EngineCheckpoint`.
+  3. Wire `seed` from `EngineClient.init(ruleset, seed)` into `mulberry32`. Include the generator's current state for each published tick in the authoritative snapshot so a successor can construct its `EngineCheckpoint` from the last snapshot it received.
   4. Extract Arena Classic’s world drawing out of `CanvasRenderer.ts` into `src/games/arenaClassic/render.ts` behind `GameClientModule.render`, keeping `CanvasRenderer` as a game-agnostic camera/viewport host.
   5. Add optional `ActorAnimState` + bounded `GamePresentationEvent[]` ring to snapshots and verify Codec v3/v4 delta encoding and `.beat` replay round-trips.
   6. Register `arena-classic` in `src/games/registry.ts` so every existing test, replay, workbench edit, and hosted room keeps working identically.
 * **Acceptance Criteria:**
   * Real Rapier2D WASM unit test verifying contact start/stop, sensor enter/exit, and contact-force threshold events fire accurately on `world.step(eventQueue)`.
-  * Seeded PRNG checkpoint restore test verifying identical sequences before and after handoff.
+  * Send a v4 keyframe to a client, acknowledge it, advance the seeded generator, and send a delta against that baseline. Record the original worker's next draws and discard the worker. Restore a fresh successor using only the client's decoded snapshot at the delta tick and assert that its next draws match.
   * Existing Vitest suite (261+ tests), structural lint, and Vite build pass with Rapier still lazy-loaded (`index-*.js` ~420 kB, zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
 
 ---
 
 ### Milestone M4 — Game Module #1: Scrolling Rapier Side-Scroller (Levels, Co-op & Sprites)
 * **Goal:** Prove the code-first `GameModule` + scrolling camera + full Rapier2D + sprite/animation architecture end-to-end with a genuinely fun, multiplayer-ready side-scroller that could never be built from JSON menus.
-* **First playable vertical slice:** Two players operate a sensor switch and a locked door, ride a kinematic moving platform, and reach an exit. Pass hosting from Menu while the remaining player is riding the platform. Verify the door stays open, the platform continues in the correct direction, the remaining player can finish, and a saved `.beat` replay shows the same outcome. Exercise sudden host loss separately. Expand to additional levels after this passes.
+* **First playable vertical slice:** Two players operate a sensor switch and a locked door, ride a kinematic moving platform, and reach an exit inside one fixed quantization envelope. Pass hosting from Menu while the remaining player is riding the platform. Verify the door stays open, the platform continues in the correct direction, and the remaining player can finish. Scrub the successor's exported `.beat` replay to the switch activation before handoff and the exit afterward. Exercise sudden host loss separately. Expand to additional levels after this passes.
 * **Depends on:** M1 (done) and M3.
 * **Owned Files:**
   * `src/assets/spriteAtlas.ts` + `src/assets/spriteAtlas.test.ts` *(new — client-only `createImageBitmap` atlas loader + deterministic tick-based clip frame resolver + clean geometric fallback when headless or loading)*

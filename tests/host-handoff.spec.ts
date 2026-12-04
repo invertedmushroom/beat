@@ -1,4 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { parseReplay } from '../src/replay/archive';
+import { ReplayPlayer } from '../src/replay/player';
 
 test('host passes a running match from Menu and frees their seat', async ({ browser, page: host }) => {
   test.skip(!process.env.BEAT_TEST_STDB_HANDOFF, 'Run with an isolated SpacetimeDB directory.');
@@ -40,6 +43,15 @@ test('host passes a running match from Menu and frees their seat', async ({ brow
     const previous = await sequence();
     await follower.keyboard.press('KeyD');
     await expect.poll(sequence).toBeGreaterThan(previous);
+    const downloadEvent = successor.waitForEvent('download');
+    await successor.locator('#export-live-replay').click();
+    const download = await downloadEvent;
+    const clip = parseReplay(Uint8Array.from(await readFile((await download.path())!)).buffer);
+    const replay = new ReplayPlayer(clip);
+    replay.seek(clip.durationMs);
+    expect(replay.frame(0).snapshot.players.some(p => p.displayName === 'Original')).toBe(false);
+    replay.seek(0);
+    expect(replay.frame(0).snapshot.players.some(p => p.displayName === 'Original')).toBe(true);
     await expect(host.locator('.room-row').filter({ hasText: roomName })).toContainText('2/');
   } finally {
     await alice.close();
