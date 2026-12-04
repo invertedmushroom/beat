@@ -1,5 +1,16 @@
 import type { EngineSnapshot, Ruleset } from '../engine/protocol';
-import { createCameraState, viewportToWorld, worldToViewport, type CameraState, type Vec2 } from './camera';
+import {
+  computeLookAheadTarget,
+  createCameraState,
+  isCircleVisible,
+  isRectVisible,
+  stepCameraFollow,
+  viewportToWorld,
+  worldToViewport,
+  type CameraState,
+  type GameCameraSpec,
+  type Vec2,
+} from './camera';
 
 export type PickedActor = {
   id: string;
@@ -18,6 +29,9 @@ export class CanvasRenderer {
   private emptyMessage = 'No room active';
   private snapshotProvider?: () => EngineSnapshot | undefined;
   private cameraZoom = 1;
+  private cameraSpec: GameCameraSpec = { mode: 'fit-world' };
+  private cameraFollowPos?: Vec2;
+  private lastDrawAtMs?: number;
   private aimGhost?: Vec2;
   private predictionGhost?: { playerId: string; x: number; y: number };
 
@@ -33,6 +47,8 @@ export class CanvasRenderer {
 
   setRuleset(ruleset: Ruleset | undefined): void {
     this.ruleset = ruleset;
+    this.cameraFollowPos = undefined;
+    this.lastDrawAtMs = undefined;
     if (!ruleset) {
       this.snapshot = undefined;
       this.predictionGhost = undefined;
@@ -41,6 +57,13 @@ export class CanvasRenderer {
 
   setLocalPlayer(playerId: string | undefined): void {
     this.localPlayerId = playerId;
+    this.cameraFollowPos = undefined;
+  }
+
+  setCameraSpec(spec: GameCameraSpec | undefined): void {
+    this.cameraSpec = spec ? { ...spec } : { mode: 'fit-world' };
+    this.cameraFollowPos = undefined;
+    this.lastDrawAtMs = undefined;
   }
 
   setEmptyMessage(message: string): void {
@@ -161,12 +184,18 @@ export class CanvasRenderer {
       return;
     }
 
-    const camera = this.cameraForFrame(width, height);
+    const nowMs = performance.now();
+    const dtSeconds = this.lastDrawAtMs === undefined ? 0 : Math.max(0, Math.min(0.1, (nowMs - this.lastDrawAtMs) / 1_000));
+    this.lastDrawAtMs = nowMs;
+    const camera = this.cameraForFrame(width, height, dtSeconds);
 
     this.drawGrid(camera, width, height);
     this.drawArena(camera);
 
     for (const obstacle of this.ruleset.obstacles) {
+      if (!isRectVisible(camera, obstacle.x, obstacle.y, obstacle.halfWidth, obstacle.halfHeight)) {
+        continue;
+      }
       const topLeft = worldToViewport(camera, obstacle.x - obstacle.halfWidth, obstacle.y - obstacle.halfHeight);
       this.ctx.fillStyle = '#30302d';
       this.ctx.strokeStyle = '#5d5a4f';
@@ -183,14 +212,17 @@ export class CanvasRenderer {
     }
 
     for (const effect of this.snapshot?.effects ?? []) {
-      const { x, y } = worldToViewport(camera, effect.x, effect.y);
       const progress = effect.lifetimeTicks > 0 ? effect.ageTicks / effect.lifetimeTicks : 1;
+      const pulseScale = effect.kind === 'dash' || effect.kind === 'knockback' ? 0.85 + progress * 0.95 : 0.7 + progress * 0.55;
+      if (!isCircleVisible(camera, effect.x, effect.y, effect.radius * pulseScale, 0.5)) {
+        continue;
+      }
+      const { x, y } = worldToViewport(camera, effect.x, effect.y);
       this.ctx.save();
       this.ctx.globalAlpha = Math.max(0, 1 - progress);
       this.ctx.beginPath();
       this.ctx.strokeStyle = effect.color;
       this.ctx.lineWidth = effect.kind === 'melee' ? 2 : effect.kind === 'death' ? 4 : effect.kind === 'slow' ? 2 : 3;
-      const pulseScale = effect.kind === 'dash' || effect.kind === 'knockback' ? 0.85 + progress * 0.95 : 0.7 + progress * 0.55;
       this.ctx.arc(x, y, effect.radius * camera.scale * pulseScale, 0, Math.PI * 2);
       this.ctx.stroke();
       if (effect.kind === 'death' || effect.kind === 'heal') {
@@ -205,6 +237,9 @@ export class CanvasRenderer {
     this.drawPhysicsBodies(camera);
 
     for (const projectile of this.snapshot?.projectiles ?? []) {
+      if (!isCircleVisible(camera, projectile.x, projectile.y, projectile.radius, 0.5)) {
+        continue;
+      }
       const { x, y } = worldToViewport(camera, projectile.x, projectile.y);
       this.ctx.beginPath();
       this.ctx.fillStyle = projectile.color;
@@ -216,6 +251,9 @@ export class CanvasRenderer {
     }
 
     for (const player of this.snapshot?.players ?? []) {
+      if (!isCircleVisible(camera, player.x, player.y, this.ruleset.player.radius * 3, 2)) {
+        continue;
+      }
       const { x, y } = worldToViewport(camera, player.x, player.y);
       const radius = this.ruleset.player.radius * camera.scale;
       if (player.statuses.length > 0) {
@@ -256,6 +294,9 @@ export class CanvasRenderer {
     this.drawPredictionGhost(camera);
 
     for (const text of this.snapshot?.combatTexts ?? []) {
+      if (!isCircleVisible(camera, text.x, text.y, 1.5, 1)) {
+        continue;
+      }
       const { x, y } = worldToViewport(camera, text.x, text.y);
       const progress = text.lifetimeTicks > 0 ? text.ageTicks / text.lifetimeTicks : 1;
       this.ctx.save();
@@ -473,6 +514,9 @@ export class CanvasRenderer {
       }
       if (objective.kind === 'kingZone') {
         for (const zone of objective.zones) {
+          if (!isCircleVisible(camera, zone.x, zone.y, zone.radius, 1)) {
+            continue;
+          }
           const { x, y } = worldToViewport(camera, zone.x, zone.y);
           const controlled = !!objective.controllingTeamId;
           this.ctx.save();
@@ -507,6 +551,9 @@ export class CanvasRenderer {
         continue;
       }
       for (const zone of objective.zones) {
+        if (!isCircleVisible(camera, zone.x, zone.y, zone.radius, 1)) {
+          continue;
+        }
         const { x, y } = worldToViewport(camera, zone.x, zone.y);
         const active = objective.activeZoneId === zone.zoneId;
         this.ctx.save();
@@ -528,6 +575,9 @@ export class CanvasRenderer {
         this.ctx.textAlign = 'center';
         this.ctx.fillText(`${zone.team} +${zone.points}`, x, y + 4);
         this.ctx.restore();
+      }
+      if (!isCircleVisible(camera, objective.x, objective.y, objective.radius * 1.6, 1)) {
+        continue;
       }
       const { x: relicX, y: relicY } = worldToViewport(camera, objective.x, objective.y);
       this.ctx.save();
@@ -582,6 +632,9 @@ export class CanvasRenderer {
 
   private drawPhysicsBodies(camera: CameraState): void {
     for (const body of this.snapshot?.physicsBodies ?? []) {
+      if (!isCircleVisible(camera, body.x, body.y, body.radius, 1)) {
+        continue;
+      }
       const { x, y } = worldToViewport(camera, body.x, body.y);
       const radius = Math.max(5, body.radius * camera.scale);
       const fade = Math.max(0.25, Math.min(1, body.remainingTicks / 30));
@@ -649,14 +702,36 @@ export class CanvasRenderer {
     if (width <= 0 || height <= 0) {
       return undefined;
     }
-    return this.cameraForFrame(width, height);
+    const target = this.cameraSpec.mode === 'follow-local' ? (this.cameraFollowPos ?? this.desiredCameraTarget()) : this.cameraTarget();
+    return createCameraState(this.ruleset, width, height, target, this.cameraZoom, this.cameraSpec);
   }
 
-  private cameraForFrame(width: number, height: number): CameraState {
+  private cameraForFrame(width: number, height: number, dtSeconds: number): CameraState {
     if (!this.ruleset) {
       throw new Error('camera unavailable without ruleset');
     }
-    return createCameraState(this.ruleset, width, height, this.cameraTarget(), this.cameraZoom);
+    if (this.cameraSpec.mode === 'follow-local') {
+      const desired = this.desiredCameraTarget();
+      if (desired) {
+        this.cameraFollowPos = stepCameraFollow(this.cameraFollowPos, desired, dtSeconds, this.cameraSpec.followDamping ?? 0);
+      }
+      return createCameraState(this.ruleset, width, height, this.cameraFollowPos ?? desired, this.cameraZoom, this.cameraSpec);
+    }
+    return createCameraState(this.ruleset, width, height, this.cameraTarget(), this.cameraZoom, this.cameraSpec);
+  }
+
+  private desiredCameraTarget(): Vec2 | undefined {
+    const player = this.snapshot?.players.find((candidate) => candidate.playerId === this.localPlayerId && candidate.alive);
+    if (!player) {
+      return this.cameraFollowPos;
+    }
+    const lookAhead = this.cameraSpec.lookAheadMeters ?? 0;
+    if (lookAhead <= 0) {
+      return { x: player.x, y: player.y };
+    }
+    const velocityMag = Math.hypot(player.vx, player.vy);
+    const direction = velocityMag > 0.25 ? { x: player.vx, y: player.vy } : { x: player.aimDx, y: player.aimDy };
+    return computeLookAheadTarget(player, direction, lookAhead);
   }
 
   private cameraTarget(): Vec2 | undefined {
@@ -667,13 +742,15 @@ export class CanvasRenderer {
     this.ctx.strokeStyle = '#242421';
     this.ctx.lineWidth = 1;
     const step = camera.scale * 2;
-    for (let x = camera.originX % step; x < width; x += step) {
+    const startX = ((camera.originX % step) + step) % step;
+    const startY = ((camera.originY % step) + step) % step;
+    for (let x = startX; x < width; x += step) {
       this.ctx.beginPath();
       this.ctx.moveTo(x, 0);
       this.ctx.lineTo(x, height);
       this.ctx.stroke();
     }
-    for (let y = camera.originY % step; y < height; y += step) {
+    for (let y = startY; y < height; y += step) {
       this.ctx.beginPath();
       this.ctx.moveTo(0, y);
       this.ctx.lineTo(width, y);
