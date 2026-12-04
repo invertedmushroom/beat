@@ -187,6 +187,9 @@ The [Pages workflow](.github/workflows/pages.yml) builds the static PWA on pushe
 uses relative asset paths and supports the project's `/beat/` deployment path.
 
 The workflow targets the `beat-rooms` Maincloud database and configures an ICE provider.
+When a release changes the room schema, publish the matching SpacetimeDB module before
+deploying the Pages client. A client built for a different room row layout can show an
+empty lobby even while the host simulation is running.
 For your own deployment, change those build-time settings and publish the SpacetimeDB
 module separately. GitHub Pages serves the app; the host browser runs the live room.
 

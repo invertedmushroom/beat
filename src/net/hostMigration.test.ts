@@ -78,9 +78,10 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     const lease = previous + 1n;
     const rules = createDefaultRuleset();
     const room = toRoomInfo({
-      ...makeRoom(), hostIdentity: new Identity(1n), epoch: lease, fencingToken: lease, freezeTick: 10, departedHostPeerId: '',
+      ...makeRoom(), hostIdentity: new Identity(1n), epoch: lease, fencingToken: lease, freezeTick: 10, departedHostPeerId: ' ',
       createdAt: Timestamp.UNIX_EPOCH, lastHeartbeat: Timestamp.UNIX_EPOCH, migratingSince: Timestamp.UNIX_EPOCH,
     });
+    expect(room.departedHostPeerId).toBeUndefined();
     const welcome = decodeHostMessage(encodeMessage({ type: 'welcome', snapshotWireVersion: 4, playerId: 'player', ruleset: rules, room }));
     if (welcome?.type !== 'welcome') throw new Error('Invalid welcome');
     expect(welcome.room.fencingToken).toBe('9007199254740993');

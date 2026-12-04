@@ -523,7 +523,7 @@ export function toRoomInfo(row: HostedRoom): RoomInfo {
   return {
     roomId: row.roomId,
     hostPeerId: row.hostPeerId,
-    departedHostPeerId: row.departedHostPeerId || undefined,
+    departedHostPeerId: row.departedHostPeerId.trim() || undefined,
     name: row.name,
     rulesetId: row.rulesetId,
     rulesetHash: row.rulesetHash,

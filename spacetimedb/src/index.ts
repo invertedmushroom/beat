@@ -32,7 +32,9 @@ const hostedRoom = table(
     fencingToken: t.u64().default(1n),
     freezeTick: t.u32().default(0),
     migratingSince: t.timestamp().default(Timestamp.UNIX_EPOCH),
-    departedHostPeerId: t.string().default(''),
+    // SDK 2.1 omits empty-string defaults. A space backfills existing rooms
+    // with a blank value and cannot match a valid peer ID.
+    departedHostPeerId: t.string().default(' '),
   }
 );
 
