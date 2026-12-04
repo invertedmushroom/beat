@@ -1,4 +1,6 @@
 import type { EngineTickTiming, PlayerInput, Ruleset } from '../engine/protocol';
+import { resolveSetupOrLegacyRuleset } from '../games/registry';
+import type { GameSetup } from '../games/types';
 import { hasValidRoomCounters } from '../rooms/roomCounter';
 import type { RoomInfo } from '../rooms/directory';
 import { SNAPSHOT_WIRE_VERSION } from './snapshotBinary';
@@ -16,7 +18,7 @@ export type ClientToHostMessage =
   | { type: 'leave' };
 
 export type HostToClientMessage =
-  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; snapshotWireVersion: typeof SNAPSHOT_WIRE_VERSION }
+  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; setup?: GameSetup; snapshotWireVersion: typeof SNAPSHOT_WIRE_VERSION }
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
   | { type: 'timing'; timing: EngineTickTiming }
@@ -34,7 +36,12 @@ export function decodeHostMessage(raw: string): HostToClientMessage | undefined 
   const message = decodeMessage<HostToClientMessage>(raw, isHostMessage);
   if (message?.type !== 'welcome') return message;
   try {
-    return { ...message, ruleset: validateRuleset(message.ruleset) };
+    const validatedRuleset = validateRuleset(message.ruleset);
+    if (message.setup !== undefined) {
+      const validatedSetup = resolveSetupOrLegacyRuleset(message.setup, validatedRuleset);
+      return { ...message, ruleset: validatedRuleset, setup: validatedSetup };
+    }
+    return { ...message, ruleset: validatedRuleset };
   } catch {
     return undefined;
   }

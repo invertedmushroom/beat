@@ -1,0 +1,103 @@
+import type { Ruleset } from '../engine/protocol';
+import { stableJson } from '../utils/stableJson';
+import { sha256Hex } from '../utils/hash';
+import { ARENA_CLASSIC_GAME_ID, arenaClassicDescriptor, createArenaClassicSetup } from './arenaClassic/descriptor';
+import { createArenaClassicClientModule } from './arenaClassic/render';
+import type { GameClientModule, GameDescriptor, GameSetup, WorldBounds } from './types';
+
+export { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup };
+
+type ClientFactory<TConfig = unknown> = (config: TConfig) => GameClientModule;
+
+interface RegisteredGame<TConfig = unknown> {
+  readonly descriptor: GameDescriptor<TConfig>;
+  readonly createClient: ClientFactory<TConfig>;
+}
+
+const games = new Map<string, RegisteredGame<unknown>>();
+
+export function registerGame<TConfig>(descriptor: GameDescriptor<TConfig>, createClient: ClientFactory<TConfig>): void {
+  games.set(descriptor.id, {
+    descriptor: descriptor as GameDescriptor<unknown>,
+    createClient: createClient as ClientFactory<unknown>,
+  });
+}
+
+// Register built-in Arena Classic immediately.
+registerGame<Ruleset>(arenaClassicDescriptor, createArenaClassicClientModule);
+
+export function listGameDescriptors(): GameDescriptor[] {
+  return [...games.values()].map((entry) => entry.descriptor);
+}
+
+export function getGameDescriptor(gameId: string, requiredVersion?: number): GameDescriptor {
+  const entry = games.get(gameId);
+  if (!entry) {
+    throw new Error(`Unknown game "${gameId}"`);
+  }
+  if (requiredVersion !== undefined && entry.descriptor.version !== requiredVersion) {
+    throw new Error(`Unsupported game version ${requiredVersion} for "${gameId}" (installed version ${entry.descriptor.version})`);
+  }
+  return entry.descriptor;
+}
+
+/**
+ * Validate a `{ gameId, version, config }` match setup through the registered game's validator.
+ * Legacy Arena Classic payloads omitting `setup` can pass `{ ruleset }` via `resolveSetupOrLegacyRuleset`.
+ */
+export function resolveGameSetup(raw: unknown): GameSetup {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Match setup must be an object');
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record.gameId !== 'string' || record.gameId.trim().length === 0) {
+    throw new Error('Match setup requires a non-empty gameId');
+  }
+  if (typeof record.version !== 'number' || !Number.isInteger(record.version) || record.version < 1) {
+    throw new Error(`Match setup for "${record.gameId}" requires a positive integer version`);
+  }
+  const descriptor = getGameDescriptor(record.gameId, record.version);
+  const validatedConfig = descriptor.validateConfig(record.config);
+  return {
+    gameId: descriptor.id,
+    version: descriptor.version,
+    config: validatedConfig,
+  };
+}
+
+/**
+ * Resolve either an explicit `{ gameId, version, config }` setup or an implicit legacy Arena Classic `ruleset`.
+ */
+export function resolveSetupOrLegacyRuleset(setupRaw: unknown, legacyRulesetRaw: unknown): GameSetup {
+  if (setupRaw !== undefined) {
+    return resolveGameSetup(setupRaw);
+  }
+  const descriptor = getGameDescriptor(ARENA_CLASSIC_GAME_ID);
+  return {
+    gameId: descriptor.id,
+    version: descriptor.version,
+    config: descriptor.validateConfig(legacyRulesetRaw),
+  };
+}
+
+export function resolveSetupWorldBounds(setup: GameSetup): WorldBounds {
+  const descriptor = getGameDescriptor(setup.gameId, setup.version);
+  return descriptor.resolveWorldBounds(setup.config);
+}
+
+export function createGameClientModule(setup: GameSetup): GameClientModule {
+  const entry = games.get(setup.gameId);
+  if (!entry) {
+    throw new Error(`Unknown game "${setup.gameId}"`);
+  }
+  if (entry.descriptor.version !== setup.version) {
+    throw new Error(`Unsupported game version ${setup.version} for "${setup.gameId}" (installed version ${entry.descriptor.version})`);
+  }
+  return entry.createClient(setup.config);
+}
+
+/** Deterministic SHA-256 of canonical JSON for a validated `{ gameId, version, config }` match setup. */
+export async function hashGameSetup(setup: GameSetup): Promise<string> {
+  const validated = resolveGameSetup(setup);
+  return sha256Hex(stableJson(validated));
+}

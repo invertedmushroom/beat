@@ -1,6 +1,6 @@
 import type { EngineSnapshot } from '../engine/protocol';
 import { SnapshotDecoder } from '../net/snapshotCodec';
-import type { ReplayClip, ReplayDiagnostics } from './archive';
+import { replayTickRate, replayWorldBounds, type ReplayClip, type ReplayDiagnostics } from './archive';
 
 export type PredictionGhost = { playerId: string; x: number; y: number };
 export type ReplayView = { snapshot: EngineSnapshot; positionMs: number; durationMs: number; playing: boolean; speed: number; diagnostics?: ReplayDiagnostics; predictionGhost?: PredictionGhost };
@@ -17,7 +17,7 @@ export class ReplayPlayer {
   private readonly checkpoints: number[];
 
   constructor(readonly clip: ReplayClip) {
-    this.decoder = new SnapshotDecoder(clip.metadata.ruleset.arena);
+    this.decoder = new SnapshotDecoder(replayWorldBounds(clip.metadata));
     this.checkpoints = clip.frames.flatMap((frame, index) => frame.keyframe ? [index] : []);
   }
 
@@ -48,13 +48,13 @@ export class ReplayPlayer {
     if (this.playing && this.lastNow !== undefined) this.positionMs = Math.min(this.clip.durationMs, this.positionMs + Math.max(0, nowMs - this.lastNow) * this.speed);
     this.lastNow = nowMs;
     if (this.positionMs >= this.clip.durationMs) this.playing = false;
-    const targetTick = this.clip.frames[0].tick + this.positionMs / 1000 * this.clip.metadata.ruleset.tickRate;
+    const targetTick = this.clip.frames[0].tick + this.positionMs / 1000 * replayTickRate(this.clip.metadata);
     const index = lowerFrame(this.clip, this.positionMs);
     const nextIndex = Math.min(index + 1, this.clip.frames.length - 1);
     if (!this.recent.has(index) && (index <= this.decodedIndex || index - this.decodedIndex > 60)) {
       let checkpoint = 0;
       for (const candidate of this.checkpoints) { if (candidate > index) break; checkpoint = candidate; }
-      this.decoder = new SnapshotDecoder(this.clip.metadata.ruleset.arena);
+      this.decoder = new SnapshotDecoder(replayWorldBounds(this.clip.metadata));
       this.decodedIndex = checkpoint - 1;
       this.recent.clear();
     }
@@ -87,7 +87,7 @@ export class ReplayPlayer {
 }
 
 function frameTimeMs(clip: ReplayClip, index: number): number {
-  return (clip.frames[index].tick - clip.frames[0].tick) / clip.metadata.ruleset.tickRate * 1000;
+  return (clip.frames[index].tick - clip.frames[0].tick) / replayTickRate(clip.metadata) * 1000;
 }
 function lowerFrame(clip: ReplayClip, positionMs: number): number {
   let low = 0, high = clip.frames.length - 1;

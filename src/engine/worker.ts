@@ -4,6 +4,9 @@ import { meleesFromSnapshot, projectilesFromSnapshot } from './combatCheckpoint'
 import { canStartCharge, chargeRatio, scaleAbilityForCharge } from './charge';
 import { spawnPointForIndex } from './defaultRules';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from './playerMovement';
+import { createSeededRng } from './prng';
+import { ColliderMetadataRegistry, drainRapierEvents, type ColliderEntityMeta } from './rapierEvents';
+import { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup } from '../games/arenaClassic/descriptor';
 import {
   computeRewindTicks,
   computeShooterRewindMs,
@@ -294,6 +297,10 @@ let processingMechanics = false;
 let paused = false;
 let pausedSnapshotSent = false;
 const poseHistory = new PoseHistoryBuffer();
+let eventQueue: RAPIER.EventQueue | undefined;
+const colliderRegistry = new ColliderMetadataRegistry();
+let rng = createSeededRng(1);
+let activeGameId = ARENA_CLASSIC_GAME_ID;
 
 const AIM_ASSIST_CONE_DEGREES = 70;
 const MAX_MECHANIC_EVENTS_PER_TICK = 48;
@@ -325,7 +332,7 @@ async function initializeRapier(): Promise<void> {
 function handleCommand(command: EngineCommand): void {
   switch (command.type) {
     case 'init':
-      initialize(command.ruleset);
+      initialize(command.ruleset, command.seed, command.setup?.gameId);
       return;
     case 'export-checkpoint':
       exportCheckpoint();
@@ -377,14 +384,18 @@ function handleCommand(command: EngineCommand): void {
   }
 }
 
-function setupWorld(nextRuleset: Ruleset): void {
+function setupWorld(nextRuleset: Ruleset, seed = 1, gameId = ARENA_CLASSIC_GAME_ID): void {
   stop();
   ruleset = nextRuleset;
+  activeGameId = gameId;
+  rng = createSeededRng(seed);
   world = new RAPIER.World({
     x: 0,
     y: nextRuleset.player.movement.mode === 'platform' ? nextRuleset.player.movement.platform.gravity : 0,
   });
   world.integrationParameters.dt = 1 / nextRuleset.tickRate;
+  eventQueue = new RAPIER.EventQueue(true);
+  colliderRegistry.clear();
   tick = 0;
   spawnIndex = 0;
   projectileIndex = 0;
@@ -413,7 +424,7 @@ function setupWorld(nextRuleset: Ruleset): void {
 
   addArenaWalls(nextRuleset);
   for (const obstacle of nextRuleset.obstacles) {
-    addStaticBox(obstacle.x, obstacle.y, obstacle.halfWidth, obstacle.halfHeight);
+    addStaticBox(obstacle.x, obstacle.y, obstacle.halfWidth, obstacle.halfHeight, { kind: 'obstacle', id: obstacle.id });
   }
   resetObjectives(false);
 
@@ -422,8 +433,8 @@ function setupWorld(nextRuleset: Ruleset): void {
   lastTickTime = performance.now();
 }
 
-function initialize(nextRuleset: Ruleset): void {
-  setupWorld(nextRuleset);
+function initialize(nextRuleset: Ruleset, seed = 1, gameId = ARENA_CLASSIC_GAME_ID): void {
+  setupWorld(nextRuleset, seed, gameId);
   tickHandle = setTimeout(runTickLoop, stepIntervalMs) as unknown as number;
   port.postMessage({ type: 'ready', ruleset: nextRuleset });
 }
@@ -447,6 +458,8 @@ function exportCheckpoint(): void {
     version: 1,
     tick,
     ruleset,
+    setup: createArenaClassicSetup(ruleset),
+    rngState: rng.state(),
     snapshot: readSnapshot(),
     projectiles: projectiles.map((proj) => ({
       projectileId: proj.projectileId,
@@ -556,7 +569,11 @@ function numericIdSuffix(id: string): number {
 
 function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string): void {
   const nextRuleset = checkpoint.ruleset;
-  setupWorld(nextRuleset);
+  setupWorld(nextRuleset, 1, checkpoint.setup?.gameId ?? checkpoint.snapshot.gameId ?? ARENA_CLASSIC_GAME_ID);
+  const restoredRngState = checkpoint.rngState ?? checkpoint.snapshot.rngState;
+  if (restoredRngState !== undefined) {
+    rng.setState(restoredRngState);
+  }
   tick = Math.max(0, Math.floor(checkpoint.tick));
 
   const snap = checkpoint.snapshot;
@@ -684,13 +701,14 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
             .setCcdEnabled(true)
             .setCanSleep(saved.canSleep),
         );
-        world.createCollider(
+        const collider = world.createCollider(
           RAPIER.ColliderDesc.ball(saved.radius)
             .setMass(saved.mass)
             .setFriction(saved.friction)
             .setRestitution(saved.restitution),
           rb,
         );
+        colliderRegistry.register(collider.handle, { kind: 'physicsBody', id: saved.bodyId });
         physicsBodies.set(saved.bodyId, {
           bodyId: saved.bodyId,
           ownerId: saved.ownerId,
@@ -727,10 +745,11 @@ function restoreCheckpoint(checkpoint: EngineCheckpoint, localPlayerId?: string)
             .setCcdEnabled(true)
             .setCanSleep(false),
         );
-        world.createCollider(
+        const collider = world.createCollider(
           RAPIER.ColliderDesc.ball(bodySnap.radius).setMass(mass).setFriction(friction).setRestitution(restitution),
           rb,
         );
+        colliderRegistry.register(collider.handle, { kind: 'physicsBody', id: bodySnap.bodyId });
         physicsBodies.set(bodySnap.bodyId, {
           bodyId: bodySnap.bodyId,
           ownerId: bodySnap.ownerId,
@@ -914,18 +933,19 @@ function addArenaWalls(activeRuleset: Ruleset): void {
   const halfW = activeRuleset.arena.width / 2;
   const halfH = activeRuleset.arena.height / 2;
   const wall = 0.55;
-  addStaticBox(0, -halfH - wall, halfW + wall, wall);
-  addStaticBox(0, halfH + wall, halfW + wall, wall);
-  addStaticBox(-halfW - wall, 0, wall, halfH + wall);
-  addStaticBox(halfW + wall, 0, wall, halfH + wall);
+  addStaticBox(0, -halfH - wall, halfW + wall, wall, { kind: 'wall', id: 'top' });
+  addStaticBox(0, halfH + wall, halfW + wall, wall, { kind: 'wall', id: 'bottom' });
+  addStaticBox(-halfW - wall, 0, wall, halfH + wall, { kind: 'wall', id: 'left' });
+  addStaticBox(halfW + wall, 0, wall, halfH + wall, { kind: 'wall', id: 'right' });
 }
 
-function addStaticBox(x: number, y: number, halfWidth: number, halfHeight: number): void {
+function addStaticBox(x: number, y: number, halfWidth: number, halfHeight: number, entity: ColliderEntityMeta): void {
   if (!world) {
     return;
   }
   const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(x, y));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(halfWidth, halfHeight), body);
+  const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(halfWidth, halfHeight), body);
+  colliderRegistry.register(collider.handle, entity);
 }
 
 function addPlayer(spawn: PlayerSpawn): void {
@@ -946,12 +966,13 @@ function addPlayer(spawn: PlayerSpawn): void {
       .setCanSleep(false),
   );
   body.lockRotations(true, true);
-  world.createCollider(
+  const collider = world.createCollider(
     RAPIER.ColliderDesc.ball(ruleset.player.radius)
       .setRestitution(0)
       .setFriction(0),
     body,
   );
+  colliderRegistry.register(collider.handle, { kind: 'player', id: spawn.playerId });
 
   players.set(spawn.playerId, {
     spawn,
@@ -986,12 +1007,20 @@ function addPlayer(spawn: PlayerSpawn): void {
   });
 }
 
+function unregisterBodyColliders(body: RAPIER.RigidBody): void {
+  const count = body.numColliders();
+  for (let i = 0; i < count; i += 1) {
+    colliderRegistry.unregister(body.collider(i).handle);
+  }
+}
+
 function removePlayer(playerId: string): void {
   const player = players.get(playerId);
   if (!player || !world) {
     return;
   }
   cleanupPlayerPhysics(playerId, 'cleanup');
+  unregisterBodyColliders(player.body);
   world.removeRigidBody(player.body);
   players.delete(playerId);
 }
@@ -1052,7 +1081,10 @@ function step(): void {
     player.lastHandledInputSequence = player.input.sequence;
   }
 
-  world.step();
+  world.step(eventQueue);
+  if (eventQueue) {
+    drainRapierEvents(world, eventQueue);
+  }
   clampPlatformFallSpeeds();
   enforceActiveConstraints();
   recordPoseHistory();
@@ -1876,15 +1908,17 @@ function createPhysicsBody(
       .setCcdEnabled(true)
       .setCanSleep(canSleep),
   );
-  world.createCollider(
+  const collider = world.createCollider(
     RAPIER.ColliderDesc.ball(spec.radius)
       .setMass(spec.mass)
       .setFriction(spec.friction)
       .setRestitution(spec.restitution),
     body,
   );
+  const bodyId = `body-${++physicsBodyIndex}`;
+  colliderRegistry.register(collider.handle, { kind: 'physicsBody', id: bodyId });
   const physicsBody: RuntimePhysicsBody = {
-    bodyId: `body-${++physicsBodyIndex}`,
+    bodyId,
     ownerId,
     sourceAbilityId,
     body,
@@ -2426,6 +2460,7 @@ function removePhysicsBody(bodyId: string, physicsKind: PhysicsTraceKind): void 
     }
   }
   if (world) {
+    unregisterBodyColliders(physicsBody.body);
     world.removeRigidBody(physicsBody.body);
   }
   physicsBodies.delete(bodyId);
@@ -3146,6 +3181,8 @@ function readSnapshot(): EngineSnapshot {
   return {
     tick,
     nowMs: performance.now(),
+    gameId: activeGameId,
+    rngState: rng.state(),
     rulesetId: activeRuleset.id,
     match: toMatchSnapshot(activeRuleset),
     objectives: Array.from(objectives.values()).map(toObjectiveSnapshot),
@@ -3436,6 +3473,9 @@ function stop(): void {
     clearTimeout(tickHandle);
     tickHandle = undefined;
   }
+  eventQueue?.free();
+  eventQueue = undefined;
+  colliderRegistry.clear();
   world?.free();
   world = undefined;
   players = new Map();

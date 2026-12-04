@@ -2,6 +2,7 @@ import type { EngineSnapshot, PlayerInput, Ruleset } from '../engine/protocol';
 import { applyPlatformGravity } from '../engine/platformMovement';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../engine/playerMovement';
 import { canStartCharge } from '../engine/charge';
+import type { ClientPredictor } from '../games/types';
 import type { CollisionPrediction } from './collisionPrediction';
 import type { AuthoritativeRelicState, RelicRollbackPredictor } from './relicRollback';
 
@@ -76,6 +77,7 @@ export class SnapshotSmoother {
   private pendingInputCount = 0;
   private collisionPrediction?: CollisionPrediction;
   private relicRollback?: RelicRollbackPredictor;
+  private customPredictor?: ClientPredictor;
   private readonly pendingRelicResetIds = new Set<string>();
   private destroyed = false;
   readonly ready: Promise<void>;
@@ -83,18 +85,26 @@ export class SnapshotSmoother {
   constructor(
     private readonly ruleset: Ruleset,
     private localPlayerId?: string,
+    private readonly options: { createPredictor?: () => Promise<ClientPredictor> } = {},
   ) {
-    this.ready = Promise.all([
-      import('./collisionPrediction').then(({ CollisionPrediction }) => CollisionPrediction.create(ruleset)).then((prediction) => {
-        if (this.destroyed) prediction.destroy();
-        else this.collisionPrediction = prediction;
-      }),
-      import('./relicRollback').then(({ RelicRollbackPredictor }) => RelicRollbackPredictor.create(ruleset)).then((predictor) => {
-        if (!predictor) return;
+    if (options.createPredictor) {
+      this.ready = options.createPredictor().then((predictor) => {
         if (this.destroyed) predictor.destroy();
-        else this.relicRollback = predictor;
-      }),
-    ]).then(() => undefined).catch((error: unknown) => console.warn('Remote collision prediction unavailable', error));
+        else this.customPredictor = predictor;
+      }).catch((error: unknown) => console.warn('Custom client predictor unavailable', error));
+    } else {
+      this.ready = Promise.all([
+        import('./collisionPrediction').then(({ CollisionPrediction }) => CollisionPrediction.create(ruleset)).then((prediction) => {
+          if (this.destroyed) prediction.destroy();
+          else this.collisionPrediction = prediction;
+        }),
+        import('./relicRollback').then(({ RelicRollbackPredictor }) => RelicRollbackPredictor.create(ruleset)).then((predictor) => {
+          if (!predictor) return;
+          if (this.destroyed) predictor.destroy();
+          else this.relicRollback = predictor;
+        }),
+      ]).then(() => undefined).catch((error: unknown) => console.warn('Remote collision prediction unavailable', error));
+    }
   }
 
   destroy(): void {
@@ -103,6 +113,8 @@ export class SnapshotSmoother {
     this.collisionPrediction = undefined;
     this.relicRollback?.destroy();
     this.relicRollback = undefined;
+    this.customPredictor?.destroy();
+    this.customPredictor = undefined;
     this.pendingRelicResetIds.clear();
     this.predictionHistory.clear();
     this.bodyHistory.clear();
@@ -382,6 +394,10 @@ export class SnapshotSmoother {
   }
 
   private predictLocalPlayer(player: PlayerSnapshot, pendingInputs: readonly PlayerInput[], dt: number): PlayerSnapshot {
+    if (this.options.createPredictor) {
+      const prediction = this.customPredictor?.predictLocalPlayer?.(player, pendingInputs, dt);
+      return prediction ? { ...player, ...prediction } : player;
+    }
     const target = replayPendingInputs(player, pendingInputs, this.ruleset, this.collisionPrediction?.stepLocal, (step) => {
       const tick = this.latest!.tick + step.steps;
       this.predictionHistory.set(tick, { x: step.x, y: step.y, sequence: step.sequence, respawnTick: player.respawnTick });
@@ -425,7 +441,11 @@ export class SnapshotSmoother {
         : extrapolateSeconds === undefined
           ? slerpDirection(older.aimDx, older.aimDy, newer.aimDx, newer.aimDy, t)
           : normalizeOr(newer.aimDx, newer.aimDy, { x: newer.aimDx, y: newer.aimDy });
-      const predicted = extrapolateSeconds === undefined ? undefined : this.collisionPrediction?.predict(newer, extrapolateSeconds);
+      const predicted = extrapolateSeconds === undefined
+        ? undefined
+        : this.customPredictor?.predictRemotePlayer
+          ? this.customPredictor.predictRemotePlayer(newer, extrapolateSeconds)
+          : this.collisionPrediction?.predict(newer, extrapolateSeconds);
 
       return {
         ...newer,

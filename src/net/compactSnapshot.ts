@@ -31,7 +31,7 @@ export function estimateSnapshotBytes(snapshot: NetworkSnapshot | EngineSnapshot
   return new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
 }
 
-type Shape = Record<string, 'string' | 'number' | 'boolean' | Shape[] | { optional: Shape | 'string' | 'number' | 'boolean' }>;
+type Shape = Record<string, 'string' | 'number' | 'boolean' | Shape[] | { optional: Shape | Shape[] | 'string' | 'number' | 'boolean' }>;
 const status: Shape = { id: 'string', name: 'string', color: 'string', tags: [{ $: 'string' }], stacks: 'number', remainingTicks: 'number', durationTicks: 'number',
   movementMultiplier: { optional: 'number' }, damageDealtMultiplier: { optional: 'number' }, damageTakenMultiplier: { optional: 'number' } };
 const resource: Shape = { id: 'string', name: 'string', color: 'string', value: 'number', max: 'number' };
@@ -40,13 +40,21 @@ const player: Shape = {
   alive: 'boolean', respawnTick: 'number', slotCooldownTicks: [{ $: 'number' }], lastUsedSlot: 'number', aimDx: 'number', aimDy: 'number',
   facingDx: 'number', facingDy: 'number', role: 'string', team: 'string', lastInputSequence: 'number', statuses: [status], resources: [resource],
   jumpHeld: { optional: 'boolean' },
+  anim: { optional: { clip: 'string', startTick: 'number', flipX: { optional: 'boolean' } } },
   status: { optional: { slowMultiplier: 'number', slowTicks: 'number', slowColor: 'string' } },
   charging: { optional: { slot: 'number', abilityId: 'string', chargeTicks: 'number', maxTicks: 'number', ratio: 'number', aimDx: 'number', aimDy: 'number' } },
+};
+const presentationEvent: Shape = {
+  id: 'number', tick: 'number', kind: 'string', x: 'number', y: 'number',
+  actorId: { optional: 'string' }, color: { optional: 'string' }, scale: { optional: 'number' },
 };
 const combatCast: Shape = { dx: 'number', dy: 'number', damage: 'number', range: 'number', rewindTicks: 'number', hitBodies: [{ $: 'string' }] };
 const snapshotShape: Shape = {
   combat: { optional: { rewind: { optional: { frames: [{ tick: 'number', poses: [{ playerId: 'string', x: 'number', y: 'number', alive: 'boolean', generation: 'number' }] }] } },
     melees: [{ ...combatCast, effectId: 'string', ownerId: 'string', abilityId: 'string', startedTick: 'number', radius: 'number', hitPlayers: [{ $: 'string' }] }] } },
+  gameId: { optional: 'string' },
+  rngState: { optional: 'number' },
+  events: { optional: [presentationEvent] },
   tick: 'number', nowMs: 'number', rulesetId: 'string',
   match: { optional: { elapsedTicks: 'number', remainingTicks: 'number', durationTicks: 'number', scoreLimit: 'number', finished: 'boolean',
     winnerTeamId: { optional: 'string' }, teams: [{ id: 'string', name: 'string', color: 'string', score: 'number' }] } },
@@ -81,7 +89,14 @@ function matchesShape(value: unknown, shape: Shape): boolean {
       return Array.from(field).every((entry) => rule[0].$ ? primitive(entry, rule[0].$) : matchesShape(entry, rule[0]));
     }
     if (typeof rule === 'string') return primitive(field, rule);
-    return field === undefined || (typeof rule.optional === 'string' ? primitive(field, rule.optional) : matchesShape(field, rule.optional));
+    if (field === undefined) return true;
+    const opt = rule.optional;
+    if (Array.isArray(opt)) {
+      if (!Array.isArray(field) || field.length > 16_384) return false;
+      const itemRule = opt[0];
+      return Array.from(field).every((entry) => itemRule.$ ? primitive(entry, itemRule.$) : matchesShape(entry, itemRule));
+    }
+    return typeof opt === 'string' ? primitive(field, opt) : matchesShape(field, opt);
   });
 }
 

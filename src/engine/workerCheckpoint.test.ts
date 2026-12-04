@@ -47,7 +47,7 @@ describe('worker checkpoint export and hydration during active combat', () => {
 
       send({ type: 'export-checkpoint' });
       expect(events).toContainEqual({ type: 'checkpoint-error', message: 'Cannot export checkpoint before engine initialization' });
-      send({ type: 'init', ruleset: rules, seed: 1 });
+      send({ type: 'init', ruleset: rules, seed: 424242 });
       await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true), { timeout: 5_000 });
 
       const seekerArchetype = rules.npcs.archetypes.find((a) => a.behavior.mode === 'seek') ?? rules.npcs.archetypes[0];
@@ -142,6 +142,10 @@ describe('worker checkpoint export and hydration during active combat', () => {
 
       expect(checkpoint!.projectiles!.length).toBeGreaterThanOrEqual(1);
       expect(checkpoint!.npcConfigs!['session-npc-bot1']).toBeDefined();
+      expect(checkpoint!.rngState).toBe(424242);
+      expect(checkpoint!.snapshot.rngState).toBe(424242);
+      expect(checkpoint!.snapshot.gameId).toBe('arena-classic');
+      expect(checkpoint!.setup?.gameId).toBe('arena-classic');
       const projBeforeX = checkpoint!.projectiles![0].x;
       const npcBefore = checkpoint!.snapshot.players.find((p) => p.playerId === 'session-npc-bot1')!;
 
@@ -155,6 +159,8 @@ describe('worker checkpoint export and hydration during active combat', () => {
       }, { timeout: 2_000 });
 
       expect(restoredSnap!.tick).toBe(checkpoint!.tick);
+      expect(restoredSnap!.rngState).toBe(checkpoint!.rngState);
+      expect(restoredSnap!.gameId).toBe('arena-classic');
       expect(restoredSnap!.projectiles.length).toBe(checkpoint!.projectiles!.length);
       expect(restoredSnap!.players.find((p) => p.playerId === 'p2')?.charging).toBeDefined();
 
@@ -181,6 +187,8 @@ describe('worker checkpoint export and hydration during active combat', () => {
         wireSnapshot = receiver.receive(packet.buffer as ArrayBuffer).snapshot ?? wireSnapshot;
       }
       expect(wireSnapshot).toBeDefined();
+      expect(wireSnapshot!.rngState).toBe(checkpoint!.snapshot.rngState);
+      expect(wireSnapshot!.gameId).toBe('arena-classic');
       const promotion = promotionRoster(wireSnapshot!, 'peer-target', 'p2');
       expect(promotion.restoredPeerPlayers).toEqual({ 'peer-shooter': 'p1', 'peer-target': 'p2' });
       events.length = 0;
@@ -194,6 +202,8 @@ describe('worker checkpoint export and hydration during active combat', () => {
         fallbackSnap = events.find((e): e is Extract<EngineEvent, { type: 'snapshot' }> => e.type === 'snapshot')?.snapshot;
         expect(fallbackSnap).toBeDefined();
       }, { timeout: 2_000 });
+      expect(fallbackSnap!.rngState).toBe(wireSnapshot!.rngState);
+      expect(fallbackSnap!.gameId).toBe('arena-classic');
       expect(fallbackSnap!.projectiles[0].flight?.ageTicks).toBeGreaterThan(0);
       expect(fallbackSnap!.projectiles[0].flight?.rewindTicks).toBeGreaterThan(0);
       expect(fallbackSnap!.combat?.rewind?.frames[0].tick).toBe(checkpoint!.snapshot.combat!.rewind!.frames[0].tick);

@@ -1,4 +1,6 @@
 import type { EngineSnapshot, Ruleset } from '../engine/protocol';
+import { getGameDescriptor, resolveSetupOrLegacyRuleset, resolveSetupWorldBounds } from '../games/registry';
+import type { GameSetup } from '../games/types';
 import { withoutMigrationState } from '../net/compactSnapshot';
 import { validateRuleset } from '../engine/rulesValidation';
 import { dequantizePosition, quantizePosition, MAX_SNAPSHOT_FRAME_BYTES, SNAPSHOT_PACKET_BYTES, SnapshotDecoder, SnapshotEncoder } from '../net/snapshotCodec';
@@ -11,10 +13,21 @@ const MAGIC = new TextEncoder().encode('BEATRPL1');
 
 export type ReplaySource = 'solo' | 'lab' | 'host' | 'client';
 export type ReplayDiagnostics = { pendingInputs: number; predictionError: number; snapCorrections: number; predictedPosition?: { x: number; y: number } };
-export type ReplayMetadata = { version: 1; ruleset: Ruleset; source: ReplaySource; recordedAt: number; localPlayerId?: string };
+export type ReplayMetadata = { version: 1; ruleset: Ruleset; setup?: GameSetup; source: ReplaySource; recordedAt: number; localPlayerId?: string };
 export type ReplayFrame = { tick: number; keyframe: boolean; packets: readonly Uint8Array[]; diagnostics?: ReplayDiagnostics };
 export type ReplayClip = Readonly<{ metadata: ReplayMetadata; frames: readonly ReplayFrame[]; bytes: number; durationMs: number }>;
 type Group = { frames: ReplayFrame[]; bytes: number };
+
+export function replayWorldBounds(metadata: ReplayMetadata) {
+  return metadata.setup ? resolveSetupWorldBounds(metadata.setup) : metadata.ruleset.arena;
+}
+
+export function replayTickRate(metadata: ReplayMetadata): number {
+  const setup = metadata.setup;
+  if (!setup) return metadata.ruleset.tickRate;
+  const game = getGameDescriptor(setup.gameId, setup.version);
+  return game.resolveTickRate?.(setup.config) ?? game.tickRate;
+}
 
 /** An independent baseline chain. Whole checkpoint groups are evicted together. */
 export class ReplayRecorder {
@@ -23,18 +36,19 @@ export class ReplayRecorder {
   private bytes = 0;
   private lastTick = -Infinity;
   private readonly metadata: ReplayMetadata;
+  private readonly tickRate: number;
 
   constructor(metadata: ReplayMetadata, private readonly limits = { maxBytes: MAX_REPLAY_BYTES, maxDurationMs: MAX_REPLAY_DURATION_MS }) {
     if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1 || limits.maxBytes > MAX_REPLAY_BYTES ||
         !Number.isFinite(limits.maxDurationMs) || limits.maxDurationMs < 1 || limits.maxDurationMs > MAX_REPLAY_DURATION_MS) throw new Error('Invalid replay recording limits');
     this.metadata = structuredClone(metadata);
-    const tickRate = metadata.ruleset.tickRate;
-    const keyframeTicks = Math.max(1, Math.min(tickRate * 2, Math.floor(limits.maxDurationMs / 1000 * tickRate)));
-    this.encoder = new SnapshotEncoder(metadata.ruleset.arena, keyframeTicks, 3);
+    this.tickRate = replayTickRate(this.metadata);
+    const keyframeTicks = Math.max(1, Math.min(this.tickRate * 2, Math.floor(limits.maxDurationMs / 1000 * this.tickRate)));
+    this.encoder = new SnapshotEncoder(replayWorldBounds(this.metadata), keyframeTicks, 3);
   }
 
   record(snapshot: EngineSnapshot, diagnostics?: ReplayDiagnostics): boolean {
-    if (snapshot.tick - this.lastTick < Math.max(1, Math.ceil(this.metadata.ruleset.tickRate / 30))) return false;
+    if (snapshot.tick - this.lastTick < Math.max(1, Math.ceil(this.tickRate / 30))) return false;
     if (snapshot.rulesetId !== this.metadata.ruleset.id) throw new Error('Replay ruleset changed');
     if (diagnostics?.predictedPosition && (this.metadata.source !== 'client' || !this.metadata.localPlayerId ||
       !Number.isFinite(diagnostics.predictedPosition.x) || !Number.isFinite(diagnostics.predictedPosition.y))) throw new Error('Invalid replay prediction sample');
@@ -56,7 +70,7 @@ export class ReplayRecorder {
     this.lastTick = snapshot.tick;
     this.encoder.acknowledge(snapshot.tick);
     while (this.groups.length > 1 && (this.bytes > this.limits.maxBytes ||
-      (snapshot.tick - this.groups[0].frames[0].tick) / this.metadata.ruleset.tickRate * 1000 > this.limits.maxDurationMs)) {
+      (snapshot.tick - this.groups[0].frames[0].tick) / this.tickRate * 1000 > this.limits.maxDurationMs)) {
       this.bytes -= this.groups.shift()!.bytes;
     }
     return true;
@@ -69,6 +83,7 @@ export class ReplayRecorder {
 }
 
 export function serializeReplay(clip: ReplayClip): Uint8Array<ArrayBuffer> {
+  const worldBounds = replayWorldBounds(clip.metadata);
   const metadata = new TextEncoder().encode(JSON.stringify(clip.metadata));
   if (metadata.length > 1024 * 1024) throw new Error('Replay metadata is too large');
   const size = 12 + metadata.length + clip.frames.reduce((sum, frame) => sum + frameBytes(frame), 0);
@@ -88,8 +103,8 @@ export function serializeReplay(clip: ReplayClip): Uint8Array<ArrayBuffer> {
       data.setFloat64(offset, frame.diagnostics.predictionError, true); offset += 8;
       data.setUint32(offset, frame.diagnostics.snapCorrections, true); offset += 4;
       if (frame.diagnostics.predictedPosition) {
-        data.setUint16(offset, quantizePosition(frame.diagnostics.predictedPosition.x, clip.metadata.ruleset.arena.width), true); offset += 2;
-        data.setUint16(offset, quantizePosition(frame.diagnostics.predictedPosition.y, clip.metadata.ruleset.arena.height), true); offset += 2;
+        data.setUint16(offset, quantizePosition(frame.diagnostics.predictedPosition.x, worldBounds.width), true); offset += 2;
+        data.setUint16(offset, quantizePosition(frame.diagnostics.predictedPosition.y, worldBounds.height), true); offset += 2;
       }
     }
     for (const packet of frame.packets) {
@@ -111,9 +126,19 @@ export function parseReplay(buffer: ArrayBuffer): ReplayClip {
   if (!isRecord(raw) || raw.version !== 1 || !['solo', 'lab', 'host', 'client'].includes(String(raw.source)) ||
       typeof raw.recordedAt !== 'number' || !Number.isFinite(raw.recordedAt) ||
       (raw.localPlayerId !== undefined && (typeof raw.localPlayerId !== 'string' || raw.localPlayerId.length > 96))) throw new Error('Invalid replay metadata');
-  const metadata: ReplayMetadata = { version: 1, ruleset: validateRuleset(raw.ruleset), source: raw.source as ReplaySource,
-    recordedAt: raw.recordedAt, localPlayerId: raw.localPlayerId as string | undefined };
-  const decoder = new SnapshotDecoder(metadata.ruleset.arena);
+  const ruleset = validateRuleset(raw.ruleset);
+  const setup = raw.setup !== undefined ? resolveSetupOrLegacyRuleset(raw.setup, ruleset) : undefined;
+  const metadata: ReplayMetadata = {
+    version: 1,
+    ruleset,
+    ...(setup ? { setup } : {}),
+    source: raw.source as ReplaySource,
+    recordedAt: raw.recordedAt,
+    localPlayerId: raw.localPlayerId as string | undefined,
+  };
+  const worldBounds = replayWorldBounds(metadata);
+  const tickRate = replayTickRate(metadata);
+  const decoder = new SnapshotDecoder(worldBounds);
   const frames: ReplayFrame[] = [];
   let bytes = 0, lastTick = -1;
   while (reader.remaining > 0) {
@@ -124,7 +149,7 @@ export function parseReplay(buffer: ArrayBuffer): ReplayClip {
     const diagnostics: ReplayDiagnostics | undefined = flags & 2 ? { pendingInputs: reader.u16(), predictionError: reader.f64(), snapCorrections: reader.u32() } : undefined;
     if (diagnostics && (diagnostics.pendingInputs > 64 || !Number.isFinite(diagnostics.predictionError) || diagnostics.predictionError < 0)) throw new Error('Invalid replay diagnostics');
     if ((flags & 4) && diagnostics) diagnostics.predictedPosition = {
-      x: dequantizePosition(reader.u16(), metadata.ruleset.arena.width), y: dequantizePosition(reader.u16(), metadata.ruleset.arena.height),
+      x: dequantizePosition(reader.u16(), worldBounds.width), y: dequantizePosition(reader.u16(), worldBounds.height),
     };
     const packets: Uint8Array<ArrayBuffer>[] = [];
     let snapshot: EngineSnapshot | undefined;
@@ -143,7 +168,7 @@ export function parseReplay(buffer: ArrayBuffer): ReplayClip {
     validateGeometry(snapshot);
     const frame = { tick, keyframe: Boolean(flags & 1), packets, diagnostics };
     bytes += frameBytes(frame);
-    if (bytes > MAX_REPLAY_BYTES || (tick - (frames[0]?.tick ?? tick)) / metadata.ruleset.tickRate * 1000 > MAX_REPLAY_DURATION_MS) throw new Error('Replay exceeds retention limits');
+    if (bytes > MAX_REPLAY_BYTES || (tick - (frames[0]?.tick ?? tick)) / tickRate * 1000 > MAX_REPLAY_DURATION_MS) throw new Error('Replay exceeds retention limits');
     frames.push(frame);
     lastTick = tick;
   }
@@ -155,7 +180,7 @@ function frameBytes(frame: ReplayFrame): number {
   return 7 + (frame.diagnostics ? 14 : 0) + (frame.diagnostics?.predictedPosition ? 4 : 0) + frame.packets.reduce((sum, packet) => sum + 2 + packet.length, 0);
 }
 function makeClip(metadata: ReplayMetadata, frames: readonly ReplayFrame[], bytes: number): ReplayClip {
-  return { metadata, frames, bytes, durationMs: (frames.at(-1)!.tick - frames[0].tick) / metadata.ruleset.tickRate * 1000 };
+  return { metadata, frames, bytes, durationMs: (frames.at(-1)!.tick - frames[0].tick) / replayTickRate(metadata) * 1000 };
 }
 function validateGeometry(snapshot: EngineSnapshot): void {
   for (const entity of [...snapshot.objectives, ...snapshot.objectives.flatMap((objective) => objective.zones), ...snapshot.projectiles, ...snapshot.physicsBodies, ...snapshot.effects]) {

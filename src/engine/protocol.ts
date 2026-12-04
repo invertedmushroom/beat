@@ -6,6 +6,8 @@ export type RectObstacle = {
   halfHeight: number;
 };
 
+import type { ActorAnimState, GamePresentationEvent, GameSetup } from '../games/types';
+
 export type AbilityShape = 'projectile' | 'melee';
 export type AbilityTargeting = 'free-aim' | 'aim-assist';
 
@@ -451,6 +453,8 @@ export type PlayerSnapshot = {
   lastInputSequence: number;
   /** Held jump state at the authoritative tick, used when replaying platform input. */
   jumpHeld?: boolean;
+  /** Semantic animation clip state for deterministic client sprite playback. */
+  anim?: ActorAnimState;
 };
 
 export type PlayerStatusSnapshot = {
@@ -643,6 +647,9 @@ export type CombatPoseFrame = {
 
 export type EngineSnapshot = {
   combat?: { melees: MeleeSnapshot[]; rewind?: { frames: CombatPoseFrame[] } };
+  gameId?: string;
+  rngState?: number;
+  events?: GamePresentationEvent[];
   tick: number;
   nowMs: number;
   rulesetId: string;
@@ -769,6 +776,8 @@ export type EngineCheckpoint = {
   version: 1;
   tick: number;
   ruleset: Ruleset;
+  setup?: GameSetup;
+  rngState?: number;
   snapshot: EngineSnapshot;
   projectiles?: CheckpointProjectile[];
   melees?: CheckpointMelee[];
@@ -778,7 +787,7 @@ export type EngineCheckpoint = {
 };
 
 export type EngineCommand =
-  | { type: 'init'; ruleset: Ruleset; seed: number }
+  | { type: 'init'; ruleset: Ruleset; seed: number; setup?: GameSetup }
   | { type: 'export-checkpoint' }
   | { type: 'restore-checkpoint'; checkpoint: EngineCheckpoint; localPlayerId?: string }
   | { type: 'add-player'; player: PlayerSpawn }

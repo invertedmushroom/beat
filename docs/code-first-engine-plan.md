@@ -172,7 +172,7 @@ export interface GameClientModule {
 ```text
 Host departure in Arena Classic [DONE: f3a406f]
   → M1 scrolling camera [DONE]
-  → M3 minimum runtime seam (EventQueue, GameModule/GameRenderer split, ClientPredictor hook, PRNG, presentation events)
+  → M3 minimum runtime seam (EventQueue, GameModule/GameRenderer split, ClientPredictor hook, PRNG, presentation events) [IN PROGRESS]
   → M4 first co-op level, live handoff, replay, and SpriteAtlas presentation
   → finalize the module interface and expand M4
   → M2 shared engine feel pack (audio, coalesced pointer, hit-stop, haptics)
@@ -183,6 +183,7 @@ Host departure in Arena Classic [DONE: f3a406f]
 Start-of-plan status:
 * **Host departure in Arena Classic (`tests/host-handoff.spec.ts`):** Complete (`f3a406f`).
 * **Milestone M1 (Scrolling Camera & Viewport Culling):** Complete and verified.
+* **Milestone M3 is in progress.** The renderer extraction, Rapier event adapter, and codec support are in place. Remaining work includes dispatching worker commands and drained events to a registered game, carrying validated setup through normal hosting, joining, promotion, and replay, and exercising the fresh-worker PRNG recovery test.
 
 Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch `CanvasRenderer.ts`. Move game identity, configuration validation, renderer split, and client module selection into M3 so M4 exercises the real multiplayer, handoff, and replay boundaries immediately.
 
@@ -199,7 +200,7 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
 
 ---
 
-### Milestone M3 — Rapier `EventQueue` & `GameModule` / `GameRenderer` Runtime Seam *(NEXT)*
+### Milestone M3 — Rapier `EventQueue` & `GameModule` / `GameRenderer` Runtime Seam *(IN PROGRESS)*
 * **Goal:** Turn `src/engine/worker.ts` into a thin, Rapier-native runtime shell that dispatches to a pluggable `GameModule`, exposes Rapier `EventQueue` collision/contact-force events and a checkpointed seeded PRNG, decouples `CanvasRenderer` into a thin viewport host + pluggable `GameRenderer`, and decouples `SnapshotSmoother` via an optional per-game `ClientPredictor` seam — wrapping Arena Classic with zero regressions.
 * **Owned Files:**
   * `src/games/types.ts` *(new — `GameModule`, `GameClientModule`, `GameRapierEvents`, `ActorAnimState`, `GamePresentationEvent`, `ClientPredictor`, `SeededRng`)*
