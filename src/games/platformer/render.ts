@@ -174,6 +174,7 @@ function drawRiders(
   atlas: SpriteAtlas,
   options: GameRenderOptions,
 ) {
+  const primary = snapshot.players.find(p => p.playerId === options.localPlayerId) ?? snapshot.players[0];
   for (const p of snapshot.players) {
     const support = p.playerId !== options.localPlayerId
       ? state.riders.find(r => r.playerId === p.playerId)?.support ?? ''
@@ -181,25 +182,37 @@ function drawRiders(
     const x = alignRemoteRiderX(p.x, support, level, state.switches, snapshot.tick, options.renderTick);
     const pos = worldToViewport(cam, x, p.y);
     const anim = p.anim ?? { clip: 'idle', startTick: 0 };
+    c.save();
+    if (p !== primary) c.filter = 'hue-rotate(155deg)';
     if (!atlas.draw(c, anim.clip, snapshot.tick - anim.startTick, pos.x, pos.y, cam.scale * 1.18, cam.scale * 1.48, !!anim.flipX)) {
       c.fillStyle = '#ffbe64'; c.fillRect(pos.x - cam.scale * 0.32, pos.y - cam.scale * 0.67, cam.scale * 0.64, cam.scale * 1.34);
     }
-    c.textAlign = 'center'; c.font = 'bold 12px system-ui'; c.fillStyle = '#fff2d6';
+    c.restore();
+    c.textAlign = 'center'; c.font = 'bold 12px system-ui'; c.fillStyle = p === primary ? '#fff2d6' : '#9ee5ff';
     c.fillText(p.displayName, pos.x, pos.y - cam.scale * 0.87);
   }
 }
 
-function drawGoal(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, level: PlatformerLevel, open: boolean, localPlayerId?: string) {
+function crossingReadout(tick: number, finishedTick: number | null, localPlayerId?: string): string {
+  const seconds = Math.floor((finishedTick ?? tick) / platformer.tickRate);
+  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  if (finishedTick !== null) return `Finish time ${time}`;
+  if (!localPlayerId) return `${time} · ${platformer.name}`;
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-  const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? level.goal.open : level.goal.locked;
-  c.textAlign = 'left'; c.font = 'bold 15px system-ui';
-  const top = cam.viewportWidth < 370 ? 130 : 68;
-  const box = Math.min(cam.viewportWidth - 24, Math.max(232, c.measureText(goal).width + 20));
-  c.fillStyle = '#162a36ed'; c.fillRect(14, top, box, 46);
-  c.fillStyle = '#ffe5ae'; c.fillText(goal, 24, top + 19);
-  c.fillStyle = '#c9dddd'; c.font = '12px system-ui';
   const controls = touch ? 'Left pad to move · Right pad to jump' : '← → or A / D to move · Space to jump';
-  c.fillText(localPlayerId ? controls : platformer.name, 24, top + 36);
+  return `${time} · ${controls}`;
+}
+
+function drawGoal(c: Ctx, cam: CameraState, goal: string, readout: string) {
+  c.textAlign = 'left'; c.font = '12px system-ui';
+  const readoutWidth = c.measureText(readout).width;
+  c.font = 'bold 15px system-ui';
+  const top = cam.viewportWidth < 370 ? 130 : 68;
+  const box = Math.min(cam.viewportWidth - 24, Math.max(readoutWidth, c.measureText(goal).width) + 20);
+  c.fillStyle = '#162a36ed'; c.fillRect(14, top, box, 46);
+  c.fillStyle = '#ffe5ae'; c.fillText(goal, 24, top + 19, box - 20);
+  c.fillStyle = '#c9dddd'; c.font = '12px system-ui';
+  c.fillText(readout, 24, top + 36, box - 20);
 }
 
 export function createPlatformerClient(config: PlatformerConfig, version = platformer.version): GameClientModule {
@@ -225,7 +238,8 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       drawLevel(c, cam, level, state, snapshot.tick, open);
       drawRiders(c, cam, snapshot, state, level, atlas, options);
       particles(c, cam, snapshot);
-      drawGoal(c, cam, snapshot, level, open, options.localPlayerId);
+      const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? level.goal.open : level.goal.locked;
+      drawGoal(c, cam, goal, crossingReadout(snapshot.tick, state.finishedTick, options.localPlayerId));
     },
   };
 }

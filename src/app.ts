@@ -259,7 +259,7 @@ export class BeatApp {
 
   start(): void {
     this.root.addEventListener('click', this.unlockGameAudio);
-    this.root.addEventListener('keydown', this.unlockGameAudio);
+    window.addEventListener('keydown', this.unlockGameAudio);
     this.root.addEventListener('pointerup', this.unlockGameAudio);
     this.renderer.start();
     this.input.start();
@@ -290,8 +290,6 @@ export class BeatApp {
     requireNode('#confirm-end-match').addEventListener('click', () => {
       if (this.hostSession && !this.passingHost) this.stopActiveMode();
     });
-    this.matchMenu.addEventListener('keydown', event => event.stopPropagation());
-    this.matchMenu.addEventListener('keyup', event => event.stopPropagation());
     this.matchMenu.addEventListener('cancel', event => {
       if (this.passingHost) event.preventDefault();
     });
@@ -352,7 +350,7 @@ export class BeatApp {
     this.canvas.removeEventListener('pointerleave', this.onCanvasPointerLeave);
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDownForHover);
     this.root.removeEventListener('click', this.unlockGameAudio);
-    this.root.removeEventListener('keydown', this.unlockGameAudio);
+    window.removeEventListener('keydown', this.unlockGameAudio);
     this.root.removeEventListener('pointerup', this.unlockGameAudio);
     this.sound.destroy();
     this.input.destroy();
@@ -1170,7 +1168,10 @@ export class BeatApp {
       <span class="room-row__meta room-row__meta--sub">${escapeHtml(roomSetupSummary(room))}</span>
     `;
     if (joinable) {
-      row.addEventListener('click', () => void this.joinRoom(room));
+      row.addEventListener('click', () => {
+        this.sound.unlock();
+        void this.joinRoom(room);
+      });
     }
     this.roomList.append(row);
   }

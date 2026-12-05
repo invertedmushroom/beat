@@ -240,7 +240,7 @@ export class InputController {
   }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    if (isTextInput(event.target)) {
+    if (isUiKey(event)) {
       return;
     }
     if (isGameKey(event.code)) {
@@ -255,17 +255,10 @@ export class InputController {
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
-    if (isTextInput(event.target)) {
-      return;
-    }
-    if (isGameKey(event.code)) {
-      event.preventDefault();
-      const slot = slotForKey(event.code);
-      if (slot !== undefined && this.keys.has(event.code)) {
-        this.queueSlotRelease(slot);
-      }
-      this.keys.delete(event.code);
-    }
+    if (!this.keys.delete(event.code)) return;
+    event.preventDefault();
+    const slot = slotForKey(event.code);
+    if (slot !== undefined) this.queueSlotRelease(slot);
   };
 
   private readonly onFocusLost = (): void => {
@@ -586,8 +579,10 @@ function slotFromElement(element: HTMLElement): number | undefined {
   return Number.isInteger(slot) && slot >= 0 && slot < 4 ? slot : undefined;
 }
 
-function isTextInput(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable);
+function isUiKey({ target, code }: KeyboardEvent): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.closest('input, textarea, select, dialog[open]')) return true;
+  return code === 'Space' && target.closest('button, summary') !== null;
 }
 
 function magnitude(value: Vec2): number {

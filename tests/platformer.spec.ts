@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { parseReplay } from '../src/replay/archive';
+import { parseReplay, ReplayRecorder, serializeReplay } from '../src/replay/archive';
 import type { PlatformerState } from '../src/games/platformer/state';
 import { ferryX } from '../src/games/platformer/levelSchema';
 import { platformer } from '../src/games/platformer/descriptor';
@@ -137,6 +137,82 @@ test('plays Floodgate Ferry in Solo with the shipped module and atlas', async ({
   await walkTo(page, 'Rider', false, -17);
   await walkTo(page, 'Rider', true, -2.5);
   await landAtBeacon(page, 'Rider');
+});
+
+test('the crossing clock seeks with the replay and stops at the recorded finish tick', async ({ page }) => {
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+      if (/^(Finish time |\d+:\d\d · )/.test(text)) this.canvas.dataset.crossingTime = text;
+      draw.call(this, text, ...args);
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('combobox', { name: 'Game', exact: true }).selectOption('platformer');
+  await page.getByRole('combobox', { name: 'Starting level' }).selectOption('pressworks');
+  await page.getByRole('button', { name: 'Solo', exact: true }).click();
+  const canvas = page.locator('#arena');
+  await expect(canvas).toHaveAttribute('data-crossing-time', /^0:\d\d · /);
+  const frame = await page.evaluate(() => window.__BEAT_SNAPSHOT__!);
+  const setup = { gameId: 'platformer', version: platformer.version, config: { levelId: 'pressworks' } };
+  const recorder = new ReplayRecorder({ version: 1, source: 'solo', recordedAt: 0, setup });
+  for (const tick of [1799, 1800, 1890]) {
+    const finished = tick >= 1800;
+    recorder.record({ ...frame, tick, nowMs: tick * 1000 / platformer.tickRate,
+      match: { ...frame.match, elapsedTicks: tick, finished },
+      gameState: { ...frame.gameState, finishedTick: finished ? 1800 : null } });
+  }
+  await page.reload();
+  await page.locator('#replay-file').setInputFiles({ name: 'finish.beat', mimeType: 'application/octet-stream',
+    buffer: Buffer.from(serializeReplay(recorder.clip()!)) });
+  await expect(canvas).toHaveAttribute('data-crossing-time', /^0:59 · /);
+  const next = page.getByRole('button', { name: 'Next replay frame' });
+  await next.click();
+  await expect(canvas).toHaveAttribute('data-crossing-time', 'Finish time 1:00');
+  await next.click();
+  await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.tick)).toBe(1890);
+  await expect(canvas).toHaveAttribute('data-crossing-time', 'Finish time 1:00');
+  await page.locator('#replay-timeline').fill('0');
+  await expect(canvas).toHaveAttribute('data-crossing-time', /^0:59 · /);
+});
+
+test('a guest unlocks audio on join and resumes suspended audio from gameplay keys', async ({ context, page: host }) => {
+  await host.goto('/');
+  const roomName = 'Sound check ' + Date.now();
+  await host.locator('#room-name').fill(roomName);
+  await start(host, 'Host');
+  const guest = await context.newPage();
+  await guest.goto('/');
+  const room = guest.locator('.room-row').filter({ hasText: roomName });
+  await expect(room).toBeVisible();
+  const audio = await guest.evaluateHandle(async (directoryModule) => {
+    let context: AudioContext | undefined;
+    window.AudioContext = new Proxy(AudioContext, {
+      construct(target, args) {
+        context = Reflect.construct(target, args) as AudioContext;
+        return context;
+      },
+    });
+    // Exercise a pending directory round trip even with the synchronous local adapter.
+    const { LocalRoomDirectory } = await import(directoryModule);
+    const refresh = LocalRoomDirectory.prototype.refreshRooms;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    LocalRoomDirectory.prototype.refreshRooms = async function () {
+      await pending;
+      return refresh.call(this);
+    };
+    return { state: () => context?.state, suspend: () => context!.suspend(), release };
+  }, '/src/rooms/localDirectory.ts');
+  await room.click();
+  expect(await audio.evaluate(a => a.state())).toBeDefined();
+  await audio.evaluate(a => a.release());
+  await expect.poll(() => guest.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length)).toBe(2);
+  await expect.poll(() => audio.evaluate(a => a.state())).toBe('running');
+  await audio.evaluate(a => a.suspend());
+  await expect(guest.locator('body')).toBeFocused();
+  await guest.keyboard.press('ArrowRight');
+  await expect.poll(() => audio.evaluate(a => a.state())).toBe('running');
 });
 
 test('plays the live switch once and seeks over it silently in replay', async ({ page }) => {

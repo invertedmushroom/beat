@@ -160,7 +160,7 @@ M2 supplies live feedback cues through both shipped client modules. M5 adds buil
   * `src/games/platformer/` *(new directory: `index.ts`, `levelSchema.ts`, `levels/`, `physics.ts`, `predictor.ts`, `render.ts`, `platformer.test.ts`)*
   * `src/games/registry.ts` (register `platformer`)
 * **Core Rapier2D & Presentation Features Exercised:**
-  1. **`RAPIER.KinematicCharacterController` (`world.createCharacterController(0.02)`):** Real slopes, auto-stepping stairs, snap-to-ground, wall slides, and coyote-time + jump buffering.
+  1. **`RAPIER.KinematicCharacterController` (`world.createCharacterController(0.02)`):** The shipped rider uses slopes, autostep, snap-to-ground, coyote time and jump buffering. Wall sliding remains a gameplay follow-up.
   2. **`EventQueue` Sensors (`setSensor(true)` + `ActiveEvents.COLLISION_EVENTS`):** Checkpoints, collectible coins/keys, locked doors/switches, bounce pads, hazards/spikes, and level exit portals.
   3. **Kinematic Moving Platforms & One-Way Ledges:** Platform carry velocity inherited cleanly when standing on a moving platform.
   4. **Deterministic Sprites & Animations (`src/assets/spriteAtlas.ts`):** Base locomotion (`idle`, `run`, `jump`, `fall`) + one-shot overlays (`dash`, `land`, `hurt`) computed deterministically from `(snapshot.tick - anim.startTick)`, parallax background layers, and particle bursts driven by `GamePresentationEvent`s (zero `setTimeout` timers; scrubs cleanly in replays).

@@ -82,6 +82,30 @@ function context(senderId = 'host-id', nowMs = 20_000) {
   return { ctx, rooms, peers, signals, sweepRows };
 }
 
+describe('advertising a game setup', () => {
+  const room = {
+    roomId: 'new-room', hostPeerId: 'host-peer', name: 'Ferry', gameId: 'platformer', gameVersion: 2,
+    rulesetId: 'platformer', rulesetHash: 'rules', contentHash: 'content', mapBundleId: 'platformer',
+    playerCount: 1, maxPlayers: 2, transport: 'webrtc', status: 'open', fencingToken: 1n,
+  };
+  const create = directory.createHostedRoom as unknown as (ctx: unknown, args: typeof room) => void;
+
+  it('stores the game ID and version supplied by the host', () => {
+    const state = context();
+    create(state.ctx, room);
+    expect(state.rooms.get(room.roomId)).toMatchObject({ gameId: 'platformer', gameVersion: 2 });
+  });
+
+  it.each([
+    { overrides: { gameId: 'bad/id' }, reason: 'gameId' },
+    { overrides: { gameVersion: 0 }, reason: 'gameVersion' },
+  ])('rejects $overrides before inserting a room', ({ overrides, reason }) => {
+    const state = context();
+    expect(() => create(state.ctx, { ...room, ...overrides })).toThrow(reason);
+    expect(state.rooms.has(room.roomId)).toBe(false);
+  });
+});
+
 describe('autonomous directory expiry and split-brain-safe host migration', () => {
   it('registers an interval sweep that cleans stale and orphan rows without a browser pruning call', () => {
     const state = context();
