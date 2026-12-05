@@ -1,7 +1,7 @@
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SpriteAtlas } from '../../assets/spriteAtlas';
 import { worldToViewport, type CameraState } from '../../render/camera';
-import type { GameClientModule } from '../types';
+import type { GameClientModule, GameRenderOptions } from '../types';
 import { platformer, type PlatformerConfig } from './descriptor';
 import { levelById } from './levels';
 import { ferryX, type Rect, type PlatformerLevel } from './levelSchema';
@@ -100,8 +100,9 @@ function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot) {
 function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
   for (const r of level.solids) quay(c, cam, r);
   for (const r of level.switches) {
+    const pressed = state.switches[r.id] !== undefined;
     block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, '#644b42', '#85663e');
-    block(c, cam, { ...r, y: r.y + (open ? 0.45 : 0.37), width: 1.05, height: 0.16 }, '#b78951', open ? '#a7f3bd' : '#ffc76b');
+    block(c, cam, { ...r, y: r.y + (pressed ? 0.45 : 0.37), width: 1.05, height: 0.16 }, '#b78951', pressed ? '#a7f3bd' : '#ffc76b');
   }
   for (const r of level.doors) {
     const raised = state.switches[r.opensWhen] !== undefined;
@@ -116,9 +117,36 @@ function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: Plat
   portal(c, cam, level.exit, open);
 }
 
-function drawRiders(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, atlas: SpriteAtlas) {
+export function alignRemoteRiderX(
+  playerX: number,
+  support: string,
+  level: PlatformerLevel,
+  switches: Record<string, number>,
+  snapshotTick: number,
+  renderTick: number | undefined,
+): number {
+  if (renderTick === undefined || !support) return playerX;
+  const deck = level.movingPlatforms.find(p => p.id === support);
+  if (!deck) return playerX;
+  const start = switches[deck.startsWhen];
+  return playerX + ferryX(deck, snapshotTick, start) - ferryX(deck, renderTick, start);
+}
+
+function drawRiders(
+  c: Ctx,
+  cam: CameraState,
+  snapshot: EngineSnapshot,
+  state: PlatformerState,
+  level: PlatformerLevel,
+  atlas: SpriteAtlas,
+  options: GameRenderOptions,
+) {
   for (const p of snapshot.players) {
-    const pos = worldToViewport(cam, p.x, p.y);
+    const support = p.playerId !== options.localPlayerId
+      ? state.riders.find(r => r.playerId === p.playerId)?.support ?? ''
+      : '';
+    const x = alignRemoteRiderX(p.x, support, level, state.switches, snapshot.tick, options.renderTick);
+    const pos = worldToViewport(cam, x, p.y);
     const anim = p.anim ?? { clip: 'idle', startTick: 0 };
     if (!atlas.draw(c, anim.clip, snapshot.tick - anim.startTick, pos.x, pos.y, cam.scale * 1.18, cam.scale * 1.48, !!anim.flipX)) {
       c.fillStyle = '#ffbe64'; c.fillRect(pos.x - cam.scale * 0.32, pos.y - cam.scale * 0.67, cam.scale * 0.64, cam.scale * 1.34);
@@ -152,7 +180,7 @@ export function createPlatformerClient(config: PlatformerConfig): GameClientModu
       const level = levelById(state.levelId);
       const open = level.switches.every(s => state.switches[s.id] !== undefined);
       drawLevel(c, cam, level, state, snapshot.tick, open);
-      drawRiders(c, cam, snapshot, atlas);
+      drawRiders(c, cam, snapshot, state, level, atlas, options);
       particles(c, cam, snapshot);
       drawGoal(c, cam, snapshot, open, options.localPlayerId);
     },

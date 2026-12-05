@@ -11,7 +11,9 @@ import type {
   MechanicTraceSnapshot,
   NpcArchetype,
   NpcSpawn,
+  PlayerAimMode,
   PlayerInput,
+  PlayerMovementMode,
   Ruleset,
   RuntimeNpcConfig,
 } from './engine/protocol';
@@ -558,7 +560,7 @@ export class BeatApp {
           window.__BEAT_RENDER_SNAPSHOT__ = renderSnapshot;
         }
         return renderSnapshot;
-      });
+      }, () => this.snapshotSmoother?.remoteRenderTick());
       this.renderer.setGameModule(clientGame, ruleset);
       this.renderer.setEmptyMessage('No room active');
       this.renderer.setLocalPlayer(playerId);
@@ -708,7 +710,8 @@ export class BeatApp {
     const ARRIVAL_RADIUS = 0.4;
 
     const rules = this.ruleset;
-    if (rules?.player.movement.mode === 'platform' && Math.abs(dx) <= ARRIVAL_RADIUS && dy < -0.3) {
+    const movementMode = this.activeControlModes()?.movement;
+    if (movementMode === 'platform' && Math.abs(dx) <= ARRIVAL_RADIUS && dy < -0.3) {
       this.tapMoveTarget = undefined;
       this.consecutiveStuckTicks = 0;
       return { ...input, moveX: 0, moveY: -1 };
@@ -720,7 +723,7 @@ export class BeatApp {
       this.consecutiveStuckTicks = 0;
       return { ...input, moveX: 0, moveY: 0 };
     }
-    if (rules?.player.movement.mode === 'platform') {
+    if (movementMode === 'platform') {
       const isStuckThisFrame = Math.abs(player.vx) < 0.15;
       if (isStuckThisFrame && Math.abs(dx) > ARRIVAL_RADIUS) {
         this.consecutiveStuckTicks += 1;
@@ -734,7 +737,7 @@ export class BeatApp {
       const moveX = Math.abs(dx) > ARRIVAL_RADIUS ? Math.sign(dx) : 0;
       const moveY = shouldJump ? -1 : 0;
       return { ...input, moveX, moveY };
-    } else if (rules?.player.movement.mode === 'tank') {
+    } else if (movementMode === 'tank') {
       const targetAngle = Math.atan2(dy, dx);
       const currentAngle = Math.atan2(player.facingDy, player.facingDx);
       let diff = targetAngle - currentAngle;
@@ -1678,13 +1681,17 @@ export class BeatApp {
    * Surfaced via `data-control-profile` on the app shell so tests and CSS can
    * branch on it; runtime gating lives in {@link applyControlProfile}.
    */
+  private activeControlModes(): { movement: PlayerMovementMode; aim: PlayerAimMode } | undefined {
+    const rules = this.mode === 'idle' ? this.editableRuleset : this.ruleset;
+    if (rules) {
+      return { movement: rules.player.movement.mode, aim: rules.player.aim.mode };
+    }
+    return this.matchSetup ? getGameDescriptor(this.matchSetup.gameId).controlModes : undefined;
+  }
+
   private resolveControlProfileId(): UiProfileId {
     const base = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket);
-    const rules = this.mode === 'idle' ? this.editableRuleset : this.ruleset;
-    const modes = rules ? {
-      movement: rules.player.movement.mode,
-      aim: rules.player.aim.mode,
-    } : this.matchSetup && getGameDescriptor(this.matchSetup.gameId).controlModes;
+    const modes = this.activeControlModes();
     return modes ? adaptProfileToRules(base, modes) : base;
   }
 

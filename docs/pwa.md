@@ -45,10 +45,14 @@ configuration; the build fails rather than silently excluding oversized physics 
 Source maps are not precached.
 
 Only the app root and `index.html` navigations use the cached document. Static inventory
-URLs and cached older `/assets/` files use the shell cache. API calls, ICE credentials,
-cross-origin traffic and `cache: 'no-store'` requests are not runtime cached. Missing
-assets and remote failures retain their network error/status; the worker never substitutes
-application HTML. Cached shell readiness says nothing about remote service availability.
+URLs and cached older `/assets/` files use the shell cache. Hashed game sprite atlases
+(`assets/*.atlas-*.png`) are excluded from the install precache to keep initial installs
+lean: games fall back to geometric rendering if launched offline before first load, and
+online `image/png` atlas fetches are cached on demand into the active release cache. API
+calls, ICE credentials, cross-origin traffic and `cache: 'no-store'` requests are not
+runtime cached. Missing assets and remote failures retain their network error/status; the
+worker never substitutes application HTML. Cached shell readiness says nothing about
+remote service availability.
 
 ## HTTPS on a same-Wi-Fi phone
 

@@ -5,12 +5,14 @@ import { ColliderMetadataRegistry, drainRapierEvents } from '../../engine/rapier
 import { createSeededRng } from '../../engine/prng';
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SnapshotEncoder, SnapshotDecoder } from '../../net/snapshotCodec';
+import { SnapshotSmoother } from '../../net/snapshotSmoothing';
 import { platformer } from './descriptor';
 import { platformerModule } from '.';
 import { floodgate } from './levels/floodgate';
 import { ferryX, validatePlatformerLevel } from './levelSchema';
 import type { PlatformerState } from './state';
 import { createPlatformerPredictor } from './predictor';
+import { alignRemoteRiderX } from './render';
 
 const cleanup: (() => void)[] = [];
 beforeAll(initializeRapier);
@@ -136,4 +138,55 @@ it('draws a predicted rider at their walking offset on the visible deck', async 
     const walking = { ...input, sequence: 2, moveX: 1 };
     expect(predictor.predictLocalPlayer!(p, [input, walking], 1 / 30, s).x).toBeCloseTo(p.x + 6.4 / 30, 2);
   } finally { predictor.destroy(); }
+});
+
+it('aligns interpolated remote ferry riders to the drawn deck and clamps on join or packet loss', () => {
+  const m = match();
+  m.add('keeper', -17.3, 1.8);
+  m.add('rider', -2.35, 2.2);
+  // Advance until the ferry is actively crossing east with rider aboard.
+  let snap = m.advance(104);
+  const smoother = new SnapshotSmoother({ tickRate: platformer.tickRate }, 'keeper');
+  try {
+    let nowMs = 1_000;
+    const stepMs = 1_000 / platformer.tickRate;
+
+    // 1. First frame (history.length === 1): remoteRenderTick clamps to latest.tick (no forward jump).
+    smoother.pushAuthoritative(snap, nowMs);
+    const firstFrame = smoother.render(nowMs)!;
+    const firstState = firstFrame.gameState as PlatformerState;
+    const firstRemote = firstFrame.players.find(p => p.playerId === 'rider')!;
+    expect(smoother.remoteRenderTick()).toBe(firstFrame.tick);
+    expect(alignRemoteRiderX(firstRemote.x, firstState.riders[1].support, floodgate, firstState.switches, firstFrame.tick, smoother.remoteRenderTick()))
+      .toBeCloseTo(firstRemote.x, 4);
+
+    // 2. Steady-state interpolation: renderTick lags latest.tick by ~2 ticks while ferry moves east.
+    for (let i = 0; i < 6; i++) {
+      nowMs += stepMs;
+      snap = m.advance(1);
+      smoother.pushAuthoritative(snap, nowMs);
+    }
+    const midFrame = smoother.render(nowMs + stepMs * 0.4)!;
+    const midState = midFrame.gameState as PlatformerState;
+    const authRemote = snap.players.find(p => p.playerId === 'rider')!;
+    const interpRemote = midFrame.players.find(p => p.playerId === 'rider')!;
+    const rt = smoother.remoteRenderTick()!;
+    expect(rt).toBeLessThan(midFrame.tick);
+    // Raw interpolated x trails the drawn deck at midFrame.tick.
+    expect(interpRemote.x).toBeLessThan(authRemote.x - 0.05);
+    // Shifted remote x locks right onto the authoritative deck position at midFrame.tick.
+    expect(alignRemoteRiderX(interpRemote.x, midState.riders[1].support, floodgate, midState.switches, midFrame.tick, rt))
+      .toBeCloseTo(authRemote.x, 2);
+    // Replay / no renderTick leaves position untouched.
+    expect(alignRemoteRiderX(interpRemote.x, midState.riders[1].support, floodgate, midState.switches, midFrame.tick, undefined))
+      .toBe(interpRemote.x);
+
+    // 3. Packet-loss hold (renderTick runs past latest.tick): remoteRenderTick clamps to latest.tick (no backward slide).
+    const stallFrame = smoother.render(nowMs + stepMs * 8)!;
+    const stallState = stallFrame.gameState as PlatformerState;
+    const stallRemote = stallFrame.players.find(p => p.playerId === 'rider')!;
+    expect(smoother.remoteRenderTick()).toBe(stallFrame.tick);
+    expect(alignRemoteRiderX(stallRemote.x, stallState.riders[1].support, floodgate, stallState.switches, stallFrame.tick, smoother.remoteRenderTick()))
+      .toBeCloseTo(authRemote.x, 2);
+  } finally { smoother.destroy(); }
 });

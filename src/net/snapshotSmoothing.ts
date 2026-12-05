@@ -355,6 +355,22 @@ export class SnapshotSmoother {
     return this.renderTick;
   }
 
+  /** Effective tick sampled for remote players on the latest render(), clamped to buffered history. */
+  remoteRenderTick(): number | undefined {
+    if (!this.latest || this.renderTick === undefined) return undefined;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const [playerId, history] of this.playerHistory) {
+      if (playerId === this.localPlayerId || history.length <= 1) continue;
+      if (history[0].tick < oldest) oldest = history[0].tick;
+    }
+    if (!Number.isFinite(oldest)) return this.latest.tick;
+    const extrapolatesRemotes = Boolean(this.customPredictor?.predictRemotePlayer || this.collisionPrediction);
+    const upper = extrapolatesRemotes
+      ? this.latest.tick + MAX_EXTRAPOLATION_SECONDS * this.config.tickRate
+      : this.latest.tick;
+    return clamp(this.renderTick, oldest, upper);
+  }
+
   stats(): SnapshotSmoothingStats {
     return {
       predictionErrorEwma: this.predictionErrorEwma,

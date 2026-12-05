@@ -35,6 +35,7 @@ export class CanvasRenderer {
   private localPlayerId?: string;
   private emptyMessage = 'No room active';
   private snapshotProvider?: () => EngineSnapshot | undefined;
+  private renderTickProvider?: () => number | undefined;
   private cameraZoom = 1;
   private cameraSpec: GameCameraSpec = { mode: 'fit-world' };
   private cameraFollowPos?: Vec2;
@@ -92,8 +93,12 @@ export class CanvasRenderer {
     this.emptyMessage = message;
   }
 
-  setSnapshotProvider(provider: (() => EngineSnapshot | undefined) | undefined): void {
+  setSnapshotProvider(
+    provider: (() => EngineSnapshot | undefined) | undefined,
+    renderTickProvider?: () => number | undefined,
+  ): void {
     this.snapshotProvider = provider;
+    this.renderTickProvider = provider ? renderTickProvider : undefined;
   }
 
   /**
@@ -215,6 +220,7 @@ export class CanvasRenderer {
       ruleset: this.ruleset,
       aimGhost: this.aimGhost,
       predictionGhost: this.predictionGhost,
+      renderTick: this.renderTickProvider?.(),
     });
 
     this.ctx.font = '12px ui-monospace, monospace';

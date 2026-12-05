@@ -111,6 +111,8 @@ export interface GameRenderOptions {
   readonly ruleset?: Ruleset;
   readonly aimGhost?: Vec2;
   readonly predictionGhost?: { readonly playerId: string; readonly x: number; readonly y: number };
+  /** Effective remote interpolation tick on smoothed network clients; omitted in solo/host/replay. */
+  readonly renderTick?: number;
 }
 
 /** Optional per-game client movement/physics predictor consumed by SnapshotSmoother. */

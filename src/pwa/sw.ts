@@ -47,8 +47,9 @@ async function cachedAsset(url: string): Promise<Response> {
     if (cached) return cached;
   }
   const response = await fetch(url);
-  const assetPath = url.slice(new URL('assets/', scope).href.length);
-  if (/^[\w-]+\.atlas-[\w-]+\.png$/.test(assetPath) && response.ok && response.headers.get('Content-Type')?.startsWith('image/png')) {
+  const assetsPrefix = new URL('assets/', scope).href;
+  if (url.startsWith(assetsPrefix) && /^[\w-]+\.atlas-[\w-]+\.png$/.test(url.slice(assetsPrefix.length))
+      && response.ok && response.headers.get('Content-Type')?.startsWith('image/png')) {
     await current.put(url, response.clone()).catch(() => undefined);
   }
   return response;
