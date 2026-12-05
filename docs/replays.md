@@ -30,7 +30,7 @@ All archive integers use little-endian order. Embedded snapshot packets retain t
 | --- | --- |
 | Magic | Eight UTF-8 bytes: `BEATRPL1` |
 | Metadata length | `u32`, at most 1 MiB |
-| Metadata | UTF-8 JSON: version, validated ruleset, source mode, recording timestamp, optional local player ID |
+| Metadata | UTF-8 JSON containing the archive version, validated match setup, source mode, recording timestamp, and optional local player ID. The setup selects the game version and its config. Older archives carry an implicit Arena Classic ruleset. |
 | Frame flags | `u8`: bit 0 checkpoint, bit 1 diagnostics, bit 2 aligned prediction |
 | Tick and packet count | `u32`, `u16` |
 | Optional diagnostics | Pending inputs `u16`, prediction error `f64`, correction count `u32` |

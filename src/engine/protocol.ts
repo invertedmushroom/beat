@@ -772,11 +772,11 @@ export type CheckpointConstraint = {
   lifetimeTicks: number;
 };
 
-export type EngineCheckpoint = {
+export type MatchConfigSource = { setup: GameSetup; ruleset?: Ruleset } | { ruleset: Ruleset; setup?: undefined };
+
+export type EngineCheckpoint = MatchConfigSource & {
   version: 1;
   tick: number;
-  ruleset: Ruleset;
-  setup?: GameSetup;
   rngState?: number;
   snapshot: EngineSnapshot;
   projectiles?: CheckpointProjectile[];
@@ -787,7 +787,7 @@ export type EngineCheckpoint = {
 };
 
 export type EngineCommand =
-  | { type: 'init'; ruleset: Ruleset; seed: number; setup?: GameSetup }
+  | ({ type: 'init'; seed: number } & MatchConfigSource)
   | { type: 'export-checkpoint' }
   | { type: 'restore-checkpoint'; checkpoint: EngineCheckpoint; localPlayerId?: string }
   | { type: 'add-player'; player: PlayerSpawn }
@@ -800,7 +800,7 @@ export type EngineCommand =
   | { type: 'stop' };
 
 export type EngineEvent =
-  | { type: 'ready'; ruleset: Ruleset }
+  | { type: 'ready'; setup: GameSetup; ruleset?: Ruleset }
   | { type: 'checkpoint'; checkpoint: EngineCheckpoint }
   | { type: 'checkpoint-error'; message: string }
   | { type: 'timing'; timing: EngineTickTiming }

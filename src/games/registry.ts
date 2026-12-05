@@ -80,6 +80,25 @@ export function resolveSetupOrLegacyRuleset(setupRaw: unknown, legacyRulesetRaw:
   };
 }
 
+/** Normalize wire/file data once. Older Arena archives carried their config under "ruleset". */
+export function readMatchSetup(rawSetup: unknown, rawRuleset: unknown): { setup: GameSetup; ruleset?: Ruleset } {
+  const setup = resolveSetupOrLegacyRuleset(rawSetup, rawRuleset);
+  if (setup.gameId === ARENA_CLASSIC_GAME_ID) {
+    const ruleset = setup.config as Ruleset; // Validated by arenaClassicDescriptor above.
+    if (rawSetup !== undefined && rawRuleset !== undefined &&
+        stableJson(arenaClassicDescriptor.validateConfig(rawRuleset)) !== stableJson(ruleset)) {
+      throw new Error('Arena Classic setup conflicts with ruleset');
+    }
+    return { setup, ruleset };
+  }
+  return { setup };
+}
+
+export function resolveSetupTickRate(setup: GameSetup): number {
+  const game = getGameDescriptor(setup.gameId, setup.version);
+  return game.resolveTickRate?.(setup.config) ?? game.tickRate;
+}
+
 export function resolveSetupWorldBounds(setup: GameSetup): WorldBounds {
   const descriptor = getGameDescriptor(setup.gameId, setup.version);
   return descriptor.resolveWorldBounds(setup.config);

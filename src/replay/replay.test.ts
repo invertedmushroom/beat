@@ -99,7 +99,7 @@ describe('bounded replay archives', () => {
     for (let tick = 1; tick <= 120; tick++) recorder.record(snapshot(tick));
     const clip = recorder.clip()!;
     expect(clip.frames).toHaveLength(30);
-    expect(clip.metadata.ruleset.name).toBe(rules.name);
+    expect(clip.metadata.ruleset?.name).toBe(rules.name);
     expect(clip.frames[0].packets[0]).toEqual(first);
     expect(parseReplay(serializeReplay(clip).buffer).frames).toHaveLength(30);
   });

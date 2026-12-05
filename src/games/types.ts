@@ -77,38 +77,30 @@ export interface GameDescriptor<TConfig = unknown> {
 export interface GameInitContext<TConfig = unknown> {
   readonly rapier: typeof RAPIER;
   readonly world: RAPIER.World;
-  readonly eventQueue: RAPIER.EventQueue;
+  notice(message: string): void;
   readonly colliders: ColliderRegistry;
   readonly rng: SeededRng;
   readonly config: TConfig;
   readonly tickRate: number;
 }
 
-export interface GameStepContext<TState = unknown> {
-  readonly tick: number;
-  readonly dt: number;
-  readonly world: RAPIER.World;
-  readonly colliders: ColliderRegistry;
-  readonly rng: SeededRng;
-  readonly state: TState;
+/** One match. Input commands arrive in order, including multiple edge events between ticks. */
+export interface GameSimulation {
+  addPlayer(player: PlayerSpawn): void;
+  removePlayer(playerId: string): void;
+  submitInput(playerId: string, input: PlayerInput): void;
+  beforePhysics?(): void;
+  step(events: GameRapierEvents): void;
+  readSnapshot(): EngineSnapshot;
+  exportCheckpoint?(): EngineCheckpoint;
+  setPlayerLatency?(playerId: string, rttMs: number): void;
+  resetObjectives?(): void;
+  clearTrace?(): void;
 }
 
-export interface GameReadContext<TState = unknown> {
-  readonly tick: number;
-  readonly nowMs: number;
-  readonly rng: SeededRng;
-  readonly state: TState;
-}
-
-/** Worker-side authoritative game module. */
-export interface GameModule<TState = unknown, TConfig = Record<string, unknown>> extends GameDescriptor<TConfig> {
-  init(ctx: GameInitContext<TConfig>): TState;
-  onPlayerJoin(ctx: GameStepContext<TState>, spawn: PlayerSpawn): void;
-  onPlayerLeave(ctx: GameStepContext<TState>, playerId: string): void;
-  step(ctx: GameStepContext<TState>, inputs: ReadonlyMap<string, PlayerInput>, events: GameRapierEvents): void;
-  readSnapshot(ctx: GameReadContext<TState>): EngineSnapshot;
-  checkpointFromSnapshot(snapshot: EngineSnapshot, config: TConfig): EngineCheckpoint;
-  restoreCheckpoint(ctx: GameInitContext<TConfig>, checkpoint: EngineCheckpoint, localPlayerId?: string): TState;
+export interface GameModule<TConfig = unknown> extends GameDescriptor<TConfig> {
+  init(ctx: GameInitContext<TConfig>): GameSimulation;
+  restoreCheckpoint(ctx: GameInitContext<TConfig>, checkpoint: EngineCheckpoint, localPlayerId?: string): GameSimulation;
 }
 
 export interface GameRenderOptions {

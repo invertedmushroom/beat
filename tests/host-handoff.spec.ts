@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { hashGameSetup } from '../src/games/registry';
 import { parseReplay } from '../src/replay/archive';
 import { ReplayPlayer } from '../src/replay/player';
 
@@ -26,6 +27,7 @@ test('host passes a running match from Menu and frees their seat', async ({ brow
       await expect.poll(() => roster(page)).toContainEqual([name, expect.any(String)]);
     }
     await expect.poll(() => roster(alice)).toHaveLength(3);
+    const advertised = await host.locator('#hash-line').innerText();
     const remaining = (await roster(alice))!.filter(([name]) => name !== 'Original');
     await host.getByRole('button', { name: 'Menu' }).click();
     await host.getByRole('button', { name: 'Leave and pass hosting' }).click();
@@ -47,6 +49,8 @@ test('host passes a running match from Menu and frees their seat', async ({ brow
     await successor.locator('#export-live-replay').click();
     const download = await downloadEvent;
     const clip = parseReplay(Uint8Array.from(await readFile((await download.path())!)).buffer);
+    expect(clip.metadata.setup).toEqual({ gameId: 'arena-classic', version: 1, config: clip.metadata.ruleset });
+    expect(advertised).toContain(`content ${(await hashGameSetup(clip.metadata.setup!)).slice(0, 12)}`);
     const replay = new ReplayPlayer(clip);
     replay.seek(clip.durationMs);
     expect(replay.frame(0).snapshot.players.some(p => p.displayName === 'Original')).toBe(false);

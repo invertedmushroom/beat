@@ -11,7 +11,7 @@ import { SnapshotDecoder, SnapshotEncoder } from '../net/snapshotCodec';
 import { SnapshotSmoother } from '../net/snapshotSmoothing';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../replay/archive';
 import { ReplayPlayer } from '../replay/player';
-import { ARENA_CLASSIC_GAME_ID, arenaClassicDescriptor, createArenaClassicSetup } from './arenaClassic/descriptor';
+import { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup } from './arenaClassic/descriptor';
 import { createGameClientModule, hashGameSetup, registerGame, resolveGameSetup, resolveSetupOrLegacyRuleset } from './registry';
 import type { ClientPredictor } from './types';
 
@@ -205,10 +205,13 @@ describe('Milestone M3: Rapier EventQueue, PRNG handoff, and GameModule seam', (
       mapBundleId: rules.mapBundleId, playerCount: 1, maxPlayers: 4, transport: 'webrtc' as const, status: 'open' as const,
       createdAt: 1, lastHeartbeat: 1,
     };
-    const validWelcome = decodeHostMessage(encodeMessage({
+    const wire = encodeMessage({
       type: 'welcome', playerId: 'p1', room, ruleset: rules, setup, snapshotWireVersion: SNAPSHOT_WIRE_VERSION,
-    }));
+    });
+    const validWelcome = decodeHostMessage(wire);
     expect(validWelcome?.type).toBe('welcome');
+    expect(JSON.parse(wire)).not.toHaveProperty('ruleset');
+    expect(decodeHostMessage(JSON.stringify({ ...JSON.parse(wire), ruleset: { ...rules, name: 'Conflicting rules' } }))).toBeUndefined();
     const badWelcome = decodeHostMessage(JSON.stringify({
       type: 'welcome', playerId: 'p1', room, ruleset: rules,
       setup: { gameId: 'nonexistent', version: 1, config: {} },
@@ -231,21 +234,36 @@ describe('Milestone M3: Rapier EventQueue, PRNG handoff, and GameModule seam', (
     expect(replaySnapshot.events?.[0]).toMatchObject({ id: 1, tick: 1, kind: 'dash' });
   });
 
-  it('uses the game tick rate and world bounds for replay playback, backward seeks and prediction ghosts', () => {
-    const rules = createDefaultRuleset();
+  it('joins and replays a level-only game using its own tick rate and world bounds', () => {
     const id = 'wide-replay-test';
     const bounds = { width: 200, height: 100 };
     const tickRate = 60;
-    registerGame({ ...arenaClassicDescriptor, id, resolveWorldBounds: () => bounds, resolveTickRate: () => tickRate },
+    const config = { levelId: 'bridge' };
+    registerGame({
+      id, name: 'Bridge', version: 1, tickRate, maxPlayers: 4, worldBounds: bounds, camera: { mode: 'fit-world' },
+      createDefaultConfig: () => config, resolveWorldBounds: () => bounds,
+      validateConfig(raw) {
+        if (!raw || typeof raw !== 'object' || !('levelId' in raw) || raw.levelId !== 'bridge') throw new Error('Unknown level');
+        return { levelId: raw.levelId };
+      },
+    },
       () => ({ id, version: 1, camera: { mode: 'fit-world' }, worldBounds: bounds, render() {} }));
-    const setup = resolveGameSetup({ gameId: id, version: 1, config: rules });
-    const recorder = new ReplayRecorder({ version: 1, ruleset: rules, setup, source: 'client', localPlayerId: 'p1', recordedAt: 0 });
+    const setup = resolveGameSetup({ gameId: id, version: 1, config });
+    const welcome = encodeMessage({ type: 'welcome', setup, playerId: 'p1', snapshotWireVersion: SNAPSHOT_WIRE_VERSION,
+      room: { roomId: 'r1', hostPeerId: 'h1', name: 'Bridge', rulesetId: id, rulesetHash: '', contentHash: 'hash',
+        mapBundleId: 'bridge', playerCount: 1, maxPlayers: 4, transport: 'webrtc', status: 'open', createdAt: 1, lastHeartbeat: 1 } });
+    expect(JSON.parse(welcome)).not.toHaveProperty('ruleset');
+    expect(decodeHostMessage(welcome)).toMatchObject({ type: 'welcome', setup });
+    const recorder = new ReplayRecorder({ version: 1, setup, source: 'client', localPlayerId: 'p1', recordedAt: 0 });
+    expect(() => recorder.record(makeSnapshot(1, id))).toThrow(/game/);
     for (const tick of [1, 3, 5, 7]) {
-      recorder.record(makeSnapshot(tick, rules.id, { gameId: id, players: [makePlayer('p1', 60 + tick, 30)] }), {
+      recorder.record(makeSnapshot(tick, id, { gameId: id, players: [makePlayer('p1', 60 + tick, 30)] }), {
         predictedPosition: { x: 65 + tick, y: 30 }, pendingInputs: 1, predictionError: 1, snapCorrections: 0,
       });
     }
     const clip = parseReplay(serializeReplay(recorder.clip()!).buffer);
+    expect(clip.metadata.setup).toEqual(setup);
+    expect(clip.metadata.ruleset).toBeUndefined();
     expect(clip.durationMs).toBe(100);
     const replay = new ReplayPlayer(clip);
     replay.seek(50);

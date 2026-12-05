@@ -1,4 +1,5 @@
-import type { EngineSnapshot, Ruleset } from '../engine/protocol';
+import type { GameSetup } from '../games/types';
+import type { EngineSnapshot } from '../engine/protocol';
 import type { AlignedPrediction, SnapshotSmoothingStats } from '../net/snapshotSmoothing';
 import { MAX_REPLAY_FILE_BYTES, parseReplay, ReplayRecorder, serializeReplay, type ReplayClip, type ReplaySource } from '../replay/archive';
 import { ReplayPlayer, type ReplayView } from '../replay/player';
@@ -22,8 +23,8 @@ export class ReplayFeature {
   private recorder?: ReplayRecorder;
   private retained?: ReplayClip;
   private player?: ReplayPlayer;
-  private rules?: Ruleset;
-  private rulesJson = '';
+  private setup?: GameSetup;
+  private setupJson = '';
   private recorded = false;
   private recordingFailed = false;
   private generation = 0;
@@ -72,20 +73,20 @@ export class ReplayFeature {
     this.syncButtons();
   }
 
-  capture(rules: Ruleset, source: ReplaySource, snapshot: EngineSnapshot, localPlayerId?: string, stats?: SnapshotSmoothingStats, prediction?: AlignedPrediction): void {
+  capture(setup: GameSetup, source: ReplaySource, snapshot: EngineSnapshot, localPlayerId?: string, stats?: SnapshotSmoothingStats, prediction?: AlignedPrediction): void {
     if (this.destroyed || this.recordingFailed) return;
     try {
-      const rulesChanged = rules !== this.rules && JSON.stringify(rules) !== this.rulesJson;
+      const setupChanged = setup !== this.setup && JSON.stringify(setup) !== this.setupJson;
       // Promotion changes the recording role within the same match.
-      if (!this.recorder || rulesChanged) {
+      if (!this.recorder || setupChanged) {
         this.generation++;
         this.retained = undefined;
         this.notice = undefined;
-        this.rulesJson = JSON.stringify(rules);
+        this.setupJson = JSON.stringify(setup);
         this.recorded = false;
-        this.recorder = new ReplayRecorder({ version: 1, ruleset: rules, source, localPlayerId, recordedAt: Date.now() });
+        this.recorder = new ReplayRecorder({ version: 1, setup, source, localPlayerId, recordedAt: Date.now() });
       }
-      this.rules = rules;
+      this.setup = setup;
       this.recorded = this.recorder.record(snapshot, source === 'client' && stats ? {
         pendingInputs: stats.pendingInputs, predictionError: stats.predictionErrorEwma, snapCorrections: stats.snapCorrections,
         predictedPosition: prediction?.tick === snapshot.tick ? { x: prediction.x, y: prediction.y } : undefined,
@@ -107,7 +108,7 @@ export class ReplayFeature {
     if (this.recorder) this.retained = this.recorder.clip() ?? this.retained;
     this.recorder = undefined;
     this.recordingFailed = false;
-    this.rules = undefined;
+    this.setup = undefined;
     this.player = undefined;
     this.controls.hidden = true;
     this.file.value = '';

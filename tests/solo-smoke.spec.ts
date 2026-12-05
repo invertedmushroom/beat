@@ -650,7 +650,7 @@ test('mechanics status combo is visible in multiplayer combat', async ({ context
     });
     return `${JSON.stringify(rules, null, 2)}\n`;
   });
-  await host.locator('#rules-json').fill(patchedRules);
+  await loadRulesFixture(host, patchedRules);
   await applyAndCloseWorkbench(host);
   await host.getByRole('button', { name: 'Host' }).click();
   await expect.poll(async () => host.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
@@ -689,7 +689,7 @@ test('host and client both see configured session NPCs without changing room pla
     rules.npcs.sessionSpawns = [{ id: 'session-dummy', archetypeId: 'training-dummy', x: 0, y: 4 }];
     return `${JSON.stringify(rules, null, 2)}\n`;
   });
-  await host.locator('#rules-json').fill(patchedRules);
+  await loadRulesFixture(host, patchedRules);
   await applyAndCloseWorkbench(host);
   await host.getByRole('button', { name: 'Host' }).click();
   await expect.poll(async () => host.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(2);
@@ -749,7 +749,7 @@ test('authored effects are visible in multiplayer combat', async ({ context, pag
     });
     return `${JSON.stringify(rules, null, 2)}\n`;
   });
-  await host.locator('#rules-json').fill(patchedRules);
+  await loadRulesFixture(host, patchedRules);
   await applyAndCloseWorkbench(host);
   await host.getByRole('button', { name: 'Host' }).click();
   await expect.poll(async () => host.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
@@ -1022,6 +1022,13 @@ async function applyAndCloseWorkbench(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Apply' }).click();
   await page.getByRole('button', { name: 'Menu' }).click();
   await expect(page.locator('#menu-view')).toBeVisible();
+}
+
+async function loadRulesFixture(page: Page, json: string): Promise<void> {
+  await page.locator('#rules-json').evaluate((node, value) => {
+    (node as HTMLTextAreaElement).value = value;
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+  }, json);
 }
 
 async function usePreset(page: Page, name: string): Promise<void> {

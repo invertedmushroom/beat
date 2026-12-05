@@ -1,3 +1,5 @@
+import { createArenaClassicSetup, createGameClientModule, getGameDescriptor, hashGameSetup, resolveSetupTickRate } from './games/registry';
+import type { GameSetup } from './games/types';
 import { createDefaultRuleset, defaultObjectiveForKind } from './engine/defaultRules';
 import { promotionRoster } from './net/promotionRoster';
 import { EngineClient } from './engine/EngineClient';
@@ -176,6 +178,7 @@ export class BeatApp {
   private migrationCoordinator?: HostMigrationCoordinator;
   private localPlayerId?: string;
   private ruleset?: Ruleset;
+  private matchSetup?: GameSetup;
   private unsubscribeRooms?: () => void;
   private unsubscribeInput?: () => void;
   private unsubscribeSnapshot?: () => void;
@@ -382,19 +385,21 @@ export class BeatApp {
     }
     this.stopActiveMode();
     this.mode = 'host';
-    this.ruleset = selectedRuleset;
+    const setup = createArenaClassicSetup(selectedRuleset);
+    this.matchSetup = setup;
+    this.ruleset = setup.config;
     this.applyUiPreferences();
-    const rulesetHash = await hashRuleset(this.ruleset);
+    const [rulesetHash, contentHash] = await Promise.all([hashRuleset(this.ruleset), hashGameSetup(setup)]);
     const hostPlayerId = createId('player');
     this.localPlayerId = hostPlayerId;
-    this.renderer.setRuleset(this.ruleset);
+    this.renderer.setGameModule(createGameClientModule(setup), this.ruleset);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(hostPlayerId);
     this.showArena();
 
     this.engine = new EngineClient();
     this.engine.onNotice((message) => this.log(message));
-    await this.engine.init(this.ruleset);
+    await this.engine.init(setup);
     this.engine.addPlayer({
       playerId: hostPlayerId,
       peerId: this.peerId,
@@ -416,7 +421,7 @@ export class BeatApp {
       rulesetId: this.ruleset.id,
       rulesetName: this.ruleset.name,
       rulesetHash,
-      contentHash: this.ruleset.contentHash,
+      contentHash,
       mapBundleId: this.ruleset.mapBundleId,
       playerCount: 1,
       maxPlayers: this.ruleset.maxPlayers,
@@ -430,7 +435,7 @@ export class BeatApp {
       directory: this.directory,
       engine: this.engine,
       room,
-      ruleset: this.ruleset,
+      setup,
       hostPeerId: this.peerId,
       hostPlayerId,
       fencingToken: 1,
@@ -444,7 +449,7 @@ export class BeatApp {
     });
     await this.hostSession.start();
     this.startMigrationCoordinator(room, true);
-    this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(this.ruleset.contentHash)}`;
+    this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(contentHash)}`;
     this.setStatus(`hosting: ${room.name}`);
     this.log(`room open: ${room.roomId}`);
   }
@@ -456,18 +461,20 @@ export class BeatApp {
     }
     this.stopActiveMode();
     this.mode = lab ? 'lab' : 'solo';
-    this.ruleset = selectedRuleset;
+    const setup = createArenaClassicSetup(selectedRuleset);
+    this.matchSetup = setup;
+    this.ruleset = setup.config;
     this.applyUiPreferences();
-    const rulesetHash = await hashRuleset(this.ruleset);
+    const [rulesetHash, contentHash] = await Promise.all([hashRuleset(this.ruleset), hashGameSetup(setup)]);
     const playerId = createId('player');
     this.localPlayerId = playerId;
-    this.renderer.setRuleset(this.ruleset);
+    this.renderer.setGameModule(createGameClientModule(setup), this.ruleset);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(playerId);
     this.showArena();
     this.engine = new EngineClient();
     this.engine.onNotice((message) => this.log(message));
-    await this.engine.init(this.ruleset);
+    await this.engine.init(setup);
     this.engine.addPlayer({
       playerId,
       displayName: this.displayName(),
@@ -486,7 +493,7 @@ export class BeatApp {
     this.unsubscribeSnapshot = this.engine.onSnapshot((snapshot) => {
       this.consumeSnapshot(snapshot, lab ? 'lab: test bench' : 'solo: browser worker authority');
     });
-    this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(this.ruleset.contentHash)}`;
+    this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(contentHash)}`;
     this.setStatus(lab ? 'lab: test bench' : 'solo: browser worker authority');
   }
 
@@ -520,17 +527,21 @@ export class BeatApp {
       displayName: this.displayName(),
     });
     this.clientSession.onLog((message) => this.log(message));
-    this.clientSession.onDisconnect(() => {
-      this.log('host disconnected');
+    this.clientSession.onDisconnect(reason => {
+      this.log(reason ?? 'host disconnected');
       this.stopActiveMode();
+      if (reason) this.setStatus(reason);
     });
-    this.clientSession.onWelcome((playerId, joinedRoom, ruleset) => {
+    this.clientSession.onWelcome((playerId, joinedRoom, ruleset, setup) => {
+      this.matchSetup = setup;
+      const clientGame = createGameClientModule(setup);
       this.localPlayerId = playerId;
       this.ruleset = ruleset;
-      this.input.start(ruleset.tickRate);
+      const tickRate = resolveSetupTickRate(setup);
+      this.input.start(tickRate);
       this.applyUiPreferences();
       this.snapshotSmoother?.destroy();
-      this.snapshotSmoother = new SnapshotSmoother(ruleset, playerId);
+      this.snapshotSmoother = SnapshotSmoother.forGame(ruleset ?? { tickRate }, playerId, clientGame);
       this.renderer.setSnapshotProvider(() => {
         const renderSnapshot = this.snapshotSmoother?.render(performance.now(), this.clientSession?.pendingInputs() ?? []);
         this.smoothingStats = this.snapshotSmoother?.stats();
@@ -539,7 +550,7 @@ export class BeatApp {
         }
         return renderSnapshot;
       });
-      this.renderer.setRuleset(ruleset);
+      this.renderer.setGameModule(clientGame, ruleset);
       this.renderer.setEmptyMessage('No room active');
       this.renderer.setLocalPlayer(playerId);
       this.hashLine.textContent = `rules ${shortHash(joinedRoom.rulesetHash)} · content ${shortHash(joinedRoom.contentHash)}`;
@@ -819,9 +830,9 @@ export class BeatApp {
 
   private async promoteClientToHost(room: RoomInfo): Promise<void> {
     const snap = this.snapshotSmoother?.latestAuthoritative();
-    const ruleset = this.ruleset;
     const localPlayerId = this.localPlayerId;
-    if (!snap || !ruleset || !localPlayerId || this.mode !== 'client') {
+    const setup = this.matchSetup;
+    if (!snap || !setup || !localPlayerId || this.mode !== 'client') {
       return;
     }
     const { snapshot, restoredPeerPlayers, restoredPlayerSequences } = promotionRoster(snap, this.peerId, localPlayerId, room.departedHostPeerId);
@@ -837,7 +848,7 @@ export class BeatApp {
     this.engine = engine;
     engine.onNotice((message) => this.log(message));
     await engine.restoreCheckpoint(
-      { version: 1, tick: snapshot.tick, ruleset, snapshot },
+      { version: 1, tick: snapshot.tick, setup, snapshot },
       localPlayerId,
     );
     if (this.engine !== engine) return;
@@ -850,7 +861,7 @@ export class BeatApp {
       directory: this.directory,
       engine: this.engine,
       room: { ...room, hostPeerId: this.peerId },
-      ruleset,
+      setup,
       hostPeerId: this.peerId,
       hostPlayerId: localPlayerId,
       fencingToken: room.fencingToken ?? 1,
@@ -963,6 +974,7 @@ export class BeatApp {
     this.engine = undefined;
     this.localPlayerId = undefined;
     this.ruleset = undefined;
+    this.matchSetup = undefined;
     this.lastSnapshot = undefined;
     this.snapshotSmoother?.destroy();
     this.snapshotSmoother = undefined;
@@ -1849,8 +1861,8 @@ export class BeatApp {
     const presentationSnapshot =
       this.mode === 'client' ? (this.snapshotSmoother?.render(performance.now(), this.clientSession?.pendingInputs() ?? []) ?? snapshot) : snapshot;
     if (this.snapshotSmoother) this.smoothingStats = this.snapshotSmoother.stats();
-    if (this.ruleset && this.mode !== 'idle' && this.mode !== 'replay') {
-      this.replays.capture(this.ruleset, this.mode, snapshot, this.localPlayerId, this.smoothingStats, this.snapshotSmoother?.predictionAtTick(snapshot.tick));
+    if (this.matchSetup && this.mode !== 'idle' && this.mode !== 'replay') {
+      this.replays.capture(this.matchSetup, this.mode, snapshot, this.localPlayerId, this.smoothingStats, this.snapshotSmoother?.predictionAtTick(snapshot.tick));
     }
     this.lastSnapshot = presentationSnapshot;
     window.__BEAT_SNAPSHOT__ = presentationSnapshot;
@@ -1873,13 +1885,14 @@ export class BeatApp {
     this.mode = 'replay';
     this.ruleset = clip.metadata.ruleset;
     this.replays.play(clip);
-    this.renderer.setRuleset(this.ruleset);
+    this.matchSetup = clip.metadata.setup ?? createArenaClassicSetup(clip.metadata.ruleset);
+    this.renderer.setGameModule(createGameClientModule(this.matchSetup), this.ruleset);
     this.renderer.setLocalPlayer(clip.metadata.localPlayerId);
     this.showArena();
     this.input.stop();
     this.input.reset(false);
     this.arenaView.classList.add('is-replay');
-    this.hashLine.textContent = clip.metadata.ruleset.name;
+    this.hashLine.textContent = this.ruleset?.name ?? getGameDescriptor(this.matchSetup.gameId, this.matchSetup.version).name;
     this.renderer.setSnapshotProvider(() => {
       const view = this.replays.render(performance.now());
       if (!view) return undefined;
@@ -2116,7 +2129,7 @@ export class BeatApp {
     this.menuView.hidden = true;
     this.workbenchView.hidden = true;
     this.arenaView.hidden = false;
-    if (this.ruleset) this.input.start(this.ruleset.tickRate);
+    if (this.matchSetup) this.input.start(resolveSetupTickRate(this.matchSetup));
     this.syncLabControls();
     this.syncFullscreenButton();
     requestAnimationFrame(() => this.renderer.resizeNow());

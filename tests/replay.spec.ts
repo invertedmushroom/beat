@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createDefaultRuleset } from '../src/engine/defaultRules';
 import type { EngineSnapshot } from '../src/engine/protocol';
-import { parseReplay, ReplayRecorder, serializeReplay } from '../src/replay/archive';
+import { parseReplay, ReplayRecorder, replayTickRate, serializeReplay } from '../src/replay/archive';
 
 test('client recordings retain aligned ghosts and show a predicted dash before delayed input reaches the host', async ({ page: host, context }, testInfo) => {
   await host.goto('/');
@@ -53,11 +53,12 @@ test('client recordings retain aligned ghosts and show a predicted dash before d
   await client.locator('#export-live-replay').click();
   const download = await downloadEvent;
   const clip = parseReplay(Uint8Array.from(await readFile((await download.path())!)).buffer);
+  expect(clip.metadata.setup).toEqual({ gameId: 'arena-classic', version: 1, config: clip.metadata.ruleset });
   const index = clip.frames.findIndex((frame, i) => frame.diagnostics?.predictedPosition && clip.frames[i + 1]?.diagnostics?.predictedPosition);
   expect(index).toBeGreaterThanOrEqual(0);
   await client.getByRole('button', { name: 'Menu', exact: true }).click();
   await client.locator('#watch-replay').click();
-  await client.locator('#replay-timeline').fill(String(Math.ceil((clip.frames[index].tick - clip.frames[0].tick) / clip.metadata.ruleset.tickRate * 1000)));
+  await client.locator('#replay-timeline').fill(String(Math.ceil((clip.frames[index].tick - clip.frames[0].tick) / replayTickRate(clip.metadata) * 1000)));
   await expect(client.locator('#replay-details')).toContainText('Aligned error:');
   await expect(client.getByLabel('Prediction ghost')).toBeEnabled();
   const strokes = () => client.evaluate(() => (window as unknown as { ghostTest: { ghostStrokes: number } }).ghostTest.ghostStrokes);

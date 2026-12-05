@@ -61,7 +61,7 @@ The host:
 
 Control messages are JSON-serialized and include:
 
-- `welcome` with assigned playerId, room info, and ruleset
+- `welcome` with assigned playerId, room info, and validated game setup
 - `notice` text messages
 - `host-closed`
 - `pong` responses to client latency checks
@@ -160,7 +160,7 @@ Client-to-host:
 
 Host-to-client:
 
-- `{ type: 'welcome'; playerId, room, ruleset, snapshotWireVersion: 4 }`
+- `{ type: 'welcome', playerId, room, setup: { gameId, version, config }, snapshotWireVersion: 4 }`. For Arena Classic, `config` contains the ruleset. The receiver can also read older welcomes that carry a top-level ruleset.
 - `{ type: 'notice'; message }`
 - `{ type: 'host-closed' }`
 - `{ type: 'timing'; timing }`
@@ -208,7 +208,7 @@ Keyframes use `beat-keyframe`, a reliable ordered channel separate from control 
 
 ## Bounded lag compensation
 
-`src/engine/lagCompensation.ts` maintains a 64-tick authoritative `PoseHistoryBuffer` inside `src/engine/worker.ts`, recording every player's post-step position, life state, and monotonic respawn `generation`.
+`src/engine/lagCompensation.ts` provides the 64-tick authoritative `PoseHistoryBuffer` used by `src/games/arenaClassic/simulation.ts`, recording every player's post-step position, life state, and monotonic respawn `generation`.
 
 - `HostSession` forwards each remote peer's host-measured WebRTC ICE RTT (`RTCPeerConnection.getStats()`) to the worker via `set-player-latency`. Local host players and NPCs receive `0 ms` rewind.
 - When a remote player spawns a projectile or melee attack, the worker captures a bounded rewind window `clamp(rttMs / 2 + 2 * tickIntervalMs, 0, 150) ms` in fractional simulation ticks.

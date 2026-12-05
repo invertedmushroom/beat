@@ -1,3 +1,4 @@
+import type { GameSetup } from '../games/types';
 import type { EngineCheckpoint, EngineCommand, EngineEvent, EngineSnapshot, EngineTickTiming, PlayerInput, PlayerSpawn, Ruleset } from './protocol';
 
 type SnapshotListener = (snapshot: EngineSnapshot) => void;
@@ -24,9 +25,9 @@ export class EngineClient {
     });
   }
 
-  init(ruleset: Ruleset, seed = 1): Promise<void> {
+  init(config: Ruleset | GameSetup, seed = 1): Promise<void> {
     this.timing = undefined;
-    this.post({ type: 'init', ruleset, seed });
+    this.post('gameId' in config ? { type: 'init', setup: config, seed } : { type: 'init', ruleset: config, seed });
     return this.readyPromise;
   }
 

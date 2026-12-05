@@ -1,5 +1,9 @@
+import type { HostToClientMessage } from './messages';
+import { createArenaClassicSetup, hashGameSetup, readMatchSetup, resolveSetupTickRate, resolveSetupWorldBounds } from '../games/registry';
+import type { GameSetup, WorldBounds } from '../games/types';
 import type { EngineClient } from '../engine/EngineClient';
-import type { EngineSnapshot, EngineTickTiming, PlayerInput, Ruleset } from '../engine/protocol';
+import { hashRuleset } from '../engine/rulesHash';
+import type { EngineSnapshot, EngineTickTiming, MatchConfigSource, PlayerInput, Ruleset } from '../engine/protocol';
 import { readRoomCounter, wireRoomCounter, type RoomCounter } from '../rooms/roomCounter';
 import type { RoomDirectory, RoomInfo, RoomSignal } from '../rooms/directory';
 import { createId } from '../utils/ids';
@@ -23,7 +27,7 @@ const MAX_PEER_DISPLAY_NAME_LENGTH = 24;
 
 type LogListener = (message: string) => void;
 type SnapshotListener = (snapshot: EngineSnapshot) => void;
-type WelcomeListener = (playerId: string, room: RoomInfo, ruleset: Ruleset) => void;
+type WelcomeListener = (playerId: string, room: RoomInfo, ruleset: Ruleset | undefined, setup: GameSetup) => void;
 type StatsListener = (stats: NetDiagnostics) => void;
 type PeerState = {
   connection: RTCPeerConnection;
@@ -98,6 +102,11 @@ export class HostSession {
   private unsubscribeTiming?: () => void;
   private lastTiming?: EngineTickTiming;
   private readonly fencingToken: bigint;
+  private readonly setup: GameSetup;
+  private readonly teams: Ruleset['match']['teams'];
+  private readonly worldBounds: WorldBounds;
+  private readonly tickRate: number;
+  private contentHash: string;
   private readonly unclaimedRestoredPeers = new Map<string, { playerId: string; lastInputSequence: number; createdAt: number }>();
 
   constructor(
@@ -105,15 +114,20 @@ export class HostSession {
       directory: RoomDirectory;
       engine: EngineClient;
       room: RoomInfo;
-      ruleset: Ruleset;
       hostPeerId: string;
       hostPlayerId?: string;
       fencingToken?: RoomCounter;
       getCurrentTick?: () => number;
       restoredPeerPlayers?: Record<string, string>;
       restoredPlayerSequences?: Record<string, number>;
-    },
+    } & MatchConfigSource,
   ) {
+    const { setup, ruleset } = readMatchSetup(options.setup, options.ruleset);
+    this.setup = setup;
+    this.teams = ruleset?.match.teams ?? [];
+    this.worldBounds = resolveSetupWorldBounds(this.setup);
+    this.tickRate = resolveSetupTickRate(this.setup);
+    this.contentHash = options.room.contentHash;
     this.fencingToken = readRoomCounter(options.fencingToken ?? options.room.fencingToken ?? 0);
     const now = Date.now();
     if (options.restoredPeerPlayers) {
@@ -130,6 +144,7 @@ export class HostSession {
   }
 
   async start(): Promise<void> {
+    this.contentHash = await hashGameSetup(this.setup);
     this.log(describeRtcConfig(await getRtcConfig()));
     if (this.destroyed) return;
     try {
@@ -154,7 +169,7 @@ export class HostSession {
   broadcastSnapshot(snapshot: EngineSnapshot): void {
     if (this.destroyed) return;
     const now = performance.now();
-    const prepared = prepareSnapshot(snapshot, this.options.ruleset.arena);
+    const prepared = prepareSnapshot(snapshot, this.worldBounds);
     for (const peer of this.peers.values()) this.sendPeerSnapshot(peer, prepared, now);
   }
 
@@ -259,6 +274,7 @@ export class HostSession {
   private currentRoomInfo(): RoomInfo {
     return {
       ...this.options.room,
+      contentHash: this.contentHash,
       playerCount: this.currentPlayerCount,
       status: this.currentPlayerCount >= this.options.room.maxPlayers ? 'full' : 'open',
       fencingToken: this.fencingToken > 0n ? wireRoomCounter(this.fencingToken) : this.options.room.fencingToken,
@@ -301,7 +317,7 @@ export class HostSession {
     const connection = new RTCPeerConnection(await getRtcConfig());
     const peerState: PeerState = {
       connection,
-      snapshotEncoder: new SnapshotEncoder(this.options.ruleset.arena, this.options.ruleset.tickRate * 2, SNAPSHOT_WIRE_VERSION, this.fencingToken),
+      snapshotEncoder: new SnapshotEncoder(this.worldBounds, this.tickRate * 2, SNAPSHOT_WIRE_VERSION, this.fencingToken),
       playerId: existing?.playerId,
       displayName: existing?.displayName,
       sessionId,
@@ -461,7 +477,7 @@ export class HostSession {
       });
       this.publishRoomState('room heartbeat failed');
     }
-    const response = encodeMessage({ type: 'welcome', playerId: peer.playerId, room: this.currentRoomInfo(), ruleset: this.options.ruleset, snapshotWireVersion: SNAPSHOT_WIRE_VERSION });
+    const response = encodeMessage({ type: 'welcome', playerId: peer.playerId, room: this.currentRoomInfo(), setup: this.setup, snapshotWireVersion: SNAPSHOT_WIRE_VERSION });
     const target = peer.controlChannel?.readyState === 'open' ? peer.controlChannel : channel;
     target.send(response);
     this.bytesSent += response.length;
@@ -499,7 +515,7 @@ export class HostSession {
   }
 
   private chooseTeamForNewPeer(): string {
-    const teams = this.options.ruleset.match.teams;
+    const teams = this.teams;
     if (teams.length === 0) {
       return 'players';
     }
@@ -683,7 +699,7 @@ export class ClientSession {
   private readonly snapshotListeners = new Set<SnapshotListener>();
   private readonly welcomeListeners = new Set<WelcomeListener>();
   private readonly logListeners = new Set<LogListener>();
-  private readonly disconnectListeners = new Set<() => void>();
+  private readonly disconnectListeners = new Set<(reason?: string) => void>();
   private readonly statsListeners = new Set<StatsListener>();
   private localPlayerId?: string;
   private disconnected = false;
@@ -846,7 +862,7 @@ export class ClientSession {
     return () => this.statsListeners.delete(listener);
   }
 
-  onDisconnect(listener: () => void): () => void {
+  onDisconnect(listener: (reason?: string) => void): () => void {
     this.disconnectListeners.add(listener);
     return () => this.disconnectListeners.delete(listener);
   }
@@ -1006,9 +1022,29 @@ export class ClientSession {
     if (this.controlChannel?.readyState === 'open') this.controlChannel.send(encodeMessage({ type: 'snapshot-ack', tick }));
   }
 
+  private async acceptWelcome(message: Extract<HostToClientMessage, { type: 'welcome' }>): Promise<void> {
+    const channel = this.controlChannel;
+    const setup = message.setup ?? createArenaClassicSetup(message.ruleset);
+    try {
+      const expectedContent = message.setup ? await hashGameSetup(setup) : message.ruleset.contentHash;
+      const expectedRules = message.setup ? undefined : await hashRuleset(message.ruleset);
+      if (channel !== this.controlChannel || this.disconnected) return;
+      if (!matchesAdvertisement(this.currentRoom, message.room, expectedContent, expectedRules)) {
+        throw new Error('Match setup differs from the advertised room');
+      }
+    } catch (error) {
+      if (channel === this.controlChannel && !this.disconnected) this.notifyDisconnect(readError(error));
+      return;
+    }
+    this.localPlayerId = message.playerId;
+    this.snapshotDecoder = new SnapshotDecoder(resolveSetupWorldBounds(setup), this.minFencingToken, SNAPSHOT_WIRE_VERSION);
+    for (const listener of this.welcomeListeners) listener(message.playerId, message.room, message.ruleset, setup);
+    this.sendSnapshotAck(-1);
+  }
+
   private handleHostMessage(raw: string, bytes: number): void {
     const receivedAt = performance.now();
-    const message = decodeHostMessage(raw);
+    const message = decodeHostMessage(raw, reason => this.notifyDisconnect(reason));
     if (!message) {
       return;
     }
@@ -1020,14 +1056,7 @@ export class ClientSession {
       return;
     }
     if (message.type === 'welcome') {
-      this.localPlayerId = message.playerId;
-      this.snapshotDecoder = new SnapshotDecoder(message.ruleset.arena, this.minFencingToken, SNAPSHOT_WIRE_VERSION);
-      // Reliable streams have independent ordering; don't send a keyframe until
-      // this confirms welcome processing and decoder initialization completed.
-      this.sendSnapshotAck(-1);
-      for (const listener of this.welcomeListeners) {
-        listener(message.playerId, message.room, message.ruleset);
-      }
+      void this.acceptWelcome(message);
       return;
     }
     if (message.type === 'notice') {
@@ -1213,7 +1242,7 @@ export class ClientSession {
     }
   }
 
-  private notifyDisconnect(): void {
+  private notifyDisconnect(reason?: string): void {
     if (this.disconnected) {
       return;
     }
@@ -1221,7 +1250,7 @@ export class ClientSession {
     this.cleanupTransport();
     this.roomMissingSince = undefined;
     for (const listener of this.disconnectListeners) {
-      listener();
+      listener(reason);
     }
   }
 
@@ -1268,6 +1297,11 @@ export class ClientSession {
     this.keyframeChannel = undefined;
     this.connection = undefined;
   }
+}
+
+function matchesAdvertisement(room: RoomInfo | undefined, welcome: RoomInfo, contentHash: string, rulesHash?: string): boolean {
+  return room?.roomId === welcome.roomId && room.contentHash === contentHash && welcome.contentHash === contentHash &&
+    (rulesHash === undefined || (room.rulesetHash === rulesHash && welcome.rulesetHash === rulesHash));
 }
 
 function makeSignal(

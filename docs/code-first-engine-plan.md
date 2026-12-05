@@ -127,26 +127,10 @@ export interface SeededRng {
   state(): number;
 }
 
-/** Worker-side authoritative game module. */
-export interface GameModule<TState = unknown, TConfig = Record<string, unknown>> {
-  readonly id: string;
-  readonly name: string;
-  readonly version: number;
-  readonly tickRate: number;
-  readonly maxPlayers: number;
-  /** Fixed quantization envelope shared by the host, clients, and replay. */
-  readonly worldBounds: { width: number; height: number };
-  readonly camera: GameCameraSpec;
-
-  createDefaultConfig(): TConfig;
-  validateConfig(raw: unknown): TConfig;
-  init(ctx: GameInitContext<TConfig>): TState;
-  onPlayerJoin(ctx: GameStepContext<TState>, spawn: PlayerSpawn): void;
-  onPlayerLeave(ctx: GameStepContext<TState>, playerId: string): void;
-  step(ctx: GameStepContext<TState>, inputs: ReadonlyMap<string, PlayerInput>, events: GameRapierEvents): void;
-  readSnapshot(ctx: GameReadContext<TState>): EngineSnapshot;
-  checkpointFromSnapshot(snapshot: EngineSnapshot, config: TConfig): EngineCheckpoint;
-  restoreCheckpoint(ctx: GameInitContext<TConfig>, checkpoint: EngineCheckpoint, localPlayerId?: string): TState;
+/** Each worker module creates a simulation instance for one match. */
+export interface GameModule<TConfig = unknown> extends GameDescriptor<TConfig> {
+  init(ctx: GameInitContext<TConfig>): GameSimulation;
+  restoreCheckpoint(ctx: GameInitContext<TConfig>, checkpoint: EngineCheckpoint, localPlayerId?: string): GameSimulation;
 }
 
 /** The client registry creates one instance from validated setup for live play or replay.
@@ -172,7 +156,7 @@ export interface GameClientModule {
 ```text
 Host departure in Arena Classic [DONE: f3a406f]
   → M1 scrolling camera [DONE]
-  → M3 minimum runtime seam (EventQueue, GameModule/GameRenderer split, ClientPredictor hook, PRNG, presentation events) [IN PROGRESS]
+  → M3 minimum runtime seam (EventQueue, GameModule/GameRenderer split, ClientPredictor hook, PRNG, presentation events) [DONE]
   → M4 first co-op level, live handoff, replay, and SpriteAtlas presentation
   → finalize the module interface and expand M4
   → M2 shared engine feel pack (audio, coalesced pointer, hit-stop, haptics)
@@ -183,7 +167,7 @@ Host departure in Arena Classic [DONE: f3a406f]
 Start-of-plan status:
 * **Host departure in Arena Classic (`tests/host-handoff.spec.ts`):** Complete (`f3a406f`).
 * **Milestone M1 (Scrolling Camera & Viewport Culling):** Complete and verified.
-* **Milestone M3 is in progress.** The renderer extraction, Rapier event adapter, and codec support are in place. Remaining work includes dispatching worker commands and drained events to a registered game, carrying validated setup through normal hosting, joining, promotion, and replay, and exercising the fresh-worker PRNG recovery test.
+* **Milestone M3 is complete.** The worker owns the clock, world, event queue, and seeded generator. Arena Classic owns its per-match simulation. Host, client, successor, and replay select the same validated setup. The [browser worker recovery test](../tests/worker-handoff.spec.ts) terminates the original worker and compares future random draws after a successor restores an acknowledged v4 delta.
 
 Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch `CanvasRenderer.ts`. Move game identity, configuration validation, renderer split, and client module selection into M3 so M4 exercises the real multiplayer, handoff, and replay boundaries immediately.
 
@@ -200,7 +184,7 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
 
 ---
 
-### Milestone M3 — Rapier `EventQueue` & `GameModule` / `GameRenderer` Runtime Seam *(IN PROGRESS)*
+### Milestone M3 — Rapier `EventQueue` & `GameModule` / `GameRenderer` Runtime Seam *(DONE)*
 * **Goal:** Turn `src/engine/worker.ts` into a thin, Rapier-native runtime shell that dispatches to a pluggable `GameModule`, exposes Rapier `EventQueue` collision/contact-force events and a checkpointed seeded PRNG, decouples `CanvasRenderer` into a thin viewport host + pluggable `GameRenderer`, and decouples `SnapshotSmoother` via an optional per-game `ClientPredictor` seam — wrapping Arena Classic with zero regressions.
 * **Owned Files:**
   * `src/games/types.ts` *(new — `GameModule`, `GameClientModule`, `GameRapierEvents`, `ActorAnimState`, `GamePresentationEvent`, `ClientPredictor`, `SeededRng`)*
@@ -215,7 +199,7 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
   * [`src/net/snapshotCodec.ts`](../src/net/snapshotCodec.ts) (use the game's fixed `worldBounds` envelope and carry recovery state in keyframes and deltas)
   * `src/games/eventQueue.test.ts` *(new — real `@dimforge/rapier2d-compat` WASM tests)*
 * **Key Tasks:**
-  1. Instantiate `new RAPIER.EventQueue(true)` in the worker step loop and pass `world.step(eventQueue)` + drained `GameRapierEvents` into the active `GameModule`.
+  1. Allocate one event queue per match. Each tick, run the simulation's optional `beforePhysics()`, advance Rapier once, then call `step(events)` with that tick's drained contacts and contact forces. The [worker runtime](../src/engine/gameWorker.ts) owns the queue and frees it with the world.
   2. Add a collider-handle → entity metadata lookup helper (inspired by `dive`’s collider tagging) so game modules map Rapier handles cleanly to players, sensors, switches, moving platforms, hazards, or dynamic props.
   3. Wire `seed` from `EngineClient.init(ruleset, seed)` into `mulberry32`. Include the generator's current state for each published tick in the authoritative snapshot so a successor can construct its `EngineCheckpoint` from the last snapshot it received.
   4. Extract Arena Classic’s world drawing out of `CanvasRenderer.ts` into `src/games/arenaClassic/render.ts` behind `GameClientModule.render`, keeping `CanvasRenderer` as a game-agnostic camera/viewport host.
@@ -228,7 +212,7 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
 
 ---
 
-### Milestone M4 — Game Module #1: Scrolling Rapier Side-Scroller (Levels, Co-op & Sprites)
+### Milestone M4 — Game Module #1: Scrolling Rapier Side-Scroller (Levels, Co-op & Sprites) *(NEXT)*
 * **Goal:** Prove the code-first `GameModule` + scrolling camera + full Rapier2D + sprite/animation architecture end-to-end with a genuinely fun, multiplayer-ready side-scroller that could never be built from JSON menus.
 * **First playable vertical slice (M4a).** Two players operate a switch and a locked door, ride a moving platform, and reach the exit. Author Level 1 as developer-owned layout data inside `src/games/platformer/levels/` (`spawns`, `solids`, `switches`, `doors` with `opensWhen`, `movingPlatforms`, and `exit`) with documented origin, axes, and units (structured cleanly so Tiled/LDtk JSON exports can feed it later). A lightweight dev-time validator (`validatePlatformerLevel`) checks unique IDs, valid switch references, and that geometry stays within `worldBounds` throughout platform travel.
 * **Level selection.** `PlatformerConfig` selects the starting level with `{ levelId: string }`, validated against the game version's built-in catalog. During play, the platformer uses the active level for simulation, rendering, and prediction. On handoff or replay seek, resolve the level identified by the restored tick. Add match options such as `teamLives` or `difficulty` when they have defined gameplay consequences.

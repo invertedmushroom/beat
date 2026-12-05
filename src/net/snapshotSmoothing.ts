@@ -2,7 +2,7 @@ import type { EngineSnapshot, PlayerInput, Ruleset } from '../engine/protocol';
 import { applyPlatformGravity } from '../engine/platformMovement';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../engine/playerMovement';
 import { canStartCharge } from '../engine/charge';
-import type { ClientPredictor } from '../games/types';
+import type { ClientPredictor, GameClientModule } from '../games/types';
 import type { CollisionPrediction } from './collisionPrediction';
 import type { AuthoritativeRelicState, RelicRollbackPredictor } from './relicRollback';
 
@@ -82,17 +82,25 @@ export class SnapshotSmoother {
   private destroyed = false;
   readonly ready: Promise<void>;
 
+  private readonly ruleset?: Ruleset;
+
+  static forGame(config: Ruleset | { tickRate: number }, playerId: string, game: GameClientModule): SnapshotSmoother {
+    const options = game.createClientPredictor ? { createPredictor: game.createClientPredictor.bind(game) } : undefined;
+    return new SnapshotSmoother(config, playerId, options);
+  }
+
   constructor(
-    private readonly ruleset: Ruleset,
+    private readonly config: Ruleset | { tickRate: number },
     private localPlayerId?: string,
-    private readonly options: { createPredictor?: () => Promise<ClientPredictor> } = {},
+    private readonly options?: { createPredictor?: () => Promise<ClientPredictor> },
   ) {
-    if (options.createPredictor) {
+    const ruleset = this.ruleset = 'arena' in config ? config : undefined;
+    if (options?.createPredictor) {
       this.ready = options.createPredictor().then((predictor) => {
         if (this.destroyed) predictor.destroy();
         else this.customPredictor = predictor;
       }).catch((error: unknown) => console.warn('Custom client predictor unavailable', error));
-    } else {
+    } else if (!options && ruleset) {
       this.ready = Promise.all([
         import('./collisionPrediction').then(({ CollisionPrediction }) => CollisionPrediction.create(ruleset)).then((prediction) => {
           if (this.destroyed) prediction.destroy();
@@ -104,6 +112,8 @@ export class SnapshotSmoother {
           else this.relicRollback = predictor;
         }),
       ]).then(() => undefined).catch((error: unknown) => console.warn('Remote collision prediction unavailable', error));
+    } else {
+      this.ready = Promise.resolve();
     }
   }
 
@@ -142,12 +152,12 @@ export class SnapshotSmoother {
     const sameLife = player?.alive && previousPlayer?.alive && player.respawnTick === previousPlayer.respawnTick;
     const predicted = this.predictionHistory.get(snapshot.tick);
     this.alignedPrediction = undefined;
-    if (sameLife && predicted && predicted.sequence === player.lastInputSequence && predicted.respawnTick === player.respawnTick) {
+    if (this.ruleset && sameLife && predicted && predicted.sequence === player.lastInputSequence && predicted.respawnTick === player.respawnTick) {
       this.alignedPrediction = { tick: snapshot.tick, x: predicted.x, y: predicted.y };
       const error = distance(predicted, player);
       this.predictionErrorEwma = this.predictionErrorEwma * 0.9 + error * 0.1;
       this.predictionErrorMax = Math.max(this.predictionErrorMax, error);
-      const { zero, soft, hard } = this.reconciliationThresholds();
+      const { zero, soft, hard } = this.reconciliationThresholds(this.ruleset);
       if (error > zero) {
         this.correctionOffset.x += predicted.x - player.x;
         this.correctionOffset.y += predicted.y - player.y;
@@ -164,7 +174,7 @@ export class SnapshotSmoother {
     for (const tick of this.predictionHistory.keys()) if (tick <= snapshot.tick) this.predictionHistory.delete(tick);
     if (this.latest && snapshot.tick > this.latest.tick) {
       const tickDelta = snapshot.tick - this.latest.tick;
-      const gap = tickDelta / this.ruleset.tickRate;
+      const gap = tickDelta / this.config.tickRate;
       this.snapshotGapEwma = this.snapshotGapEwma * 0.9 + gap * 0.1;
       this.snapshotGapMax = Math.max(this.snapshotGapMax, gap);
       if (this.latestReceivedAtMs !== undefined) {
@@ -190,9 +200,9 @@ export class SnapshotSmoother {
     return this.alignedPrediction?.tick === tick ? this.alignedPrediction : undefined;
   }
 
-  private reconciliationThresholds(): { zero: number; soft: number; hard: number } {
-    return { zero: Math.max(0.001, Math.hypot(this.ruleset.arena.width, this.ruleset.arena.height) / 65535 * 2),
-      soft: Math.max(0.15, this.ruleset.player.radius * 0.5), hard: Math.max(LOCAL_SNAP_DISTANCE, this.ruleset.player.radius * 5) };
+  private reconciliationThresholds(rules: Ruleset): { zero: number; soft: number; hard: number } {
+    return { zero: Math.max(0.001, Math.hypot(rules.arena.width, rules.arena.height) / 65535 * 2),
+      soft: Math.max(0.15, rules.player.radius * 0.5), hard: Math.max(LOCAL_SNAP_DISTANCE, rules.player.radius * 5) };
   }
 
   render(nowMs: number, pendingInputs: readonly PlayerInput[] = []): EngineSnapshot | undefined {
@@ -274,7 +284,7 @@ export class SnapshotSmoother {
   }
 
   private hasRelicReset(previous: ObjectiveSnapshot, current: ObjectiveSnapshot, elapsedTicks: number): boolean {
-    const definition = this.ruleset.objectives.find((objective) => objective.id === current.objectiveId);
+    const definition = this.ruleset?.objectives.find((objective) => objective.id === current.objectiveId);
     if (definition?.kind !== 'relicPush' || !definition.resetOnScore) return false;
     const expectedCooldown = Math.max(0, previous.scoreCooldownTicks - elapsedTicks);
     return current.scoreCooldownTicks > expectedCooldown;
@@ -282,7 +292,7 @@ export class SnapshotSmoother {
 
   private interpolateCircle<T extends MovingCircle>(current: T, history: Array<Timed<T>> | undefined, renderTick: number): T {
     if (!history?.length) return current;
-    const result = interpolateTimed(history, renderTick, this.ruleset.tickRate, (older, newer, t, extrapolateSeconds, spanSeconds = 0) => {
+    const result = interpolateTimed(history, renderTick, this.config.tickRate, (older, newer, t, extrapolateSeconds, spanSeconds = 0) => {
       // Dynamic contacts are authoritative. Hold at the newest anchor during a gap.
       if (extrapolateSeconds !== undefined) return newer;
       const point = {
@@ -297,7 +307,7 @@ export class SnapshotSmoother {
   }
 
   private safeCirclePosition(point: { x: number; y: number }, older: MovingCircle, newer: MovingCircle, t: number): { x: number; y: number } {
-    if (!isArenaPositionBlocked(point, newer.radius, this.ruleset)) return point;
+    if (!this.ruleset || !isArenaPositionBlocked(point, newer.radius, this.ruleset)) return point;
     const linear = { x: lerp(older.x, newer.x, t), y: lerp(older.y, newer.y, t) };
     if (!isArenaPositionBlocked(linear, newer.radius, this.ruleset)) return linear;
     return t < 0.5 ? { x: older.x, y: older.y } : { x: newer.x, y: newer.y };
@@ -306,14 +316,14 @@ export class SnapshotSmoother {
   private targetBufferTicks(): number {
     if (this.snapshotCount < 3) return REMOTE_BUFFER_TICKS;
     const effectiveJitterMs = Math.max(0, this.arrivalJitterMs - JITTER_DEADZONE_MS);
-    const jitterTicks = (2 * effectiveJitterMs * this.ruleset.tickRate) / 1_000;
+    const jitterTicks = (2 * effectiveJitterMs * this.config.tickRate) / 1_000;
     return Math.min(MAX_REMOTE_BUFFER_TICKS, REMOTE_BUFFER_TICKS + jitterTicks);
   }
 
   private advanceRenderTick(nowMs: number, dt: number): number {
     const latest = this.latest!;
     const elapsedTicks = this.latestReceivedAtMs !== undefined
-      ? Math.max(0, ((nowMs - this.latestReceivedAtMs) / 1_000) * this.ruleset.tickRate)
+      ? Math.max(0, ((nowMs - this.latestReceivedAtMs) / 1_000) * this.config.tickRate)
       : 0;
     const targetTick = latest.tick + elapsedTicks - this.targetBufferTicks();
     if (this.renderTick === undefined) {
@@ -322,9 +332,9 @@ export class SnapshotSmoother {
       this.bufferErrorIntegral = 0;
       return this.renderTick;
     }
-    const nominalAdvance = dt * this.ruleset.tickRate;
+    const nominalAdvance = dt * this.config.tickRate;
     const errorTicks = targetTick - (this.renderTick + nominalAdvance);
-    const snapThreshold = Math.max(6, this.ruleset.tickRate * 0.25);
+    const snapThreshold = Math.max(6, this.config.tickRate * 0.25);
     if (Math.abs(errorTicks) > snapThreshold) {
       this.renderTick = targetTick;
       this.clockDilation = 1;
@@ -394,7 +404,7 @@ export class SnapshotSmoother {
   }
 
   private predictLocalPlayer(player: PlayerSnapshot, pendingInputs: readonly PlayerInput[], dt: number): PlayerSnapshot {
-    if (this.options.createPredictor) {
+    if (this.options || !this.ruleset) {
       const prediction = this.customPredictor?.predictLocalPlayer?.(player, pendingInputs, dt);
       return prediction ? { ...player, ...prediction } : player;
     }
@@ -405,7 +415,7 @@ export class SnapshotSmoother {
     });
     const decay = Math.exp(-this.correctionRate * dt);
     this.correctionOffset.x *= decay; this.correctionOffset.y *= decay;
-    if (Math.hypot(this.correctionOffset.x, this.correctionOffset.y) <= this.reconciliationThresholds().zero) this.correctionOffset = { x: 0, y: 0 };
+    if (Math.hypot(this.correctionOffset.x, this.correctionOffset.y) <= this.reconciliationThresholds(this.ruleset).zero) this.correctionOffset = { x: 0, y: 0 };
     let next = { x: target.x + this.correctionOffset.x, y: target.y + this.correctionOffset.y };
     if ((this.correctionOffset.x !== 0 || this.correctionOffset.y !== 0) && isArenaPositionBlocked(next, this.ruleset.player.radius, this.ruleset)) {
       this.correctionOffset = { x: 0, y: 0 };
@@ -431,11 +441,11 @@ export class SnapshotSmoother {
     if (!history || history.length === 0) {
       return player;
     }
-    const result = interpolateTimed(history, renderTick, this.ruleset.tickRate, (older, newer, t, extrapolateSeconds) => {
+    const result = interpolateTimed(history, renderTick, this.config.tickRate, (older, newer, t, extrapolateSeconds) => {
       const facing = extrapolateSeconds === undefined
         ? slerpDirection(older.facingDx, older.facingDy, newer.facingDx, newer.facingDy, t)
         : normalizeOr(newer.facingDx, newer.facingDy, { x: newer.facingDx, y: newer.facingDy });
-      const isFacingAim = this.ruleset.player.aim.mode === 'facing';
+      const isFacingAim = this.ruleset?.player.aim.mode === 'facing';
       const aim = isFacingAim
         ? facing
         : extrapolateSeconds === undefined
@@ -468,7 +478,7 @@ export class SnapshotSmoother {
     if (!history || history.length === 0) {
       return projectile;
     }
-    const result = interpolateTimed(history, renderTick, this.ruleset.tickRate, (older, newer, t, extrapolateSeconds) => {
+    const result = interpolateTimed(history, renderTick, this.config.tickRate, (older, newer, t, extrapolateSeconds) => {
       if (extrapolateSeconds === undefined) {
         return {
           ...newer,
@@ -476,7 +486,7 @@ export class SnapshotSmoother {
           y: lerp(older.y, newer.y, t),
         };
       }
-      const tickSeconds = Math.max(1 / this.ruleset.tickRate, (newestTick(history) - olderTick(history)) / this.ruleset.tickRate);
+      const tickSeconds = Math.max(1 / this.config.tickRate, (newestTick(history) - olderTick(history)) / this.config.tickRate);
       return {
         ...newer,
         x: newer.x + ((newer.x - older.x) / tickSeconds) * extrapolateSeconds,

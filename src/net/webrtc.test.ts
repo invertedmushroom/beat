@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDefaultRuleset } from '../engine/defaultRules';
+import { hashRuleset } from '../engine/rulesHash';
+import { createArenaClassicSetup, hashGameSetup } from '../games/registry';
 import type { EngineSnapshot, EngineTickTiming, PlayerInput } from '../engine/protocol';
 import type { EngineClient } from '../engine/EngineClient';
 import type { RoomDirectory, RoomInfo, RoomSignal } from '../rooms/directory';
@@ -23,10 +25,7 @@ class Channel {
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('paces the actual input channel, preserves coalesced skill events, and cancels sends at teardown', async () => {
-  vi.useFakeTimers();
-  let now = 1_000;
-  vi.spyOn(performance, 'now').mockImplementation(() => now);
+function createTestClient(room: RoomInfo) {
   vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval });
   const channels = new Map<string, Channel>();
   vi.stubGlobal('RTCPeerConnection', class {
@@ -39,13 +38,39 @@ it('paces the actual input channel, preserves coalesced skill events, and cancel
     async setLocalDescription() {}
     close() {}
   });
-  const room: RoomInfo = { roomId: 'room', hostPeerId: 'host', name: 'Room', rulesetId: 'rules', rulesetHash: 'hash', contentHash: 'hash', mapBundleId: 'map',
-    playerCount: 1, maxPlayers: 4, transport: 'webrtc', status: 'open', createdAt: 0, lastHeartbeat: 0 };
   const directory: RoomDirectory = {
     advertiseRoom: () => {}, closeRoom: () => {}, listRooms: () => [room], destroy: () => {}, sendSignal: () => {},
     subscribeRooms: () => () => {}, subscribeSignals: () => () => {},
   };
-  const session = new ClientSession({ directory, peerId: 'client', displayName: 'Client' });
+  return { channels, session: new ClientSession({ directory, peerId: 'client', displayName: 'Client' }) };
+}
+
+const clientRoom: RoomInfo = { roomId: 'room', hostPeerId: 'host', name: 'Room', rulesetId: 'rules', rulesetHash: '', contentHash: '', mapBundleId: 'map',
+  playerCount: 1, maxPlayers: 4, transport: 'webrtc', status: 'open', createdAt: 0, lastHeartbeat: 0 };
+
+it('declines a welcome for a different setup before acknowledging any snapshot', async () => {
+  const setup = createArenaClassicSetup(createDefaultRuleset());
+  const room = { ...clientRoom, contentHash: await hashGameSetup(setup) };
+  const { channels, session } = createTestClient(room);
+  try {
+    await session.connect(room);
+    const disconnected = new Promise(resolve => session.onDisconnect(resolve));
+    const control = channels.get('beat-control')!;
+    const changed = { ...setup, config: { ...setup.config, name: 'Different match' } };
+    control.onmessage!({ data: JSON.stringify({ type: 'welcome', snapshotWireVersion: 4, playerId: 'local',
+      room: { ...room, contentHash: await hashGameSetup(changed) }, setup: changed }) });
+    expect(await disconnected).toMatch(/differs from the advertised room/);
+    expect(control.sent).not.toContainEqual(expect.stringContaining('snapshot-ack'));
+  } finally { session.destroy(); }
+});
+
+it('paces the actual input channel, preserves coalesced skill events, and cancels sends at teardown', async () => {
+  vi.useFakeTimers();
+  let now = 1_000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const ruleset = createDefaultRuleset();
+  const room = { ...clientRoom, rulesetId: ruleset.id, rulesetHash: await hashRuleset(ruleset), contentHash: ruleset.contentHash };
+  const { channels, session } = createTestClient(room);
   try {
     await session.connect(room);
     const control = channels.get('beat-control')!;
@@ -55,8 +80,9 @@ it('paces the actual input channel, preserves coalesced skill events, and cancel
     expect(control.sent.filter((message) => typeof message === 'string' && JSON.parse(message).type === 'hello')
       .map((message) => JSON.parse(message as string))).toContainEqual({ type: 'hello', displayName: 'Client',
         snapshotWireVersion: 4 });
-    const ruleset = createDefaultRuleset();
+    const welcomed = new Promise<void>(resolve => session.onWelcome(() => resolve()));
     control.onmessage!({ data: JSON.stringify({ type: 'welcome', snapshotWireVersion: 4, playerId: 'local', room, ruleset }) });
+    await welcomed;
     now = 1_045;
     control.onmessage!({ data: JSON.stringify({ type: 'pong', sentAtMs: 1_000, receivedAtMs: 51_020, serverSentAtMs: 51_025,
       timing: { tick: 30, nextTickAtMs: 51_100, intervalMs: 1_000 / 30 } }) });

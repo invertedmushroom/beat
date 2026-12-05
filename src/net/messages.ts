@@ -1,10 +1,8 @@
-import type { EngineTickTiming, PlayerInput, Ruleset } from '../engine/protocol';
-import { resolveSetupOrLegacyRuleset } from '../games/registry';
-import type { GameSetup } from '../games/types';
+import type { EngineTickTiming, MatchConfigSource, PlayerInput } from '../engine/protocol';
+import { readMatchSetup } from '../games/registry';
 import { hasValidRoomCounters } from '../rooms/roomCounter';
 import type { RoomInfo } from '../rooms/directory';
 import { SNAPSHOT_WIRE_VERSION } from './snapshotBinary';
-import { validateRuleset } from '../engine/rulesValidation';
 
 const MAX_DISPLAY_NAME_LENGTH = 24;
 const MAX_REDUNDANT_INPUTS = 64;
@@ -18,13 +16,17 @@ export type ClientToHostMessage =
   | { type: 'leave' };
 
 export type HostToClientMessage =
-  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; setup?: GameSetup; snapshotWireVersion: typeof SNAPSHOT_WIRE_VERSION }
+  | ({ type: 'welcome'; playerId: string; room: RoomInfo; snapshotWireVersion: typeof SNAPSHOT_WIRE_VERSION } & MatchConfigSource)
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
   | { type: 'timing'; timing: EngineTickTiming }
   | { type: 'pong'; sentAtMs: number; receivedAtMs: number; serverSentAtMs?: number; timing?: EngineTickTiming };
 
 export function encodeMessage(message: ClientToHostMessage | HostToClientMessage): string {
+  if (message.type === 'welcome') {
+    const { ruleset, setup, ...header } = message;
+    return JSON.stringify({ ...header, ...(setup ? { setup } : { ruleset }) });
+  }
   return JSON.stringify(message);
 }
 
@@ -32,17 +34,15 @@ export function decodeClientMessage(raw: string): ClientToHostMessage | undefine
   return decodeMessage<ClientToHostMessage>(raw, isClientMessage);
 }
 
-export function decodeHostMessage(raw: string): HostToClientMessage | undefined {
+export function decodeHostMessage(raw: string, onInvalidSetup?: (reason: string) => void): HostToClientMessage | undefined {
   const message = decodeMessage<HostToClientMessage>(raw, isHostMessage);
   if (message?.type !== 'welcome') return message;
   try {
-    const validatedRuleset = validateRuleset(message.ruleset);
-    if (message.setup !== undefined) {
-      const validatedSetup = resolveSetupOrLegacyRuleset(message.setup, validatedRuleset);
-      return { ...message, ruleset: validatedRuleset, setup: validatedSetup };
-    }
-    return { ...message, ruleset: validatedRuleset };
-  } catch {
+    const { ruleset, setup } = readMatchSetup(message.setup, message.ruleset);
+    if (message.setup === undefined && ruleset) return { ...message, ruleset };
+    return { ...message, setup, ruleset };
+  } catch (error) {
+    onInvalidSetup?.(error instanceof Error ? error.message : 'Invalid match setup');
     return undefined;
   }
 }
@@ -93,7 +93,7 @@ function isHostMessage(value: unknown): value is HostToClientMessage {
   }
   switch (value.type) {
     case 'welcome':
-      return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfoLike(value.room) && isRecord(value.ruleset) &&
+      return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfoLike(value.room) && (isRecord(value.setup) || isRecord(value.ruleset)) &&
         value.snapshotWireVersion === SNAPSHOT_WIRE_VERSION;
     case 'notice':
       return typeof value.message === 'string';

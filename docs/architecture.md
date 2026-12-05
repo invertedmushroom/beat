@@ -5,7 +5,7 @@
 - `index.html` loads `src/main.ts`.
 - `src/main.ts` constructs the app and mounts the UI.
 - `src/app.ts` is the main application controller: it manages menu state, room modes, rule editing, engine startup, and networking.
-- `src/engine/worker.ts` runs the authoritative simulation in a Web Worker.
+- `src/engine/worker.ts` registers the built-in simulations. `src/engine/gameWorker.ts` runs the selected game in a Web Worker.
 - `src/net/webrtc.ts` manages host/client WebRTC sessions and snapshot/input messaging.
 - `src/rooms/spacetimeDirectory.ts`, `src/rooms/httpDirectory.ts`, and `src/rooms/localDirectory.ts` provide room discovery and signaling backends.
 - `src/engine/rulesValidation.ts` validates the JSON rule schema before starting a game.
@@ -42,7 +42,7 @@
 - `Solo` uses `ruleset.npcs.sessionSpawns` to populate session actors and does not advertise a room.
 - `Lab` uses `ruleset.npcs.labSpawns`, shows lab control UI, and can spawn additional NPC archetypes.
 - `Host` creates a `RoomInfo` advertisement and starts a `HostSession` for direct peer signaling.
-- `Client` joins a selected room and receives the host's ruleset via WebRTC welcome.
+- `Client` receives the host's versioned game setup in the WebRTC welcome and verifies its hash against the advertised room before accepting snapshots.
 
 ## Rules pipeline
 
@@ -136,7 +136,7 @@ network formats are unchanged.
 
 ### Entry points
 
-- `src/engine/worker.ts` defines the simulation world and runtime state.
+- `src/engine/gameWorker.ts` owns the match clock, Rapier world, event queue, and checkpointed RNG.
 - `EngineClient` on the main thread communicates with the worker.
 - The worker keeps all game state and publishes snapshots.
 - The worker publishes its next accumulator deadline in the absolute monotonic host clock. `EngineClient` caches that timing for pongs and emits timing updates to the host's phase detector. The host pushes phase changes over control so clients can reschedule pending inputs without waiting for another ping.
@@ -197,5 +197,5 @@ When hosting, the room advertisement contains:
 - `src/engine/rulesValidation.ts` defines the supported rule schema and validator ranges.
 - `src/engine/protocol.ts` defines the TypeScript types for rules, abilities, mechanics, and snapshots.
 - `src/app.ts` wires the UI, rules editing, room flow, and engine lifecycle.
-- `src/engine/worker.ts` contains the actual simulation logic and runtime mechanics.
+- `src/games/arenaClassic/simulation.ts` owns Arena Classic gameplay and the state of each match.
 - `src/rooms/spacetimeDirectory.ts` contains STDB integration and hosted-room lifecycle.

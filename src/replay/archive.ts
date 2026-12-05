@@ -1,8 +1,6 @@
-import type { EngineSnapshot, Ruleset } from '../engine/protocol';
-import { getGameDescriptor, resolveSetupOrLegacyRuleset, resolveSetupWorldBounds } from '../games/registry';
-import type { GameSetup } from '../games/types';
+import type { EngineSnapshot, MatchConfigSource } from '../engine/protocol';
+import { ARENA_CLASSIC_GAME_ID, readMatchSetup, resolveSetupTickRate, resolveSetupWorldBounds } from '../games/registry';
 import { withoutMigrationState } from '../net/compactSnapshot';
-import { validateRuleset } from '../engine/rulesValidation';
 import { dequantizePosition, quantizePosition, MAX_SNAPSHOT_FRAME_BYTES, SNAPSHOT_PACKET_BYTES, SnapshotDecoder, SnapshotEncoder } from '../net/snapshotCodec';
 
 export const MAX_REPLAY_BYTES = 16 * 1024 * 1024;
@@ -13,7 +11,7 @@ const MAGIC = new TextEncoder().encode('BEATRPL1');
 
 export type ReplaySource = 'solo' | 'lab' | 'host' | 'client';
 export type ReplayDiagnostics = { pendingInputs: number; predictionError: number; snapCorrections: number; predictedPosition?: { x: number; y: number } };
-export type ReplayMetadata = { version: 1; ruleset: Ruleset; setup?: GameSetup; source: ReplaySource; recordedAt: number; localPlayerId?: string };
+export type ReplayMetadata = MatchConfigSource & { version: 1; source: ReplaySource; recordedAt: number; localPlayerId?: string };
 export type ReplayFrame = { tick: number; keyframe: boolean; packets: readonly Uint8Array[]; diagnostics?: ReplayDiagnostics };
 export type ReplayClip = Readonly<{ metadata: ReplayMetadata; frames: readonly ReplayFrame[]; bytes: number; durationMs: number }>;
 type Group = { frames: ReplayFrame[]; bytes: number };
@@ -23,10 +21,13 @@ export function replayWorldBounds(metadata: ReplayMetadata) {
 }
 
 export function replayTickRate(metadata: ReplayMetadata): number {
-  const setup = metadata.setup;
-  if (!setup) return metadata.ruleset.tickRate;
-  const game = getGameDescriptor(setup.gameId, setup.version);
-  return game.resolveTickRate?.(setup.config) ?? game.tickRate;
+  return metadata.setup ? resolveSetupTickRate(metadata.setup) : metadata.ruleset.tickRate;
+}
+
+function matchesReplay(snapshot: EngineSnapshot, metadata: ReplayMetadata): boolean {
+  const gameId = metadata.setup?.gameId ?? ARENA_CLASSIC_GAME_ID;
+  if ((snapshot.gameId ?? ARENA_CLASSIC_GAME_ID) !== gameId) return false;
+  return gameId !== ARENA_CLASSIC_GAME_ID || snapshot.rulesetId === metadata.ruleset?.id;
 }
 
 /** An independent baseline chain. Whole checkpoint groups are evicted together. */
@@ -41,7 +42,8 @@ export class ReplayRecorder {
   constructor(metadata: ReplayMetadata, private readonly limits = { maxBytes: MAX_REPLAY_BYTES, maxDurationMs: MAX_REPLAY_DURATION_MS }) {
     if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1 || limits.maxBytes > MAX_REPLAY_BYTES ||
         !Number.isFinite(limits.maxDurationMs) || limits.maxDurationMs < 1 || limits.maxDurationMs > MAX_REPLAY_DURATION_MS) throw new Error('Invalid replay recording limits');
-    this.metadata = structuredClone(metadata);
+    const { setup, ruleset, ...header } = structuredClone(metadata);
+    this.metadata = setup ? { ...header, ...readMatchSetup(setup, ruleset) } : { ...header, ruleset };
     this.tickRate = replayTickRate(this.metadata);
     const keyframeTicks = Math.max(1, Math.min(this.tickRate * 2, Math.floor(limits.maxDurationMs / 1000 * this.tickRate)));
     this.encoder = new SnapshotEncoder(replayWorldBounds(this.metadata), keyframeTicks, 3);
@@ -49,7 +51,7 @@ export class ReplayRecorder {
 
   record(snapshot: EngineSnapshot, diagnostics?: ReplayDiagnostics): boolean {
     if (snapshot.tick - this.lastTick < Math.max(1, Math.ceil(this.tickRate / 30))) return false;
-    if (snapshot.rulesetId !== this.metadata.ruleset.id) throw new Error('Replay ruleset changed');
+    if (!matchesReplay(snapshot, this.metadata)) throw new Error('Replay game or ruleset changed');
     if (diagnostics?.predictedPosition && (this.metadata.source !== 'client' || !this.metadata.localPlayerId ||
       !Number.isFinite(diagnostics.predictedPosition.x) || !Number.isFinite(diagnostics.predictedPosition.y))) throw new Error('Invalid replay prediction sample');
     const current = this.groups.at(-1);
@@ -84,7 +86,8 @@ export class ReplayRecorder {
 
 export function serializeReplay(clip: ReplayClip): Uint8Array<ArrayBuffer> {
   const worldBounds = replayWorldBounds(clip.metadata);
-  const metadata = new TextEncoder().encode(JSON.stringify(clip.metadata));
+  const { setup, ruleset, ...header } = clip.metadata;
+  const metadata = new TextEncoder().encode(JSON.stringify({ ...header, ...(setup ? { setup } : { ruleset }) }));
   if (metadata.length > 1024 * 1024) throw new Error('Replay metadata is too large');
   const size = 12 + metadata.length + clip.frames.reduce((sum, frame) => sum + frameBytes(frame), 0);
   if (size > MAX_REPLAY_FILE_BYTES) throw new Error('Replay file is too large');
@@ -126,12 +129,10 @@ export function parseReplay(buffer: ArrayBuffer): ReplayClip {
   if (!isRecord(raw) || raw.version !== 1 || !['solo', 'lab', 'host', 'client'].includes(String(raw.source)) ||
       typeof raw.recordedAt !== 'number' || !Number.isFinite(raw.recordedAt) ||
       (raw.localPlayerId !== undefined && (typeof raw.localPlayerId !== 'string' || raw.localPlayerId.length > 96))) throw new Error('Invalid replay metadata');
-  const ruleset = validateRuleset(raw.ruleset);
-  const setup = raw.setup !== undefined ? resolveSetupOrLegacyRuleset(raw.setup, ruleset) : undefined;
+  const { ruleset, setup } = readMatchSetup(raw.setup, raw.ruleset);
   const metadata: ReplayMetadata = {
     version: 1,
-    ruleset,
-    ...(setup ? { setup } : {}),
+    ...(raw.setup === undefined && ruleset ? { ruleset } : { setup, ruleset }),
     source: raw.source as ReplaySource,
     recordedAt: raw.recordedAt,
     localPlayerId: raw.localPlayerId as string | undefined,
@@ -164,7 +165,7 @@ export function parseReplay(buffer: ArrayBuffer): ReplayClip {
       packets.push(packet);
       snapshot = decoder.receive(packet.buffer, 0).snapshot ?? snapshot;
     }
-    if (!snapshot || snapshot.rulesetId !== metadata.ruleset.id || snapshot.tick !== tick) throw new Error('Invalid replay snapshot');
+    if (!snapshot || !matchesReplay(snapshot, metadata) || snapshot.tick !== tick) throw new Error('Invalid replay snapshot');
     validateGeometry(snapshot);
     const frame = { tick, keyframe: Boolean(flags & 1), packets, diagnostics };
     bytes += frameBytes(frame);

@@ -1,15 +1,10 @@
-import type { EngineCheckpoint, EngineSnapshot, Ruleset } from '../../engine/protocol';
-import { ARENA_CLASSIC_GAME_ID, ARENA_CLASSIC_VERSION, arenaClassicDescriptor, createArenaClassicSetup } from './descriptor';
+import type { Ruleset } from '../../engine/protocol';
+import type { GameModule } from '../types';
+import { arenaClassicDescriptor } from './descriptor';
+import { createArenaSimulation } from './simulation';
 
-export { ARENA_CLASSIC_GAME_ID, ARENA_CLASSIC_VERSION, arenaClassicDescriptor, createArenaClassicSetup };
-
-export function checkpointFromArenaSnapshot(snapshot: EngineSnapshot, ruleset: Ruleset): EngineCheckpoint {
-  return {
-    version: 1,
-    tick: snapshot.tick,
-    ruleset,
-    setup: createArenaClassicSetup(ruleset),
-    rngState: snapshot.rngState,
-    snapshot,
-  };
-}
+export const arenaClassicModule: GameModule<Ruleset> = {
+  ...arenaClassicDescriptor,
+  init: ctx => createArenaSimulation(ctx),
+  restoreCheckpoint: (ctx, checkpoint, localPlayerId) => createArenaSimulation(ctx, checkpoint, localPlayerId),
+};

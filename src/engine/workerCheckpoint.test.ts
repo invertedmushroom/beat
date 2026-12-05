@@ -46,7 +46,7 @@ describe('worker checkpoint export and hydration during active combat', () => {
       expect(chargeAbilityIndex).toBeGreaterThanOrEqual(0);
 
       send({ type: 'export-checkpoint' });
-      expect(events).toContainEqual({ type: 'checkpoint-error', message: 'Cannot export checkpoint before engine initialization' });
+      await vi.waitFor(() => expect(events).toContainEqual({ type: 'checkpoint-error', message: 'Cannot export checkpoint before engine initialization' }));
       send({ type: 'init', ruleset: rules, seed: 424242 });
       await vi.waitFor(() => expect(events.some((e) => e.type === 'ready')).toBe(true), { timeout: 5_000 });
 
