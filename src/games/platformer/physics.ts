@@ -3,6 +3,7 @@ import type { PlayerInput, PlayerSnapshot, PlayerSpawn } from '../../engine/prot
 import type { GameInitContext, GameRapierEvents } from '../types';
 import type { PlatformerConfig } from './descriptor';
 import { ferryX, type PlatformerLevel, type Rect } from './levelSchema';
+import { GuidedPress, type PressStates } from './springPress';
 import type { RiderState } from './state';
 
 type Context = Pick<GameInitContext<PlatformerConfig>, 'world' | 'rapier' | 'tickRate'>;
@@ -11,16 +12,20 @@ const JUMP_SPEED = 10.2;
 type Rider = { body: RAPIER.RigidBody; collider: RAPIER.Collider; player: PlayerSnapshot; motor: RiderState };
 type Trigger = { kind: 'switch' | 'checkpoint' | 'hazard' | 'exit'; rect: Rect };
 
-export class FerryWorld {
+export class PlatformerWorld {
   readonly riders = new Map<string, Rider>();
   private readonly byCollider = new Map<number, Rider>();
   private readonly triggers = new Map<number, Trigger>();
   private readonly doors = new Map<string, RAPIER.Collider>();
   private readonly ferries = new Map<string, RAPIER.RigidBody>();
   private readonly supports = new Map<number, string>();
+  private readonly fixedGeometry: RAPIER.Collider[] = [];
+  private readonly ledgeTops = new Map<number, number>();
+  private readonly pads = new Set<number>();
+  private readonly presses: GuidedPress[];
   private readonly controller: RAPIER.KinematicCharacterController;
 
-  constructor(private readonly ctx: Context, readonly level: PlatformerLevel, tick: number, switches: Record<string, number>) {
+  constructor(private readonly ctx: Context, readonly level: PlatformerLevel, tick: number, switches: Record<string, number>, motions?: PressStates) {
     const { world, rapier } = ctx;
     this.controller = world.createCharacterController(0.02);
     this.controller.setUp({ x: 0, y: -1 });
@@ -28,6 +33,8 @@ export class FerryWorld {
     this.controller.enableSnapToGround(0.18);
     this.controller.setMaxSlopeClimbAngle(Math.PI / 4);
     for (const rect of level.solids) this.fixed(rect);
+    for (const ledge of level.oneWay) this.ledgeTops.set(this.fixed(ledge).handle, ledge.y - ledge.height / 2);
+    for (const pad of level.bouncePads) this.pads.add(this.fixed(pad).handle);
     for (const door of level.doors) this.doors.set(door.id, this.fixed(door));
     this.updateDoors(switches);
     for (const ferry of level.movingPlatforms) {
@@ -42,11 +49,27 @@ export class FerryWorld {
     this.sensor('exit', level.exit);
     // Populate Rapier's query pipeline before the first KCC movement, including on restore.
     world.step();
+    this.presses = level.presses.map(spec => new GuidedPress(ctx, spec, tick, motions?.[spec.id]));
+  }
+
+  dispose() {
+    for (const id of this.riders.keys()) this.remove(id);
+    for (const body of this.ferries.values()) this.ctx.world.removeRigidBody(body);
+    for (const press of this.presses) press.dispose();
+    for (const collider of this.fixedGeometry) this.ctx.world.removeCollider(collider, false);
+    this.ctx.world.removeCharacterController(this.controller);
+  }
+
+  pressState(): { presses?: PressStates } {
+    if (!this.presses.length) return {};
+    return { presses: Object.fromEntries(this.presses.map(p => [p.spec.id, p.read()])) };
   }
 
   private fixed(rect: Rect) {
-    return this.ctx.world.createCollider(this.ctx.rapier.ColliderDesc.cuboid(rect.width / 2, rect.height / 2)
+    const collider = this.ctx.world.createCollider(this.ctx.rapier.ColliderDesc.cuboid(rect.width / 2, rect.height / 2)
       .setTranslation(rect.x, rect.y).setRotation(rect.angle ?? 0));
+    this.fixedGeometry.push(collider);
+    return collider;
   }
   private sensor(kind: Trigger['kind'], rect: Rect) {
     const collider = this.fixed(rect);
@@ -59,7 +82,7 @@ export class FerryWorld {
     for (const door of this.level.doors) this.doors.get(door.id)!.setEnabled(switches[door.opensWhen] === undefined);
   }
 
-  resetPrediction(player: PlayerSnapshot, motor: RiderState, tick: number, switches: Record<string, number>) {
+  resetPrediction(player: PlayerSnapshot, motor: RiderState, tick: number, switches: Record<string, number>, motions?: PressStates) {
     this.updateDoors(switches);
     for (const ferry of this.level.movingPlatforms) {
       const body = this.ferries.get(ferry.id)!;
@@ -74,6 +97,7 @@ export class FerryWorld {
     r.body.setTranslation(player, true);
     r.body.setNextKinematicTranslation(player);
     this.ctx.world.step();
+    if (motions) for (const press of this.presses) press.reset(tick, motions[press.spec.id]);
     return r;
   }
 
@@ -112,6 +136,7 @@ export class FerryWorld {
   }
 
   advance(tick: number, switches: Record<string, number>) {
+    for (const press of this.presses) press.advance(tick);
     const carry = new Map<string, number>();
     for (const ferry of this.level.movingPlatforms) {
       const body = this.ferries.get(ferry.id)!;
@@ -133,17 +158,38 @@ export class FerryWorld {
     // combined displacement against the rest of the world exactly once.
     this.controller.computeColliderMovement(collider, { x: stride + carry, y: deck ? 0 : vy * dt },
       this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, other =>
-        !this.byCollider.has(other.handle) && !(deck && this.supports.get(other.handle) === deck.id));
+        this.canCollide(other, pos.y + 0.69, vy, deck?.id));
     const delta = this.controller.computedMovement();
     const grounded = !!deck || (this.controller.computedGrounded() && vy >= 0);
     const landed = grounded && tick - motor.lastGroundTick > 4;
-    if (grounded) motor.lastGroundTick = tick;
-    motor.support = deck ? deck.id : grounded ? this.support() : '';
-    player.vy = grounded ? 0 : delta.y / dt;
+    motor.support = '';
+    player.vy = delta.y / dt;
+    if (grounded) this.land(rider, tick, deck?.id);
     player.vx = delta.x / dt;
     body.setNextKinematicTranslation({ x: Math.max(-this.level.worldBounds.width / 2 + 0.36,
       Math.min(this.level.worldBounds.width / 2 - 0.36, pos.x + delta.x)), y: pos.y + delta.y });
-    animate(player, motor.move, grounded, landed, tick);
+    animate(player, motor.move, grounded && player.vy === 0, landed, tick);
+  }
+
+  private land({ player, motor }: Rider, tick: number, deck?: string) {
+    motor.support = deck ?? this.support();
+    const bounce = this.pads.size > 0 && this.onPad();
+    player.vy = bounce ? -16 : 0;
+    motor.lastGroundTick = bounce ? -10 : tick;
+  }
+
+  private canCollide(other: RAPIER.Collider, feet: number, vy: number, deck?: string) {
+    if (this.byCollider.has(other.handle) || (deck && this.supports.get(other.handle) === deck)) return false;
+    const top = this.ledgeTops.get(other.handle);
+    return top === undefined || (vy >= 0 && feet <= top + 0.04);
+  }
+
+  private onPad() {
+    for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
+      const hit = this.controller.computedCollision(i);
+      if (hit?.collider && hit.normal1.y < -0.5 && this.pads.has(hit.collider.handle)) return true;
+    }
+    return false;
   }
 
   private riddenDeck(rider: Rider, vy: number, x: number) {
@@ -161,7 +207,16 @@ export class FerryWorld {
     return '';
   }
 
+  private impacts(events: GameRapierEvents, activate: (r: Rider, trigger: Trigger) => void) {
+    for (const hit of events.contactForces) {
+      const press = this.presses.find(p => p.struck(hit));
+      const rider = this.byCollider.get(hit.handleA) ?? this.byCollider.get(hit.handleB);
+      if (press && rider) activate(rider, { kind: 'hazard', rect: press.spec });
+    }
+  }
+
   contacts(events: GameRapierEvents, activate: (r: Rider, trigger: Trigger) => void) {
+    this.impacts(events, activate);
     for (const hit of events.contacts) {
       if (!hit.started || !hit.sensor) continue;
       const rider = this.byCollider.get(hit.handleA) ?? this.byCollider.get(hit.handleB);

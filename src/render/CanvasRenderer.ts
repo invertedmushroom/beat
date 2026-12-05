@@ -39,6 +39,7 @@ export class CanvasRenderer {
   private cameraZoom = 1;
   private cameraSpec: GameCameraSpec = { mode: 'fit-world' };
   private cameraFollowPos?: Vec2;
+  private sceneId?: string;
   private lastDrawAtMs?: number;
   private aimGhost?: Vec2;
   private predictionGhost?: { playerId: string; x: number; y: number };
@@ -230,7 +231,12 @@ export class CanvasRenderer {
   }
 
   private worldBounds(): WorldBounds | undefined {
-    return this.gameModule?.worldBounds ?? (this.ruleset ? this.ruleset.arena : undefined);
+    const scene = this.snapshot && this.gameModule?.sceneForSnapshot?.(this.snapshot);
+    if (scene?.id !== this.sceneId) {
+      this.cameraFollowPos = undefined;
+      this.sceneId = scene?.id;
+    }
+    return scene?.worldBounds ?? this.gameModule?.worldBounds ?? (this.ruleset ? this.ruleset.arena : undefined);
   }
 
   private cameraForCurrentViewport(): CameraState | undefined {
@@ -263,7 +269,8 @@ export class CanvasRenderer {
   }
 
   private desiredCameraTarget(): Vec2 | undefined {
-    const player = this.snapshot?.players.find((candidate) => candidate.playerId === this.localPlayerId && candidate.alive);
+    const player = this.snapshot?.players.find((candidate) => candidate.playerId === this.localPlayerId && candidate.alive)
+      ?? this.snapshot?.players.find(candidate => candidate.alive);
     if (!player) {
       return this.cameraFollowPos;
     }

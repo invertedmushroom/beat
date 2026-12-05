@@ -137,6 +137,7 @@ export interface GameClientModule {
   readonly camera: GameCameraSpec;
   readonly worldBounds: WorldBounds;
   readonly pickRadius?: number;
+  sceneForSnapshot?(snapshot: EngineSnapshot): { id: string; worldBounds: WorldBounds } | undefined;
   render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot | undefined, options: GameRenderOptions): void;
   createClientPredictor?(): Promise<ClientPredictor>;
 }

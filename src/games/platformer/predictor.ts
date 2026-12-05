@@ -4,7 +4,7 @@ import type { PlayerSnapshot } from '../../engine/protocol';
 import type { ClientPredictor } from '../types';
 import { platformer, type PlatformerConfig } from './descriptor';
 import { levelById } from './levels';
-import { FerryWorld } from './physics';
+import { PlatformerWorld } from './physics';
 import { isPlatformerState } from './state';
 import { ferryX } from './levelSchema';
 
@@ -12,7 +12,7 @@ function predictionScene(levelId: string) {
   const world = new RAPIER.World({ x: 0, y: 0 });
   const tickRate = platformer.tickRate;
   world.timestep = 1 / tickRate;
-  return { world, scene: new FerryWorld({ rapier: RAPIER, world, tickRate }, levelById(levelId), 0, {}) };
+  return { world, scene: new PlatformerWorld({ rapier: RAPIER, world, tickRate }, levelById(levelId), 0, {}) };
 }
 
 export async function createPlatformerPredictor(config: PlatformerConfig): Promise<ClientPredictor> {
@@ -35,7 +35,7 @@ export async function createPlatformerPredictor(config: PlatformerConfig): Promi
       if (!motor || !pending.length) return player;
       const sequence = pending[pending.length - 1].sequence;
       if (snapshot.tick === lastTick && sequence === lastInput && previous) return previous;
-      const rider = scene.resetPrediction(player, motor, snapshot.tick, state.switches);
+      const rider = scene.resetPrediction(player, motor, snapshot.tick, state.switches, state.presses);
       let tick = snapshot.tick;
       for (const input of pending) {
         scene.input(player.playerId, input, tick);

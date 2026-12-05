@@ -3,7 +3,7 @@ import { stableJson } from '../utils/stableJson';
 import { sha256Hex } from '../utils/hash';
 import { ARENA_CLASSIC_GAME_ID, arenaClassicDescriptor, createArenaClassicSetup } from './arenaClassic/descriptor';
 import { createArenaClassicClientModule } from './arenaClassic/render';
-import { platformer } from './platformer/descriptor';
+import { platformer, singleCrossing } from './platformer/descriptor';
 import { createPlatformerClient } from './platformer/render';
 import type { GameClientModule, GameDescriptor, GameSetup, WorldBounds } from './types';
 
@@ -16,17 +16,21 @@ interface RegisteredGame<TConfig = unknown> {
   readonly createClient: ClientFactory<TConfig>;
 }
 
-const games = new Map<string, RegisteredGame<unknown>>();
+const games = new Map<string, RegisteredGame>();
+const versions = new Map<string, RegisteredGame>();
 
 export function registerGame<TConfig>(descriptor: GameDescriptor<TConfig>, createClient: ClientFactory<TConfig>): void {
-  games.set(descriptor.id, {
+  const entry = {
     descriptor: descriptor as GameDescriptor<unknown>,
     createClient: createClient as ClientFactory<unknown>,
-  });
+  };
+  versions.set(`${descriptor.id}@${descriptor.version}`, entry);
+  if ((games.get(descriptor.id)?.descriptor.version ?? 0) <= descriptor.version) games.set(descriptor.id, entry);
 }
 
 // Register built-in Arena Classic immediately.
 registerGame<Ruleset>(arenaClassicDescriptor, createArenaClassicClientModule);
+registerGame(singleCrossing, config => createPlatformerClient(config, singleCrossing.version));
 registerGame(platformer, createPlatformerClient);
 
 export function listGameDescriptors(): GameDescriptor[] {
@@ -40,15 +44,21 @@ export function isGameSnapshotState(snapshot: Pick<EngineSnapshot, 'gameId' | 't
   return raw === undefined || (raw !== null && typeof raw === 'object' && !Array.isArray(raw));
 }
 
-export function getGameDescriptor(gameId: string, requiredVersion?: number): GameDescriptor {
+function registeredGame(gameId: string, requiredVersion?: number): RegisteredGame {
   const entry = games.get(gameId);
   if (!entry) {
     throw new Error(`Unknown game "${gameId}"`);
   }
-  if (requiredVersion !== undefined && entry.descriptor.version !== requiredVersion) {
+  if (requiredVersion !== undefined) {
+    const version = versions.get(`${gameId}@${requiredVersion}`);
+    if (version) return version;
     throw new Error(`Unsupported game version ${requiredVersion} for "${gameId}" (installed version ${entry.descriptor.version})`);
   }
-  return entry.descriptor;
+  return entry;
+}
+
+export function getGameDescriptor(gameId: string, requiredVersion?: number): GameDescriptor {
+  return registeredGame(gameId, requiredVersion).descriptor;
 }
 
 /**
@@ -115,14 +125,7 @@ export function resolveSetupWorldBounds(setup: GameSetup): WorldBounds {
 }
 
 export function createGameClientModule(setup: GameSetup): GameClientModule {
-  const entry = games.get(setup.gameId);
-  if (!entry) {
-    throw new Error(`Unknown game "${setup.gameId}"`);
-  }
-  if (entry.descriptor.version !== setup.version) {
-    throw new Error(`Unsupported game version ${setup.version} for "${setup.gameId}" (installed version ${entry.descriptor.version})`);
-  }
-  return entry.createClient(setup.config);
+  return registeredGame(setup.gameId, setup.version).createClient(setup.config);
 }
 
 /** Deterministic SHA-256 of canonical JSON for a validated `{ gameId, version, config }` match setup. */

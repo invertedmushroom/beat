@@ -394,6 +394,7 @@ export class SnapshotSmoother {
     for (const player of snapshot.players) {
       liveIds.add(player.playerId);
       const history = this.playerHistory.get(player.playerId) ?? [];
+      if (history.at(-1)?.value.respawnTick !== player.respawnTick) history.length = 0;
       if (history[history.length - 1]?.tick !== snapshot.tick) {
         history.push({ tick: snapshot.tick, value: { ...player } });
       }

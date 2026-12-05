@@ -6,8 +6,13 @@ import { createSeededRng } from '../../engine/prng';
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SnapshotEncoder, SnapshotDecoder } from '../../net/snapshotCodec';
 import { SnapshotSmoother } from '../../net/snapshotSmoothing';
+import { createGameClientModule, resolveSetupWorldBounds } from '../registry';
+import { bellows } from './levels/bellows';
+import { pressworks } from './levels/pressworks';
 import { platformer } from './descriptor';
-import { platformerModule } from '.';
+import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
+import { ReplayPlayer } from '../../replay/player';
+import { platformerModule, singleCrossingModule } from '.';
 import { floodgate } from './levels/floodgate';
 import { ferryX, validatePlatformerLevel } from './levelSchema';
 import type { PlatformerState } from './state';
@@ -18,18 +23,19 @@ const cleanup: (() => void)[] = [];
 beforeAll(initializeRapier);
 afterEach(() => { for (const free of cleanup.splice(0)) free(); });
 
-function match(restored?: EngineSnapshot) {
+function match(restored?: EngineSnapshot, levelId = 'floodgate', game = platformerModule) {
   const world = new RAPIER.World({ x: 0, y: 0 });
   const queue = new RAPIER.EventQueue(true);
   cleanup.push(() => { queue.free(); world.free(); });
   world.timestep = 1 / platformer.tickRate;
-  const config = platformer.createDefaultConfig();
+  const config = game.validateConfig({ levelId });
   const ctx = { rapier: RAPIER, world, rng: createSeededRng(1), config, tickRate: platformer.tickRate,
     colliders: new ColliderMetadataRegistry(), notice() {} };
-  const setup = { gameId: platformer.id, version: 1, config };
-  const sim = restored ? platformerModule.restoreCheckpoint(ctx, { version: 1, tick: restored.tick, setup, snapshot: restored }) : platformerModule.init(ctx);
-  let seq = 0;
-  return { sim, add(id: string, x: number, y: number) {
+  const setup = { gameId: game.id, version: game.version, config };
+  const sim = restored ? game.restoreCheckpoint(ctx, { version: 1, tick: restored.tick, setup, snapshot: restored }) : game.init(ctx);
+  let seq = Math.max(0, ...restored?.players.map(p => p.lastInputSequence) ?? []);
+  const bodyCount = () => ({ bodies: world.bodies.len(), colliders: world.colliders.len(), joints: world.impulseJoints.len() });
+  return { sim, bodyCount, add(id: string, x: number, y: number) {
     sim.addPlayer({ playerId: id, peerId: id, displayName: id, local: true, hue: 23, spawnPoint: { x, y } });
   }, input(id: string, moveX: number, jump = false) {
     sim.submitInput(id, { sequence: ++seq, moveX, moveY: 0, aimDx: 1, aimDy: 0, sampledAtMs: 0,
@@ -40,8 +46,91 @@ function match(restored?: EngineSnapshot) {
   } };
 }
 
+
+function until(m: ReturnType<typeof match>, condition: (s: EngineSnapshot) => boolean, budget = 700) {
+  let s = m.sim.readSnapshot();
+  for (let n = 0; n < budget && !condition(s); n++) s = m.advance(1);
+  expect(condition(s), JSON.stringify({ tick: s.tick, players: s.players.map(p => [p.x, p.y]), state: s.gameState })).toBe(true);
+  return s;
+}
+
+it('takes both riders through the gallery, over its spillway and through the timed presses to the final beacon', () => {
+  const m = match(); m.add('keeper', -17.3, 1.8); m.add('rider', -2.35, 2.2);
+  until(m, s => s.players[1].x >= 6.7);
+  m.input('rider', 1);
+  const gallery = until(m, s => s.gameState?.levelId === 'bellows');
+  expect(gallery.players.map(p => p.x)).toEqual(bellows.spawns.map(p => p.x));
+  expect(gallery.match.finished).toBe(false);
+  expect(m.bodyCount()).toEqual(match(gallery).bodyCount());
+  expect(gallery.players.every(p => p.respawnTick === gallery.tick)).toBe(true);
+  const lifted = until(m, s => s.players[1].vy < -13);
+  expect(lifted.players[1].x).toBeLessThan(-30);
+  const vent = until(m, s => !!(s.gameState as PlatformerState).switches.vent);
+  expect(vent.players[1].y).toBeCloseTo(-1.45, 1);
+  const beforeGap = until(m, s => s.players[1].x >= 6.8);
+  expect((beforeGap.gameState as PlatformerState).riders[1].checkpoint).toBe('spillway');
+  m.input('rider', 1, true);
+  until(m, s => s.gameState?.levelId === 'pressworks');
+  const end = until(m, s => s.match.finished, 2000);
+  expect(end.players[1].x).toBeGreaterThan(65);
+  expect(end.gameState?.levelId).toBe('pressworks');
+});
+
+it('replicates wide positions and restores a moving spring on its original cycle', () => {
+  const m = match(undefined, pressworks.id);
+  m.add('rider', -69, 2);
+  const frame = m.advance(32);
+  const setup = { gameId: platformer.id, version: platformer.version, config: platformer.createDefaultConfig() };
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, 'platformer');
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(frame)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  expect(decoded?.players[0].x).toBeCloseTo(-69, 2);
+  const restored = match(decoded!);
+  expect(restored.sim.readSnapshot().gameState).toEqual(frame.gameState);
+  const at = (s: EngineSnapshot) => (s.gameState as PlatformerState).presses!['forge-press'];
+  expect(Math.abs(at(frame).vy)).toBeGreaterThan(1);
+  const actual = at(restored.advance(7)), expected = at(m.advance(7));
+  expect(actual.y).toBeCloseTo(expected.y, 3);
+  expect(actual.vy).toBeCloseTo(expected.vy, 3);
+  for (const presses of [undefined, {}, { ...frame.gameState?.presses as object, 'forge-press': { y: 1e4, vy: 0 } }]) {
+    expect(() => match({ ...frame, gameState: { ...frame.gameState, presses } })).toThrow(/Invalid platformer checkpoint/);
+  }
+  expect(createGameClientModule(setup).sceneForSnapshot?.(frame)?.worldBounds).toEqual(pressworks.worldBounds);
+  expect(resolveSetupWorldBounds({ ...setup, version: 1 })).toEqual(floodgate.worldBounds);
+});
+
+it('respawns a rider struck by a loaded spring press at the last checkpoint', () => {
+  const m = match(undefined, pressworks.id);
+  m.add('rider', -43, 2); m.advance(4); m.input('rider', 1);
+  until(m, s => s.players[0].x >= -38.8);
+  m.input('rider', 0);
+  const crushed = until(m, s => s.players[0].respawnTick > 0, 150);
+  expect(crushed.players[0].x).toBeCloseTo(-43, 2);
+  expect(crushed.events?.some(e => e.kind === 'hazard')).toBe(true);
+});
+
+it('plays the original single-stage archive with its 42 m coordinate range and finish condition', () => {
+  const m = match(undefined, 'floodgate', singleCrossingModule);
+  m.add('keeper', -17.3, 1.8);
+  m.add('rider', -2.35, 2.2);
+  until(m, s => s.players[1].x >= 6.7);
+  m.input('rider', 1);
+  const end = until(m, s => s.match.finished);
+  expect(end.gameState?.levelId).toBe('floodgate');
+  const setup = { gameId: 'platformer', version: 1, config: { levelId: 'floodgate' } };
+  const recorder = new ReplayRecorder({ version: 1, setup, source: 'host', recordedAt: 0 });
+  recorder.record(end);
+  const clip = parseReplay(serializeReplay(recorder.clip()!).buffer);
+  const last = new ReplayPlayer(clip).frame(0).snapshot;
+  expect(createGameClientModule(clip.metadata.setup!).version).toBe(1);
+  expect(last.match.finished).toBe(true);
+  expect(last.players[1].x).toBeCloseTo(end.players[1].x, 2);
+});
+
 it('validates entity references, rotated geometry and the whole ferry route', () => {
-  expect(() => validatePlatformerLevel(floodgate)).not.toThrow();
+  for (const level of [floodgate, bellows, pressworks]) expect(() => validatePlatformerLevel(level)).not.toThrow();
+  expect(() => validatePlatformerLevel({ ...pressworks, presses: [{ ...pressworks.presses[0], stroke: 40 }] })).toThrow();
   for (const changes of [{ doors: [{ ...floodgate.doors[0], opensWhen: 'absent' }] },
     { movingPlatforms: [{ ...floodgate.movingPlatforms[0], toX: 21 }] }, { hazards: [...floodgate.switches] }])
     expect(() => validatePlatformerLevel({ ...floodgate, ...changes })).toThrow();

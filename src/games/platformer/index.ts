@@ -1,11 +1,12 @@
 import type { EngineSnapshot } from '../../engine/protocol';
 import type { GameInitContext, GameModule, GamePresentationEvent, GameSimulation } from '../types';
-import { platformer, type PlatformerConfig } from './descriptor';
-import { levelById } from './levels';
-import { FerryWorld } from './physics';
+import { platformer, singleCrossing, type PlatformerConfig } from './descriptor';
+import type { PlatformerLevel } from './levelSchema';
+import { levelById, successor } from './levels';
+import { PlatformerWorld } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
 
-function restorePlayers(scene: FerryWorld, restored: EngineSnapshot, state: PlatformerState) {
+function restorePlayers(scene: PlatformerWorld, restored: EngineSnapshot, state: PlatformerState) {
   for (const p of restored.players) {
     const motor = state.riders.find(r => r.playerId === p.playerId);
     if (!motor) throw new Error('Missing platformer rider state');
@@ -13,18 +14,34 @@ function restorePlayers(scene: FerryWorld, restored: EngineSnapshot, state: Plat
   }
 }
 
-function simulate(ctx: GameInitContext<PlatformerConfig>, state: PlatformerState, restored?: EngineSnapshot): GameSimulation {
-  const level = levelById(state.levelId);
+type NextLevel = (current: PlatformerLevel) => PlatformerLevel | undefined;
+function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, state: PlatformerState, restored?: EngineSnapshot): GameSimulation {
   let tick = restored?.tick ?? 0;
   let finishedTick = state.finishedTick;
   let events = structuredClone(restored?.events ?? []);
-  const switches = { ...state.switches };
-  const scene = new FerryWorld(ctx, level, tick, switches);
+  let switches = { ...state.switches };
+  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses);
   if (restored) restorePlayers(scene, restored, state);
 
   function emit(kind: string, x: number, y: number, actorId?: string) {
     const event: GamePresentationEvent = { id: tick * 64 + events.filter(e => e.tick === tick).length, tick, kind, x, y, actorId };
     events.push(event);
+  }
+
+  function enterLevel(next: PlatformerLevel) {
+    const party = [...scene.riders.values()];
+    scene.dispose();
+    switches = {};
+    events = [];
+    scene = new PlatformerWorld(ctx, next, tick, switches);
+    for (const { player, motor } of party) {
+      scene.add({ ...player, local: false });
+      const rider = scene.riders.get(player.playerId)!;
+      rider.player.respawnTick = tick;
+      rider.player.lastInputSequence = player.lastInputSequence;
+      rider.player.jumpHeld = player.jumpHeld;
+      rider.motor.move = motor.move;
+    }
   }
 
   return {
@@ -35,6 +52,8 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, state: PlatformerState
     step(physics) {
       tick++;
       events = events.filter(e => tick - e.tick <= 12);
+      const level = scene.level;
+      let crossed = false;
       scene.contacts(physics, (rider, { kind, rect }) => {
         switch (kind) {
           case 'switch':
@@ -48,11 +67,16 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, state: PlatformerState
           case 'hazard': scene.respawn(rider, tick); break;
           case 'exit':
             if (finishedTick !== null || !level.switches.every(s => switches[s.id] !== undefined)) return;
-            finishedTick = tick;
+            crossed = true;
             break;
         }
         emit(kind, rect.x, rect.y, rider.player.playerId);
       });
+      if (crossed) {
+        const next = nextLevel(level);
+        if (next) { enterLevel(next); return; }
+        finishedTick = tick;
+      }
       for (const rider of scene.riders.values()) {
         if (rider.body.translation().y > level.worldBounds.height / 2) scene.respawn(rider, tick);
         Object.assign(rider.player, rider.body.translation());
@@ -63,7 +87,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, state: PlatformerState
     readSnapshot(): EngineSnapshot {
       const riders = [...scene.riders.values()];
       return { tick, nowMs: tick * 1000 / ctx.tickRate, gameId: platformer.id, rulesetId: platformer.id,
-        gameState: { levelId: level.id, switches: { ...switches }, finishedTick, riders: riders.map(r => ({ ...r.motor })) } satisfies PlatformerState,
+        gameState: { levelId: scene.level.id, ...scene.pressState(), switches: { ...switches }, finishedTick, riders: riders.map(r => ({ ...r.motor })) } satisfies PlatformerState,
         events: [...events], players: riders.map(r => structuredClone(r.player)),
         match: { elapsedTicks: tick, remainingTicks: 0, durationTicks: 0, scoreLimit: 1, finished: finishedTick !== null, teams: [] },
         objectives: [], projectiles: [], physicsBodies: [], constraints: [], effects: [], combatTexts: [], mechanicTraces: [], aiTraces: [],
@@ -72,11 +96,17 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, state: PlatformerState
   };
 }
 
-export const platformerModule: GameModule<PlatformerConfig> = {
-  ...platformer,
-  init: ctx => simulate(ctx, { levelId: ctx.config.levelId, switches: {}, riders: [], finishedTick: null }),
-  restoreCheckpoint(ctx, { snapshot }) {
-    if (!isPlatformerState(snapshot.gameState)) throw new Error('Invalid platformer checkpoint');
-    return simulate(ctx, snapshot.gameState, snapshot);
-  },
-};
+function game(descriptor: typeof platformer, next: NextLevel): GameModule<PlatformerConfig> {
+  return {
+    ...descriptor,
+    init: ctx => simulate(ctx, next, { levelId: ctx.config.levelId, switches: {}, riders: [], finishedTick: null }),
+    restoreCheckpoint(ctx, { snapshot }) {
+      if (!isPlatformerState(snapshot.gameState)) throw new Error('Invalid platformer checkpoint');
+      descriptor.validateConfig({ levelId: snapshot.gameState.levelId });
+      return simulate(ctx, next, snapshot.gameState, snapshot);
+    },
+  };
+}
+
+export const platformerModule = game(platformer, successor);
+export const singleCrossingModule = game(singleCrossing, () => undefined);

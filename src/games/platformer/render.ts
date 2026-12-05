@@ -3,7 +3,7 @@ import { SpriteAtlas } from '../../assets/spriteAtlas';
 import { worldToViewport, type CameraState } from '../../render/camera';
 import type { GameClientModule, GameRenderOptions } from '../types';
 import { platformer, type PlatformerConfig } from './descriptor';
-import { levelById } from './levels';
+import { findLevel, levelById } from './levels';
 import { ferryX, type Rect, type PlatformerLevel } from './levelSchema';
 import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
@@ -22,10 +22,10 @@ function block(c: Ctx, cam: CameraState, rect: Rect, fill: string, trim: string)
   c.restore();
 }
 
-function harbour(c: Ctx, cam: CameraState) {
+function harbour(c: Ctx, cam: CameraState, palette: PlatformerLevel['sky']) {
   const { viewportWidth: w, viewportHeight: h } = cam;
   const sky = c.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, '#243651'); sky.addColorStop(0.65, '#d79076'); sky.addColorStop(1, '#eab58a');
+  sky.addColorStop(0, palette[0]); sky.addColorStop(0.65, palette[1]); sky.addColorStop(1, palette[2]);
   c.fillStyle = sky; c.fillRect(0, 0, w, h);
   c.fillStyle = '#ffdb99';
   c.beginPath(); c.arc(w * 0.73 - cam.x * 2, h * 0.27, h * 0.07, 0, Math.PI * 2); c.fill();
@@ -54,7 +54,7 @@ function portal(c: Ctx, cam: CameraState, rect: Rect, lit: boolean) {
 
 function quay(c: Ctx, cam: CameraState, rect: Rect) {
   block(c, cam, rect, '#314550', '#cab594');
-  if (rect.height < 1) return;
+  if (rect.height < 1 || rect.angle) return;
   const { x, y } = worldToViewport(cam, rect.x - rect.width / 2, rect.y - rect.height / 2);
   const s = cam.scale;
   c.save();
@@ -97,8 +97,41 @@ function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot) {
   }
 }
 
+function drawMachinery(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState) {
+  for (const deck of level.oneWay) block(c, cam, deck, '#437377', '#acded0');
+  for (const pad of level.bouncePads) {
+    block(c, cam, pad, '#a35b33', '#ffe290');
+    const p = worldToViewport(cam, pad.x, pad.y);
+    c.strokeStyle = '#ffe290'; c.lineWidth = cam.scale * 0.075;
+    c.beginPath(); c.moveTo(p.x - cam.scale * 0.3, p.y - cam.scale * 0.24);
+    c.lineTo(p.x, p.y - cam.scale * 0.53); c.lineTo(p.x + cam.scale * 0.3, p.y - cam.scale * 0.24); c.stroke();
+  }
+  for (const spec of level.presses) {
+    const y = state.presses![spec.id].y;
+    const mount = worldToViewport(cam, spec.x, spec.y - 2);
+    const ram = worldToViewport(cam, spec.x, y - spec.height / 2);
+    c.strokeStyle = '#e2ba88'; c.lineWidth = cam.scale * 0.10;
+    c.beginPath(); c.moveTo(mount.x, mount.y);
+    for (let n = 1; n <= 12; n++) c.lineTo(mount.x + (n % 2 - 0.5) * cam.scale * 0.63, mount.y + (ram.y - mount.y) * n / 12);
+    c.stroke();
+    block(c, cam, { ...spec, y: spec.y - 2, height: 0.28 }, '#485257', '#bd9e75');
+    block(c, cam, { ...spec, y }, '#753f39', '#ffc674');
+  }
+}
+
+function wayfinding(c: Ctx, cam: CameraState, level: PlatformerLevel) {
+  const pos = worldToViewport(cam, level.spawns[0].x + 3, 0.45);
+  c.textAlign = 'center'; c.font = 'bold 14px system-ui';
+  const w = c.measureText(level.name).width + 20;
+  c.fillStyle = '#524238'; c.fillRect(pos.x - 3, pos.y, 6, cam.scale * 2.6);
+  c.fillStyle = '#273e46'; c.fillRect(pos.x - w / 2, pos.y - 21, w, 26);
+  c.fillStyle = '#ffe5ae'; c.fillText(level.name, pos.x, pos.y - 3);
+}
+
 function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
   for (const r of level.solids) quay(c, cam, r);
+  wayfinding(c, cam, level);
+  drawMachinery(c, cam, level, state);
   for (const r of level.switches) {
     const pressed = state.switches[r.id] !== undefined;
     block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, '#644b42', '#85663e');
@@ -156,9 +189,9 @@ function drawRiders(
   }
 }
 
-function drawGoal(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, open: boolean, localPlayerId?: string) {
+function drawGoal(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, level: PlatformerLevel, open: boolean, localPlayerId?: string) {
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-  const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? 'Ride the ferry to the beacon →' : '← Step on the amber switch';
+  const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? level.goal.open : level.goal.locked;
   c.textAlign = 'left'; c.font = 'bold 15px system-ui';
   const top = cam.viewportWidth < 370 ? 130 : 68;
   const box = Math.min(cam.viewportWidth - 24, Math.max(232, c.measureText(goal).width + 20));
@@ -169,20 +202,22 @@ function drawGoal(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, open: bool
   c.fillText(localPlayerId ? controls : platformer.name, 24, top + 36);
 }
 
-export function createPlatformerClient(config: PlatformerConfig): GameClientModule {
+export function createPlatformerClient(config: PlatformerConfig, version = platformer.version): GameClientModule {
+  const start = levelById(config.levelId);
   const atlas = new SpriteAtlas(new URL('./ferry-riders.atlas.png?no-inline', import.meta.url).href, manifest);
-  return { id: platformer.id, version: platformer.version, camera: platformer.camera, worldBounds: levelById(config.levelId).worldBounds,
+  return { id: platformer.id, version, camera: platformer.camera, worldBounds: start.worldBounds,
+    sceneForSnapshot: snapshot => findLevel(snapshot.gameState?.levelId),
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {
-      harbour(c, cam);
+      const level = findLevel(snapshot?.gameState?.levelId) ?? start;
+      harbour(c, cam, level.sky);
       if (!snapshot || !isPlatformerState(snapshot.gameState)) return;
       const state = snapshot.gameState;
-      const level = levelById(state.levelId);
       const open = level.switches.every(s => state.switches[s.id] !== undefined);
       drawLevel(c, cam, level, state, snapshot.tick, open);
       drawRiders(c, cam, snapshot, state, level, atlas, options);
       particles(c, cam, snapshot);
-      drawGoal(c, cam, snapshot, open, options.localPlayerId);
+      drawGoal(c, cam, snapshot, level, open, options.localPlayerId);
     },
   };
 }

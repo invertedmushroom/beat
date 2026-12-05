@@ -4,10 +4,15 @@ import type { Vec2, WorldBounds } from '../../render/camera';
 // Rectangles use centre coordinates and full extents. Angles are radians.
 export type Rect = Vec2 & { id: string; width: number; height: number; angle?: number };
 export type Ferry = Rect & { toX: number; travelTicks: number; dockTicks: number; startsWhen: string };
+// A vertically guided press follows its motor anchor on a Rapier spring.
+export type SpringPress = Rect & { stroke: number; cycleTicks: number; impactForce: number };
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
   solids: Rect[]; switches: Rect[]; doors: (Rect & { opensWhen: string })[];
   movingPlatforms: Ferry[]; checkpoints: Rect[]; hazards: Rect[]; exit: Rect;
+  oneWay: Rect[]; bouncePads: Rect[]; presses: SpringPress[];
+  goal: { locked: string; open: string };
+  sky: [zenith: string, horizon: string, glow: string];
 };
 
 function fits(rect: Rect, bounds: WorldBounds): boolean {
@@ -22,7 +27,8 @@ function fits(rect: Rect, bounds: WorldBounds): boolean {
 export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (!level.spawns.length || ![level.worldBounds.width, level.worldBounds.height].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid level bounds or spawns');
   const ids = new Set<string>();
-  const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards, level.exit];
+  const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
+    ...level.oneWay, ...level.bouncePads, ...level.presses, level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
     if (!fits(rect, level.worldBounds)) throw new Error('Geometry outside level: ' + rect.id);
@@ -32,6 +38,16 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
     if (!fits({ ...spawn, width: 0.7, height: 1.4, id: 'spawn' }, level.worldBounds)) throw new Error('Spawn outside level');
   }
   validateRoutes(level);
+  if (level.oneWay.some(ledge => (ledge.angle ?? 0) !== 0)) throw new Error('One-way ledges must be horizontal');
+  validatePresses(level);
+}
+
+function validatePresses(level: PlatformerLevel) {
+  for (const press of level.presses) {
+    if (!(press.stroke > 0 && Number.isFinite(press.impactForce) && press.impactForce > 0 && Number.isSafeInteger(press.cycleTicks) && press.cycleTicks > 0)
+      || (press.angle ?? 0) !== 0
+      || !fits({ ...press, y: press.y + press.stroke }, level.worldBounds)) throw new Error('Invalid spring press: ' + press.id);
+  }
 }
 
 function validateRoutes(level: PlatformerLevel): void {

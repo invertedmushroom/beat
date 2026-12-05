@@ -1,3 +1,4 @@
+import type { PressStates } from './springPress';
 import { findLevel } from './levels';
 import type { PlatformerLevel } from './levelSchema';
 import type { EngineSnapshot } from '../../engine/protocol';
@@ -7,6 +8,7 @@ export type RiderState = {
   support: string; checkpoint: string;
 };
 export type PlatformerState = {
+  presses?: PressStates;
   levelId: string; switches: Record<string, number>; riders: RiderState[]; finishedTick: number | null;
 };
 
@@ -22,11 +24,25 @@ function isRider(raw: unknown, level: PlatformerLevel): boolean {
     && (raw.support === '' || level.movingPlatforms.some(p => p.id === raw.support))
     && (raw.checkpoint === '' || level.checkpoints.some(p => p.id === raw.checkpoint));
 }
+function validPresses(raw: unknown, level: PlatformerLevel) {
+  const presses = level.presses;
+  if (raw === undefined) return presses.length === 0;
+  if (!record(raw) || Object.keys(raw).length !== presses.length) return false;
+  return presses.every(press => {
+    const motion = raw[press.id];
+    return record(motion) && typeof motion.y === 'number' && Math.abs(motion.y) <= level.worldBounds.height / 2
+      && typeof motion.vy === 'number' && Number.isFinite(motion.vy);
+  });
+}
+function validFinish(t: unknown) {
+  return t === null || (tick(t) && t >= 0);
+}
+
 export function isPlatformerState(raw: unknown): raw is PlatformerState {
   if (!record(raw) || !record(raw.switches)) return false;
   const level = findLevel(raw.levelId);
   if (!level || !Array.isArray(raw.riders) || raw.riders.length > 2 || !raw.riders.every(r => isRider(r, level))) return false;
-  return (raw.finishedTick === null || tick(raw.finishedTick) && raw.finishedTick >= 0)
+  return validPresses(raw.presses, level) && validFinish(raw.finishedTick)
     && Object.entries(raw.switches).every(([id, n]) => level.switches.some(s => s.id === id) && tick(n) && n >= 0);
 }
 

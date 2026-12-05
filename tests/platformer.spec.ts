@@ -1,8 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { parseReplay } from '../src/replay/archive';
 import type { PlatformerState } from '../src/games/platformer/state';
 import { ferryX } from '../src/games/platformer/levelSchema';
+import { platformer } from '../src/games/platformer/descriptor';
 import { floodgate } from '../src/games/platformer/levels/floodgate';
 
 async function start(page: Page, mode: 'Host' | 'Solo') {
@@ -27,8 +28,11 @@ async function landAtBeacon(page: Page, name: string) {
     const s = window.__BEAT_SNAPSHOT__;
     return s?.players.some(p => p.displayName === name && p.x >= 6.7) && (s.gameState as PlatformerState).riders.some(r => r.support === 'ferry');
   }, name, { timeout: 20_000 });
-  await walkTo(page, name, true, 15);
-  await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.match.finished)).toBe(true);
+  await page.keyboard.down('ArrowRight');
+  try {
+    await page.waitForFunction(() => window.__BEAT_SNAPSHOT__?.gameState?.levelId === 'bellows');
+  } finally { await page.keyboard.up('ArrowRight'); }
+  expect(await page.evaluate(() => window.__BEAT_SNAPSHOT__?.match.finished)).toBe(false);
 }
 
 async function deckOffset(page: Page) {
@@ -37,6 +41,51 @@ async function deckOffset(page: Page) {
   const player = snapshot.players.find(p => p.displayName === 'Rider')!;
   expect(state.riders.find(r => r.playerId === player.playerId)?.support).toBe('ferry');
   return player.x - ferryX(floodgate.movingPlatforms[0], snapshot.tick, state.switches.sluice);
+}
+
+async function trackVisibleSigns(fresh: Page) {
+  // Observe the actual visible canvas sign on each frame, including after a backward seek.
+  await fresh.addInitScript(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const clear = proto.clearRect, draw = proto.fillText;
+    proto.clearRect = function (...args) {
+      delete this.canvas.dataset.waymark;
+      clear.apply(this, args);
+    };
+    proto.fillText = function (text, x, y, maxWidth) {
+      if (['Floodgate Ferry', 'Bellows Gallery'].includes(text) && x >= 0 && x <= this.canvas.clientWidth && y >= 0 && y <= this.canvas.clientHeight)
+        this.canvas.dataset.waymark = text;
+      draw.call(this, text, x, y, maxWidth);
+    };
+  });
+}
+
+async function verifySuccessorReplay(browser: Browser, rider: Page, switchTick: number) {
+  const download = rider.waitForEvent('download');
+  await rider.locator('#export-live-replay').click();
+  const path = (await (await download).path())!;
+  const clip = parseReplay(Uint8Array.from(await readFile(path)).buffer);
+  expect(clip.metadata.setup).toEqual({ gameId: 'platformer', version: platformer.version, config: { levelId: 'floodgate' } });
+  const fresh = await browser.newPage();
+  try {
+    await trackVisibleSigns(fresh);
+    await fresh.goto('/');
+    await fresh.locator('#replay-file').setInputFiles(path);
+    await expect(fresh.locator('#replay-controls')).toBeVisible();
+    const timeline = fresh.locator('#replay-timeline');
+    const end = (await timeline.getAttribute('max'))!;
+    await timeline.fill(end);
+    await expect.poll(() => fresh.evaluate(() => window.__BEAT_SNAPSHOT__?.gameState?.levelId)).toBe('bellows');
+    await timeline.fill('0');
+    await expect.poll(() => fresh.evaluate(() => (window.__BEAT_SNAPSHOT__?.gameState as PlatformerState)?.switches.sluice)).toBeUndefined();
+    await expect(fresh.locator('canvas[data-waymark="Floodgate Ferry"]')).toBeVisible();
+    await timeline.fill(String(Math.ceil((switchTick + 3 - clip.frames[0].tick) * 1000 / 30)));
+    await expect.poll(() => fresh.evaluate(() => (window.__BEAT_SNAPSHOT__?.gameState as PlatformerState)?.switches.sluice)).toBe(switchTick);
+    const enteredAt = await rider.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0].respawnTick);
+    const arrival = clip.frames.find(f => f.tick >= enteredAt)!;
+    await timeline.fill(String(Math.ceil((arrival.tick - clip.frames[0].tick) * 1000 / 30)));
+    await expect(fresh.locator('canvas[data-waymark="Bellows Gallery"]')).toBeVisible();
+  } finally { await fresh.close(); }
 }
 
 test('plays Floodgate Ferry in Solo with the shipped module and atlas', async ({ page }) => {
@@ -50,8 +99,8 @@ test('plays Floodgate Ferry in Solo with the shipped module and atlas', async ({
   await landAtBeacon(page, 'Rider');
 });
 
-for (const departure of ['menu', 'crash'] as const) {
-  test('continues a mid-ferry crossing after host ' + departure, async ({ browser, page: host }) => {
+for (const departure of ['menu', 'crash', 'gallery'] as const) {
+  test('continues the crossing after host departure · ' + departure, async ({ browser, page: host }) => {
     test.skip(!process.env.BEAT_TEST_STDB_HANDOFF, 'Requires an isolated SpacetimeDB room directory.');
     test.setTimeout(75_000);
     const rider = await browser.newPage();
@@ -72,7 +121,13 @@ for (const departure of ['menu', 'crash'] as const) {
         return s.players.some(p => p.displayName === 'Rider' && p.x > -1) && (s.gameState as PlatformerState).riders.some(r => r.support === 'ferry');
       });
       const offset = await deckOffset(rider);
-      if (departure === 'menu') {
+      const switchTick = await rider.evaluate(() => (window.__BEAT_SNAPSHOT__!.gameState as PlatformerState).switches.sluice);
+      if (departure === 'gallery') {
+        await landAtBeacon(rider, 'Rider');
+        await walkTo(rider, 'Rider', true, -22.8);
+        await rider.waitForFunction(() => !!(window.__BEAT_SNAPSHOT__!.gameState as PlatformerState).switches.vent);
+      }
+      if (departure !== 'crash') {
         await host.getByRole('button', { name: 'Menu', exact: true }).click();
         await host.getByRole('button', { name: 'Leave and pass hosting' }).click();
         await expect(host.locator('#menu-view')).toBeVisible();
@@ -81,32 +136,21 @@ for (const departure of ['menu', 'crash'] as const) {
         void cdp.send('Page.crash').catch(() => undefined);
       }
       await rider.waitForFunction(() => window.__BEAT_NET_STATS__?.role === 'host', undefined, { timeout: 30_000 });
-      await expect.poll(() => rider.evaluate(() => (window.__BEAT_SNAPSHOT__!.gameState as PlatformerState).switches.sluice)).toBeGreaterThan(0);
-      expect(await deckOffset(rider)).toBeCloseTo(offset, 1);
-      await landAtBeacon(rider, 'Rider');
+      if (departure === 'gallery') {
+        const restored = await rider.evaluate(() => window.__BEAT_SNAPSHOT__!);
+        const state = restored.gameState as PlatformerState;
+        expect(state.levelId).toBe('bellows');
+        expect(state.switches.vent).toBeGreaterThan(0);
+        expect(state.riders[0].checkpoint).toBe('pump');
+        expect(restored.players.map(p => p.displayName)).toEqual(['Rider']);
+        expect(restored.players[0].x).toBeLessThan(-21);
+        await walkTo(rider, 'Rider', true, -17);
+      } else {
+        expect(await deckOffset(rider)).toBeCloseTo(offset, 1);
+        await landAtBeacon(rider, 'Rider');
+      }
 
-      const download = rider.waitForEvent('download');
-      await rider.locator('#export-live-replay').click();
-      const path = (await (await download).path())!;
-      const clip = parseReplay(Uint8Array.from(await readFile(path)).buffer);
-      expect(clip.metadata.setup).toEqual({ gameId: 'platformer', version: 1, config: { levelId: 'floodgate' } });
-      const fresh = await browser.newPage();
-      try {
-        await fresh.goto('/');
-        await fresh.locator('#replay-file').setInputFiles(path);
-        await expect(fresh.locator('#replay-controls')).toBeVisible();
-        const timeline = fresh.locator('#replay-timeline');
-        const end = (await timeline.getAttribute('max'))!;
-        await timeline.fill(end);
-        await expect.poll(() => fresh.evaluate(() => window.__BEAT_SNAPSHOT__?.match.finished)).toBe(true);
-        await timeline.fill('0');
-        await expect.poll(() => fresh.evaluate(() => (window.__BEAT_SNAPSHOT__?.gameState as PlatformerState)?.switches.sluice)).toBeUndefined();
-        const switchTick = await rider.evaluate(() => (window.__BEAT_SNAPSHOT__!.gameState as PlatformerState).switches.sluice);
-        await timeline.fill(String(Math.ceil((switchTick + 3 - clip.frames[0].tick) * 1000 / 30)));
-        await expect.poll(() => fresh.evaluate(() => (window.__BEAT_SNAPSHOT__?.gameState as PlatformerState)?.switches.sluice)).toBe(switchTick);
-        await timeline.fill(end);
-        await expect.poll(() => fresh.evaluate(() => window.__BEAT_SNAPSHOT__?.match.finished)).toBe(true);
-      } finally { await fresh.close(); }
+      await verifySuccessorReplay(browser, rider, switchTick);
     } finally { await rider.close(); }
   });
 }
