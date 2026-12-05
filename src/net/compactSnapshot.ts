@@ -72,9 +72,9 @@ const snapshotShape: Shape = {
 };
 
 /** Validate reconstructed wire state before it reaches rendering or the baseline cache. */
-export function isNetworkSnapshot(value: unknown): value is NetworkSnapshot {
+export function isNetworkSnapshot(value: unknown, gameVersion?: number): value is NetworkSnapshot {
   if (!matchesShape(value, snapshotShape) || !isRecord(value) || !isRecord(value.match)) return false;
-  return Number.isSafeInteger(value.tick) && (value.tick as number) >= 0 && isGameSnapshotState(value as NetworkSnapshot);
+  return Number.isSafeInteger(value.tick) && (value.tick as number) >= 0 && isGameSnapshotState(value as NetworkSnapshot, gameVersion);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

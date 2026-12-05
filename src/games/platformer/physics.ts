@@ -47,9 +47,16 @@ export class PlatformerWorld {
     for (const rect of level.checkpoints) this.sensor('checkpoint', rect);
     for (const rect of level.hazards) this.sensor('hazard', rect);
     this.sensor('exit', level.exit);
-    // Populate Rapier's query pipeline before the first KCC movement, including on restore.
-    world.step();
     this.presses = level.presses.map(spec => new GuidedPress(ctx, spec, tick, motions?.[spec.id]));
+    // Populate Rapier's query pipeline without advancing dynamic presses before the first KCC movement.
+    this.syncQueries();
+  }
+
+  private syncQueries() {
+    const { world, tickRate } = this.ctx;
+    world.timestep = 0;
+    world.step();
+    world.timestep = 1 / tickRate;
   }
 
   dispose() {
@@ -96,8 +103,8 @@ export class PlatformerWorld {
     r.motor = { ...motor };
     r.body.setTranslation(player, true);
     r.body.setNextKinematicTranslation(player);
-    this.ctx.world.step();
     if (motions) for (const press of this.presses) press.reset(tick, motions[press.spec.id]);
+    this.syncQueries();
     return r;
   }
 

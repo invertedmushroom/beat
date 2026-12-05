@@ -37,8 +37,13 @@ export function listGameDescriptors(): GameDescriptor[] {
   return [...games.values()].map((entry) => entry.descriptor);
 }
 
-export function isGameSnapshotState(snapshot: Pick<EngineSnapshot, 'gameId' | 'tick' | 'match' | 'players' | 'gameState'>): boolean {
-  const validate = games.get(snapshot.gameId ?? ARENA_CLASSIC_GAME_ID)?.descriptor.isSnapshotState;
+export function isGameSnapshotState(
+  snapshot: Pick<EngineSnapshot, 'gameId' | 'tick' | 'match' | 'players' | 'gameState'>,
+  gameVersion?: number,
+): boolean {
+  const gameId = snapshot.gameId ?? ARENA_CLASSIC_GAME_ID;
+  const entry = gameVersion !== undefined ? versions.get(`${gameId}@${gameVersion}`) : games.get(gameId);
+  const validate = entry?.descriptor.isSnapshotState;
   if (validate) return validate(snapshot);
   const raw = snapshot.gameState;
   return raw === undefined || (raw !== null && typeof raw === 'object' && !Array.isArray(raw));

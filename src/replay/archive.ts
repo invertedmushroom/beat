@@ -139,7 +139,7 @@ export function parseReplay(buffer: ArrayBuffer): ReplayClip {
   };
   const worldBounds = replayWorldBounds(metadata);
   const tickRate = replayTickRate(metadata);
-  const decoder = new SnapshotDecoder(worldBounds);
+  const decoder = new SnapshotDecoder(worldBounds, 0, undefined, setup.gameId, setup.version);
   const frames: ReplayFrame[] = [];
   let bytes = 0, lastTick = -1;
   while (reader.remaining > 0) {

@@ -211,7 +211,7 @@ export class SnapshotDecoder {
   private readonly dequantizeField: (raw: number, key: string) => number;
 
   constructor(arena: Arena, minFencingToken: number | bigint = 0, private readonly expectedVersion?: CodecVersion,
-    private readonly expectedGameId?: string) {
+    private readonly expectedGameId?: string, private readonly expectedGameVersion?: number) {
     const width = arena.width;
     const height = arena.height;
     this.dequantizeField = (raw, key) => dequantizePosition(raw, key === 'x' || key === 'anchorX' ? width : height);
@@ -294,7 +294,7 @@ export class SnapshotDecoder {
     if (checksum(bytes) !== hash) return {};
     try {
       const decoded = decodeSnapshotPatch(bytes, baseline, version, this.dequantizeField);
-      if (!isNetworkSnapshot(decoded) || decoded.tick !== tick) return {};
+      if (!isNetworkSnapshot(decoded, this.expectedGameVersion) || decoded.tick !== tick) return {};
       if (this.expectedGameId && (decoded.gameId ?? ARENA_CLASSIC_GAME_ID) !== this.expectedGameId) return {};
       this.setMinFencingToken(fencingToken);
       if (base !== NO_BASELINE) this.referencedBaseline = base;

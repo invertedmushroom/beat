@@ -27,4 +27,5 @@ export const singleCrossing: GameDescriptor<PlatformerConfig> = {
     if (config.levelId !== firstLevel.id) throw new Error('Unknown level for Floodgate Ferry v1');
     return config;
   },
+  isSnapshotState: snapshot => isPlatformerFrame(snapshot) && snapshot.gameState?.levelId === firstLevel.id,
 };

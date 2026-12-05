@@ -279,3 +279,49 @@ it('aligns interpolated remote ferry riders to the drawn deck and clamps on join
       .toBeCloseTo(authRemote.x, 2);
   } finally { smoother.destroy(); }
 });
+
+it('syncs lowered press colliders into Rapier queries on tick 1 for both restore and prediction', async () => {
+  const m = match(undefined, pressworks.id);
+  m.add('rider', -39.75, 2.31);
+  // Advance until intake-press (x = -38, w = 2.7, left face = -39.35) is down across the rider's path.
+  const lowered = until(m, s => ((s.gameState as PlatformerState).presses!['intake-press'].y) > 2.0, 120);
+  const loweredY = (lowered.gameState as PlatformerState).presses!['intake-press'].y;
+  const loweredVy = (lowered.gameState as PlatformerState).presses!['intake-press'].vy;
+
+  // 1. Restored worker must preserve press pose without advancing and block tick-1 movement.
+  const restored = match(lowered, pressworks.id);
+  const restoredPress = (restored.sim.readSnapshot().gameState as PlatformerState).presses!['intake-press'];
+  expect(restoredPress.y).toBeCloseTo(loweredY, 4);
+  expect(restoredPress.vy).toBeCloseTo(loweredVy, 4);
+  restored.input('rider', 1);
+  expect(restored.advance(1).players[0].x).toBeLessThan(-39.62);
+
+  // 2. Client predictor (which starts with presses raised at tick 0) must also block on prediction tick 1.
+  const predictor = await createPlatformerPredictor({ levelId: pressworks.id });
+  const pending = [{ sequence: lowered.players[0].lastInputSequence + 1, moveX: 1, moveY: 0,
+    aimDx: 1, aimDy: 0, sampledAtMs: 0, slotPresses: [], slotReleases: [], castSlots: [] }];
+  try {
+    expect(predictor.predictLocalPlayer!(lowered.players[0], pending, 1 / 30, lowered).x).toBeLessThan(-39.62);
+  } finally { predictor.destroy(); }
+});
+
+it('rejects v2 multi-stage frames when decoding against a v1 single-crossing setup', () => {
+  const m = match(undefined, bellows.id);
+  m.add('rider', -56, 1.9);
+  const frame = m.advance(2);
+  const bounds = resolveSetupWorldBounds({ gameId: platformer.id, version: platformer.version, config: { levelId: bellows.id } });
+  const encoder = new SnapshotEncoder(bounds, 120);
+  const packets = encoder.encode(frame);
+
+  const v1Decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id, 1);
+  for (const packet of packets) {
+    const res = v1Decoder.receive(Uint8Array.from(packet).buffer);
+    expect(res.snapshot).toBeUndefined();
+    expect(res.ackTick).toBeUndefined();
+  }
+
+  const v2Decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id, 2);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of packets) decoded = v2Decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  expect(decoded?.gameState?.levelId).toBe(bellows.id);
+});
