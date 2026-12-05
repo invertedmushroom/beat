@@ -1,4 +1,4 @@
-import { createArenaClassicSetup, createGameClientModule, getGameDescriptor, hashGameSetup, resolveSetupTickRate } from './games/registry';
+import { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup, createGameClientModule, getGameDescriptor, hashGameSetup, listGameDescriptors, readMatchSetup, resolveSetupTickRate } from './games/registry';
 import type { GameSetup } from './games/types';
 import { createDefaultRuleset, defaultObjectiveForKind } from './engine/defaultRules';
 import { promotionRoster } from './net/promotionRoster';
@@ -87,6 +87,10 @@ const ACTIVE_CLIENT_SESSION_KEY = 'beat:active-client-session:v1';
 const ACTIVE_CLIENT_SESSION_TTL_MS = 10 * 60_000;
 
 type Mode = 'idle' | 'solo' | 'lab' | 'host' | 'client' | 'replay';
+type LaunchMode = 'host' | 'solo' | 'lab';
+const sessionExitLabels: Record<Exclude<Mode, 'idle'>, string> = {
+  host: 'Back to lobby', solo: 'Leave solo game', client: 'Leave room', lab: 'Back to Workbench', replay: 'Back to Replays',
+};
 
 type StoredActiveClientSession = {
   roomId: string;
@@ -122,17 +126,19 @@ export class BeatApp {
   private mode: Mode = 'idle';
   private displayNameInput!: HTMLInputElement;
   private roomNameInput!: HTMLInputElement;
+  private gameSelect!: HTMLSelectElement;
   private hostButton!: HTMLButtonElement;
   private soloButton!: HTMLButtonElement;
   private labButton!: HTMLButtonElement;
   private workbenchButton!: HTMLButtonElement;
   private workbenchBackButton!: HTMLButtonElement;
   private leaveButton!: HTMLButtonElement;
-  private hostMenu!: HTMLDialogElement;
+  private matchMenu!: HTMLDialogElement;
   private passHostingButton!: HTMLButtonElement;
   private endMatchButton!: HTMLButtonElement;
   private resumeMatchButton!: HTMLButtonElement;
-  private hostMenuStatus!: HTMLElement;
+  private exitSessionButton!: HTMLButtonElement;
+  private matchMenuStatus!: HTMLElement;
   private passingHost?: HostMigrationCoordinator;
   private handoffError = '';
   private refreshRoomsButton!: HTMLButtonElement;
@@ -241,25 +247,28 @@ export class BeatApp {
     this.input.start();
     this.unsubscribeInput = this.input.onInput((input) => this.handleInput(input));
     this.unsubscribeRooms = this.directory.subscribeRooms((rooms) => this.renderRooms(rooms));
-    this.hostButton.addEventListener('click', () => void this.hostRoom());
-    this.soloButton.addEventListener('click', () => void this.startSolo(false));
-    this.labButton.addEventListener('click', () => void this.startSolo(true));
+    this.gameSelect.addEventListener('change', () => this.syncGameSelection());
+    this.syncGameSelection();
+    this.hostButton.addEventListener('click', () => void this.launchSelectedGame('host'));
+    this.soloButton.addEventListener('click', () => void this.launchSelectedGame('solo'));
+    this.labButton.addEventListener('click', () => void this.launchSelectedGame('lab'));
     this.workbenchButton.addEventListener('click', () => {
       this.selectWorkbenchTab('kits');
       this.showWorkbench();
     });
     this.workbenchBackButton.addEventListener('click', () => this.showMenu());
     this.leaveButton.addEventListener('click', () => this.openMatchMenu());
-    this.resumeMatchButton.addEventListener('click', () => {
-      if (this.hostSession) this.hostMenu.close();
-      else this.stopActiveMode();
-    });
+    this.resumeMatchButton.addEventListener('click', () => this.matchMenu.close());
+    this.exitSessionButton.addEventListener('click', () => this.leaveSessionFromMenu());
     this.passHostingButton.addEventListener('click', () => void this.leaveAndPassHosting());
     this.endMatchButton.addEventListener('click', () => {
       if (this.hostSession && !this.passingHost && window.confirm('End this match and disconnect everyone?')) this.stopActiveMode();
     });
-    this.hostMenu.addEventListener('keydown', event => event.stopPropagation());
-    this.hostMenu.addEventListener('keyup', event => event.stopPropagation());
+    this.matchMenu.addEventListener('keydown', event => event.stopPropagation());
+    this.matchMenu.addEventListener('keyup', event => event.stopPropagation());
+    this.matchMenu.addEventListener('cancel', event => {
+      if (this.passingHost) event.preventDefault();
+    });
     this.controlProfileSelect.addEventListener('change', () => this.handleControlProfileChange());
     this.refreshRoomsButton.addEventListener('click', () => void this.refreshRoomsNow());
     for (const button of this.fullscreenButtons) {
@@ -330,17 +339,19 @@ export class BeatApp {
     this.arenaView = requireNode<HTMLElement>('#arena-view');
     this.displayNameInput = requireNode<HTMLInputElement>('#display-name');
     this.roomNameInput = requireNode<HTMLInputElement>('#room-name');
+    this.gameSelect = requireNode<HTMLSelectElement>('#game-select');
     this.hostButton = requireNode<HTMLButtonElement>('#host-room');
     this.soloButton = requireNode<HTMLButtonElement>('#solo-room');
     this.labButton = requireNode<HTMLButtonElement>('#lab-room');
     this.workbenchButton = requireNode<HTMLButtonElement>('#open-workbench');
     this.workbenchBackButton = requireNode<HTMLButtonElement>('#workbench-back-menu');
     this.leaveButton = requireNode<HTMLButtonElement>('#leave-room');
-    this.hostMenu = requireNode<HTMLDialogElement>('#host-menu');
+    this.matchMenu = requireNode<HTMLDialogElement>('#match-menu');
     this.passHostingButton = requireNode<HTMLButtonElement>('#pass-hosting');
     this.endMatchButton = requireNode<HTMLButtonElement>('#end-match');
     this.resumeMatchButton = requireNode<HTMLButtonElement>('#resume-match');
-    this.hostMenuStatus = requireNode<HTMLElement>('#host-menu-status');
+    this.exitSessionButton = requireNode<HTMLButtonElement>('#exit-session');
+    this.matchMenuStatus = requireNode<HTMLElement>('#match-menu-status');
     this.refreshRoomsButton = requireNode<HTMLButtonElement>('#refresh-rooms');
     this.roomList = requireNode<HTMLDivElement>('#room-list');
     this.roomSummary = requireNode<HTMLDivElement>('#room-summary');
@@ -378,123 +389,120 @@ export class BeatApp {
     this.arenaHintEl = requireNode<HTMLDivElement>('#arena-hint');
   }
 
-  private async hostRoom(): Promise<void> {
-    const selectedRuleset = this.readRulesForStart();
-    if (!selectedRuleset) {
-      return;
+  private syncGameSelection(): void {
+    const arena = this.gameSelect.value === ARENA_CLASSIC_GAME_ID;
+    this.workbenchButton.hidden = !arena;
+    this.labButton.hidden = !arena;
+    this.syncConfigurationSummary();
+  }
+
+  private async launchSelectedGame(mode: LaunchMode): Promise<void> {
+    if (this.mode !== 'idle' || this.pwa.applyingUpdate) return;
+    try {
+      const game = getGameDescriptor(this.gameSelect.value);
+      const setup = game.id === ARENA_CLASSIC_GAME_ID ? this.readArenaSetup()
+        : { gameId: game.id, version: game.version, config: game.createDefaultConfig() };
+      if (setup) await this.launchGame(setup, mode);
+    } catch (error) {
+      this.setStatus(`Could not start game: ${readError(error)}`);
     }
+  }
+
+  private async launchGame(selected: GameSetup, mode: LaunchMode): Promise<void> {
+    const { setup, ruleset } = readMatchSetup(selected, undefined);
+    if (mode === 'lab' && !ruleset) throw new Error('Lab requires Arena Classic');
+    const renderer = createGameClientModule(setup);
     this.stopActiveMode();
-    this.mode = 'host';
-    const setup = createArenaClassicSetup(selectedRuleset);
+    const engine = new EngineClient();
+    this.engine = engine;
+    this.mode = mode;
     this.matchSetup = setup;
-    this.ruleset = setup.config;
+    this.ruleset = ruleset;
+    const playerId = createId('player');
+    this.localPlayerId = playerId;
     this.applyUiPreferences();
-    const [rulesetHash, contentHash] = await Promise.all([hashRuleset(this.ruleset), hashGameSetup(setup)]);
-    const hostPlayerId = createId('player');
-    this.localPlayerId = hostPlayerId;
-    this.renderer.setGameModule(createGameClientModule(setup), this.ruleset);
+    this.renderer.setGameModule(renderer, ruleset);
     this.renderer.setEmptyMessage('No room active');
-    this.renderer.setLocalPlayer(hostPlayerId);
+    this.renderer.setLocalPlayer(playerId);
     this.showArena();
+    engine.onNotice(message => this.log(message));
+    try {
+      const [contentHash, arenaHash] = await Promise.all([
+        hashGameSetup(setup), ruleset && hashRuleset(ruleset), engine.init(setup),
+      ]);
+      if (this.engine !== engine) return;
+      this.addLocalParticipants(engine, playerId, mode, ruleset);
+      const rulesetHash = arenaHash ?? contentHash;
+      this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(contentHash)}`;
+      if (mode === 'host') {
+        await this.hostRoom(setup, engine, playerId, rulesetHash, contentHash);
+      } else {
+        const status = mode === 'lab' ? 'lab: test bench' : 'solo: browser worker authority';
+        this.unsubscribeSnapshot = engine.onSnapshot(snapshot => this.consumeSnapshot(snapshot, status));
+        this.setStatus(status);
+      }
+    } catch (error) {
+      if (this.engine !== engine) return;
+      this.stopActiveMode();
+      throw error;
+    }
+  }
 
-    this.engine = new EngineClient();
-    this.engine.onNotice((message) => this.log(message));
-    await this.engine.init(setup);
-    this.engine.addPlayer({
-      playerId: hostPlayerId,
-      peerId: this.peerId,
-      displayName: this.displayName(),
-      hue: 150,
-      local: true,
-      team: this.ruleset.match.teams[0]?.id ?? 'players',
+  private addLocalParticipants(engine: EngineClient, playerId: string, mode: LaunchMode, ruleset?: Ruleset): void {
+    engine.addPlayer({
+      playerId, peerId: mode === 'host' ? this.peerId : undefined,
+      displayName: this.displayName(), hue: 150, local: true,
+      team: ruleset?.match.teams[0]?.id ?? 'players',
+      spawnPoint: mode === 'lab' ? { x: -10, y: -7 } : undefined,
     });
-    this.spawnNpcSpawns(this.ruleset.npcs.sessionSpawns, 'session');
-    this.unsubscribeSnapshot = this.engine.onSnapshot((snapshot) => {
-      this.consumeSnapshot(snapshot, `hosting: ${room.name}`);
-      this.hostSession?.broadcastSnapshot(snapshot);
-    });
+    if (!ruleset) return;
+    if (mode === 'lab') {
+      this.spawnNpcSpawns(ruleset.npcs.labSpawns, 'lab');
+      this.syncLabControls();
+    } else {
+      this.spawnNpcSpawns(ruleset.npcs.sessionSpawns, 'session');
+    }
+  }
 
+  private async hostRoom(setup: GameSetup, engine: EngineClient, hostPlayerId: string, rulesetHash: string, contentHash: string): Promise<void> {
+    const game = getGameDescriptor(setup.gameId, setup.version);
+    const rules = this.ruleset;
     const room: RoomInfo = {
       roomId: createId('room'),
       hostPeerId: this.peerId,
       name: this.roomNameInput.value.trim() || `${this.displayName()}'s room`,
-      rulesetId: this.ruleset.id,
-      rulesetName: this.ruleset.name,
-      rulesetHash,
-      contentHash,
-      mapBundleId: this.ruleset.mapBundleId,
+      rulesetId: rules?.id ?? game.id,
+      rulesetName: rules?.name ?? game.name,
+      rulesetHash, contentHash,
+      mapBundleId: rules?.mapBundleId ?? game.id,
       playerCount: 1,
-      maxPlayers: this.ruleset.maxPlayers,
-      transport: 'webrtc',
-      status: 'open',
-      createdAt: Date.now(),
-      lastHeartbeat: Date.now(),
+      maxPlayers: game.resolveMaxPlayers?.(setup.config) ?? game.maxPlayers,
+      transport: 'webrtc', status: 'open',
+      createdAt: Date.now(), lastHeartbeat: Date.now(),
     };
-
-    this.hostSession = new HostSession({
-      directory: this.directory,
-      engine: this.engine,
-      room,
-      setup,
-      hostPeerId: this.peerId,
-      hostPlayerId,
-      fencingToken: 1,
+    const host = new HostSession({
+      directory: this.directory, engine, room, setup,
+      hostPeerId: this.peerId, hostPlayerId, fencingToken: 1,
       getCurrentTick: () => this.lastSnapshot?.tick ?? 0,
     });
-    this.hostSession.onLog((message) => this.log(message));
-    this.hostSession.onStats((stats) => {
-      this.syncHostMenu();
+    this.hostSession = host;
+    this.syncMatchMenu();
+    this.unsubscribeSnapshot = engine.onSnapshot(snapshot => {
+      this.consumeSnapshot(snapshot, `hosting: ${room.name}`);
+      host.broadcastSnapshot(snapshot);
+    });
+    host.onLog(message => this.log(message));
+    host.onStats(stats => {
+      this.syncMatchMenu();
       this.networkStats = stats;
       this.updateNetworkLine();
     });
-    await this.hostSession.start();
+    await host.start();
+    if (this.hostSession !== host) return;
     this.startMigrationCoordinator(room, true);
-    this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(contentHash)}`;
+    this.syncMatchMenu();
     this.setStatus(`hosting: ${room.name}`);
     this.log(`room open: ${room.roomId}`);
-  }
-
-  private async startSolo(lab: boolean): Promise<void> {
-    const selectedRuleset = this.readRulesForStart();
-    if (!selectedRuleset) {
-      return;
-    }
-    this.stopActiveMode();
-    this.mode = lab ? 'lab' : 'solo';
-    const setup = createArenaClassicSetup(selectedRuleset);
-    this.matchSetup = setup;
-    this.ruleset = setup.config;
-    this.applyUiPreferences();
-    const [rulesetHash, contentHash] = await Promise.all([hashRuleset(this.ruleset), hashGameSetup(setup)]);
-    const playerId = createId('player');
-    this.localPlayerId = playerId;
-    this.renderer.setGameModule(createGameClientModule(setup), this.ruleset);
-    this.renderer.setEmptyMessage('No room active');
-    this.renderer.setLocalPlayer(playerId);
-    this.showArena();
-    this.engine = new EngineClient();
-    this.engine.onNotice((message) => this.log(message));
-    await this.engine.init(setup);
-    this.engine.addPlayer({
-      playerId,
-      displayName: this.displayName(),
-      hue: 150,
-      local: true,
-      team: this.ruleset.match.teams[0]?.id ?? 'players',
-      spawnPoint: lab ? { x: -10, y: -7 } : undefined,
-    });
-    if (lab) {
-      this.resetLabState();
-      this.spawnNpcSpawns(this.ruleset.npcs.labSpawns, 'lab');
-      this.syncLabControls();
-    } else {
-      this.spawnNpcSpawns(this.ruleset.npcs.sessionSpawns, 'session');
-    }
-    this.unsubscribeSnapshot = this.engine.onSnapshot((snapshot) => {
-      this.consumeSnapshot(snapshot, lab ? 'lab: test bench' : 'solo: browser worker authority');
-    });
-    this.hashLine.textContent = `rules ${shortHash(rulesetHash)} · content ${shortHash(contentHash)}`;
-    this.setStatus(lab ? 'lab: test bench' : 'solo: browser worker authority');
   }
 
   private async joinRoom(room: RoomInfo, options: { allowReservedSlot?: boolean } = {}): Promise<void> {
@@ -521,11 +529,12 @@ export class BeatApp {
     this.renderer.setRuleset(undefined);
     this.renderer.setEmptyMessage(`Joining ${room.name}...`);
     this.showArena();
-    this.clientSession = new ClientSession({
+    const client = new ClientSession({
       directory: this.directory,
       peerId: this.peerId,
       displayName: this.displayName(),
     });
+    this.clientSession = client;
     this.clientSession.onLog((message) => this.log(message));
     this.clientSession.onDisconnect(reason => {
       this.log(reason ?? 'host disconnected');
@@ -565,17 +574,19 @@ export class BeatApp {
       this.consumeSnapshot(snapshot, `joined: ${room.name}`);
     });
     try {
-      await this.clientSession.connect(room);
+      await client.connect(room);
+      if (this.clientSession !== client) return;
       this.startMigrationCoordinator(room, false);
       this.setStatus(`joining: ${room.name}`);
     } catch (error: unknown) {
+      if (this.clientSession !== client) return;
       this.log(`join failed: ${readError(error)}`);
       this.stopActiveMode();
     }
   }
 
   private handleInput(input: PlayerInput): void {
-    if (!this.localPlayerId || this.hostMenu.open) {
+    if (!this.localPlayerId || this.matchMenu.open) {
       return;
     }
     const adjusted = this.applyProfileOverrides(input);
@@ -651,9 +662,9 @@ export class BeatApp {
     while (diff < -Math.PI) diff += 2 * Math.PI;
     while (diff > Math.PI) diff -= 2 * Math.PI;
 
-    const rules = this.ruleset ?? this.editableRuleset;
+    const rules = this.ruleset;
     const turnSpeedDegrees = rules?.player.movement.turnSpeedDegrees ?? 180;
-    const tickRate = rules?.tickRate ?? 30;
+    const tickRate = this.matchSetup ? resolveSetupTickRate(this.matchSetup) : 30;
     const turnRadians = (turnSpeedDegrees * Math.PI) / 180 / tickRate;
 
     let moveX: number;
@@ -696,7 +707,7 @@ export class BeatApp {
     const dy = this.tapMoveTarget.y - player.y;
     const ARRIVAL_RADIUS = 0.4;
 
-    const rules = this.ruleset ?? this.editableRuleset;
+    const rules = this.ruleset;
     if (rules?.player.movement.mode === 'platform' && Math.abs(dx) <= ARRIVAL_RADIUS && dy < -0.3) {
       this.tapMoveTarget = undefined;
       this.consecutiveStuckTicks = 0;
@@ -843,6 +854,7 @@ export class BeatApp {
     this.renderer.setSnapshotProvider(undefined);
     this.clearActiveClientSession();
     this.mode = 'host';
+    this.syncMatchMenu();
     this.engine?.destroy();
     const engine = new EngineClient();
     this.engine = engine;
@@ -870,8 +882,9 @@ export class BeatApp {
       restoredPlayerSequences,
     });
     this.hostSession.onLog((message) => this.log(message));
+    this.syncMatchMenu();
     this.hostSession.onStats((stats) => {
-      this.syncHostMenu();
+      this.syncMatchMenu();
       this.networkStats = stats;
       this.updateNetworkLine();
     });
@@ -890,7 +903,7 @@ export class BeatApp {
     this.hostSession = undefined;
     this.engine?.destroy();
     this.engine = undefined;
-    this.syncHostMenu();
+    this.syncMatchMenu();
     this.setStatus(`host demoted: ${room.name}`);
   }
 
@@ -912,47 +925,58 @@ export class BeatApp {
   }
 
   private openMatchMenu(): void {
-    if (this.mode !== 'host') {
-      this.stopActiveMode();
-      return;
-    }
+    if (this.mode === 'idle' || this.matchMenu.open) return;
     this.tapMoveTarget = undefined;
     this.pendingTapFire = undefined;
     this.input.reset();
     this.handoffError = '';
-    this.hostMenu.showModal();
-    this.syncHostMenu();
+    this.matchMenu.showModal();
+    this.syncMatchMenu();
   }
 
-  private syncHostMenu(): void {
-    if (!this.hostMenu.open) return;
-    const available = this.migrationCoordinator?.canPassHosting() ?? false;
-    this.passHostingButton.hidden = !available && !this.passingHost;
-    this.passHostingButton.disabled = !!this.passingHost || !this.hostSession;
+  private syncMatchMenu(): void {
+    if (!this.matchMenu.open || this.mode === 'idle') return;
+    this.exitSessionButton.textContent = sessionExitLabels[this.mode];
+    this.exitSessionButton.hidden = this.mode === 'host' || !!this.passingHost;
+    this.resumeMatchButton.textContent = this.mode === 'replay' ? 'Return to replay' : 'Resume match';
+    this.resumeMatchButton.disabled = !!this.passingHost;
     this.endMatchButton.hidden = !this.hostSession;
     this.endMatchButton.disabled = !!this.passingHost;
-    this.resumeMatchButton.textContent = this.hostSession ? 'Resume match' : 'Leave to lobby';
-    this.resumeMatchButton.disabled = !!this.passingHost && !!this.hostSession;
+    this.syncHandoffAction();
+  }
+
+  private syncHandoffAction(): void {
+    const available = this.migrationCoordinator?.canPassHosting() ?? false;
+    this.passHostingButton.hidden = !(this.hostSession && available) && !this.passingHost;
+    this.passHostingButton.disabled = !!this.passingHost || !this.hostSession;
     const unavailable = this.directory.initiateHostMigration ? 'No other player is ready to host.' : 'This directory cannot transfer hosting.';
-    const status = this.passingHost ? 'Waiting for a new host…' : this.handoffError || (available ? '' : unavailable);
-    if (this.hostMenuStatus.textContent !== status) this.hostMenuStatus.textContent = status;
+    const status = this.passingHost ? 'Waiting for a new host…' : this.handoffError || (this.hostSession && !available ? unavailable : '');
+    if (this.matchMenuStatus.textContent !== status) this.matchMenuStatus.textContent = status;
+  }
+
+  private leaveSessionFromMenu(): void {
+    if (this.mode === 'host' || this.passingHost) return;
+    const mode = this.mode;
+    this.stopActiveMode();
+    if (mode === 'lab') this.showWorkbench();
+    if (mode === 'replay') this.menuView.querySelector<HTMLButtonElement>('#watch-replay')?.focus();
   }
 
   private async leaveAndPassHosting(): Promise<void> {
     const coordinator = this.migrationCoordinator;
     if (!this.hostSession || !coordinator || this.passingHost) return;
     this.passingHost = coordinator;
-    this.syncHostMenu();
+    this.syncMatchMenu();
     const accepted = await coordinator.triggerVoluntaryHandoff('leave');
     if (this.passingHost !== coordinator || accepted) return;
     this.passingHost = undefined;
     this.handoffError = 'Hosting could not be passed. Check for an available player and try again.';
-    this.syncHostMenu();
+    this.syncMatchMenu();
   }
 
   private stopActiveMode(): void {
-    this.hostMenu.close();
-    this.hostMenuStatus.textContent = '';
+    this.matchMenu.close();
+    this.matchMenuStatus.textContent = '';
     this.passingHost = undefined;
     const wasReplay = this.mode === 'replay';
     this.replays.endSession();
@@ -1308,6 +1332,10 @@ export class BeatApp {
   private syncConfigurationSummary(): void {
     const summary = this.menuView.querySelector<HTMLElement>('#menu-current-rules');
     if (!summary) return;
+    if (this.gameSelect.value !== ARENA_CLASSIC_GAME_ID) {
+      summary.textContent = getGameDescriptor(this.gameSelect.value).name;
+      return;
+    }
     const rules = this.editableRuleset;
     const invalid = this.rulesValidationLine.classList.contains('is-error');
     const abilities = rules.loadout.abilityIds.map((id) => rules.abilities.find((entry) => entry.id === id)?.name).join(' / ');
@@ -1336,7 +1364,7 @@ export class BeatApp {
   private async handleWorkbenchCommand(event: Event): Promise<void> {
     const inspectorButton = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-ability-lab], [data-inspect-trigger]');
     if (inspectorButton && !inspectorButton.disabled) {
-      if (inspectorButton.hasAttribute('data-ability-lab')) await this.startSolo(true);
+      if (inspectorButton.hasAttribute('data-ability-lab')) await this.launchSelectedGame('lab');
       else {
         this.workbenchState.selectedTriggerId = inspectorButton.dataset.inspectTrigger ?? '';
         this.selectWorkbenchTab('mechanics');
@@ -1409,8 +1437,7 @@ export class BeatApp {
     const match = MATCH_KITS.find((entry) => entry.id === button.dataset.kitMatch);
     if (match) await this.applyKitSelection(createKitSelection(match.id));
     if (button.dataset.kitCustomize) this.customizeKit(button.dataset.kitCustomize, button.dataset.kitAbilitySlot);
-    if (button.dataset.kitStart === 'solo') await this.startSolo(false);
-    if (button.dataset.kitStart === 'host') await this.hostRoom();
+    if (button.dataset.kitStart === 'solo' || button.dataset.kitStart === 'host') await this.launchSelectedGame(button.dataset.kitStart);
   }
 
   private customizeKit(tab: string, abilitySlot: string | undefined): void {
@@ -1619,6 +1646,7 @@ export class BeatApp {
   }
 
   private applyUiPreferences(): void {
+    this.arenaView.classList.toggle('game-hud-only', !!this.matchSetup && !this.ruleset);
     const shell = this.root.querySelector<HTMLElement>('.app-shell');
     if (!shell) {
       return;
@@ -1651,7 +1679,7 @@ export class BeatApp {
    */
   private resolveControlProfileId(): UiProfileId {
     const base = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket);
-    const rules = this.ruleset ?? this.editableRuleset;
+    const rules = this.mode === 'idle' ? this.editableRuleset : this.ruleset;
     if (!rules) return base;
     return adaptProfileToRules(base, {
       movement: rules.player.movement.mode,
@@ -1886,6 +1914,7 @@ export class BeatApp {
     this.ruleset = clip.metadata.ruleset;
     this.replays.play(clip);
     this.matchSetup = clip.metadata.setup ?? createArenaClassicSetup(clip.metadata.ruleset);
+    this.applyUiPreferences();
     this.renderer.setGameModule(createGameClientModule(this.matchSetup), this.ruleset);
     this.renderer.setLocalPlayer(clip.metadata.localPlayerId);
     this.showArena();
@@ -1999,10 +2028,9 @@ export class BeatApp {
     this.labPauseButton.disabled = !labActive;
   }
 
-  private readRulesForStart(): Ruleset | undefined {
-    if (this.pwa.applyingUpdate) return undefined;
+  private readArenaSetup(): GameSetup<Ruleset> | undefined {
     try {
-      return this.currentRuleset();
+      return createArenaClassicSetup(this.currentRuleset());
     } catch (error) {
       this.workbenchDiagnostics = diagnosticsFromError(error);
       this.showWorkbench();
@@ -2372,6 +2400,7 @@ function isUiProfileId(value: string): value is UiProfileId {
 }
 
 function shellHtml(): string {
+  const games = listGameDescriptors();
   return `
     <main class="app-shell">
       <section id="menu-view" class="menu-view">
@@ -2385,6 +2414,10 @@ function shellHtml(): string {
         <div class="menu-grid">
           <section class="menu-section">
             <h2>Lobby</h2>
+            <label class="field" ${games.length === 1 ? 'hidden' : ''}>
+              <span>Game</span>
+              <select id="game-select">${games.map(game => `<option value="${escapeHtml(game.id)}">${escapeHtml(game.name)}</option>`).join('')}</select>
+            </label>
             <label class="field">
               <span>Name</span>
               <input id="display-name" value="Player" autocomplete="off" maxlength="24" />
@@ -2453,14 +2486,15 @@ function shellHtml(): string {
           <button class="button arena-action-button" type="button" data-wake-lock data-wake-lock-compact aria-label="Keep screen awake" aria-pressed="false">☀</button>
           <button id="export-live-replay" class="button arena-action-button" type="button" disabled>Save replay</button>
         </div>
-        <dialog id="host-menu" class="host-menu" aria-labelledby="host-menu-title">
-          <h2 id="host-menu-title">Match menu</h2>
-          <div class="host-menu__actions">
+        <dialog id="match-menu" class="match-menu" aria-labelledby="match-menu-title">
+          <h2 id="match-menu-title">Match menu</h2>
+          <div class="match-menu__actions">
             <button id="resume-match" class="button" type="button" autofocus>Resume match</button>
+            <button id="exit-session" class="button" type="button" hidden>Leave room</button>
             <button id="pass-hosting" class="button button--primary" type="button" hidden>Leave and pass hosting</button>
             <button id="end-match" class="button" type="button">End match for everyone</button>
           </div>
-          <p id="host-menu-status" role="status"></p>
+          <p id="match-menu-status" role="status"></p>
         </dialog>
         <div id="replay-live-status" class="replay-live-status" role="status"></div>
         <section id="replay-controls" class="replay-controls" aria-label="Replay controls" hidden>

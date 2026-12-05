@@ -704,6 +704,7 @@ export class ClientSession {
   private localPlayerId?: string;
   private disconnected = false;
   private lastHostMessageAt = 0;
+  private firstSnapshotDeadline = 0;
   private sawRoomInDirectory = false;
   private roomMissingSince: number | undefined;
   private receivedFirstSnapshot = false;
@@ -765,7 +766,8 @@ export class ClientSession {
     this.currentRoom = room;
     this.setMinFencingToken(room.fencingToken ?? 0);
     this.disconnected = false;
-    this.sessionId = createId('session');
+    const sessionId = createId('session');
+    this.sessionId = sessionId;
     this.remoteDescriptionReady = false;
     this.pendingIce.length = 0;
     this.lastHostMessageAt = Date.now();
@@ -773,10 +775,13 @@ export class ClientSession {
     this.roomMissingSince = undefined;
     if (!options.preserveSnapshotState) {
       this.receivedFirstSnapshot = false;
+      this.firstSnapshotDeadline = this.lastHostMessageAt + CLIENT_CONNECT_TIMEOUT_MS;
     }
     const rtcConfig = await getRtcConfig();
+    if (this.disconnected || this.sessionId !== sessionId) return;
     this.log(describeRtcConfig(rtcConfig));
-    this.connection = new RTCPeerConnection(rtcConfig);
+    const connection = new RTCPeerConnection(rtcConfig);
+    this.connection = connection;
     this.controlChannel = this.connection.createDataChannel(CONTROL_CHANNEL_LABEL);
     this.inputChannel = this.connection.createDataChannel(INPUT_CHANNEL_LABEL, { ordered: false, maxRetransmits: 1 });
     this.snapshotChannel = this.connection.createDataChannel(SNAPSHOT_CHANNEL_LABEL, { ordered: false, maxRetransmits: 0 });
@@ -790,7 +795,7 @@ export class ClientSession {
     this.connection.onicecandidate = (event) => {
       if (event.candidate) {
         void Promise.resolve(
-          this.options.directory.sendSignal(makeSignal(room.roomId, this.options.peerId, room.hostPeerId, 'ice', wrapSignalPayload(this.sessionId, event.candidate.toJSON()))),
+          this.options.directory.sendSignal(makeSignal(room.roomId, this.options.peerId, room.hostPeerId, 'ice', wrapSignalPayload(sessionId, event.candidate.toJSON()))),
         ).catch((error: unknown) => this.log(`ice send failed: ${readError(error)}`));
       }
     };
@@ -798,15 +803,23 @@ export class ClientSession {
       this.log(`client ice candidate error ${event.errorCode}: ${event.errorText || 'unknown error'}`);
     };
 
+    await this.sendJoinOffer(room, connection, sessionId);
+  }
+
+  private async sendJoinOffer(room: RoomInfo, connection: RTCPeerConnection, sessionId: string): Promise<void> {
     await this.options.directory.requestJoinRoom?.(room.roomId, this.options.peerId, this.options.displayName);
+    if (this.connection !== connection) return;
 
     this.unsubscribeSignals = this.options.directory.subscribeSignals(this.options.peerId, (signal) => {
       void this.handleSignal(signal);
     });
 
-    const offer = await this.connection.createOffer();
-    await this.connection.setLocalDescription(offer);
-    await this.options.directory.sendSignal(makeSignal(room.roomId, this.options.peerId, room.hostPeerId, 'offer', wrapSignalPayload(this.sessionId, offer)));
+    const offer = await connection.createOffer();
+    if (this.connection !== connection) return;
+    await connection.setLocalDescription(offer);
+    if (this.connection !== connection) return;
+    await this.options.directory.sendSignal(makeSignal(room.roomId, this.options.peerId, room.hostPeerId, 'offer', wrapSignalPayload(sessionId, offer)));
+    if (this.connection !== connection) return;
     this.transportHostPeerId = room.hostPeerId;
     this.log(`offer sent to ${room.name}`);
   }
@@ -1103,18 +1116,21 @@ export class ClientSession {
     if (this.disconnected) {
       return;
     }
-    const silenceMs = Date.now() - this.lastHostMessageAt;
+    const now = Date.now();
+    const silenceMs = now - this.lastHostMessageAt;
     if (!this.receivedFirstSnapshot) {
-      if (silenceMs > CLIENT_CONNECT_TIMEOUT_MS) {
+      if (now >= this.firstSnapshotDeadline) {
         this.log('connection timed out before first snapshot');
         this.notifyDisconnect();
+      } else if (this.transportHostPeerId && !this.remoteDescriptionReady && silenceMs >= CLIENT_RECONNECT_AFTER_SILENCE_MS) {
+        this.requestReconnect('offer unanswered');
       }
       return;
     }
     if (silenceMs > CLIENT_RECONNECT_AFTER_SILENCE_MS) {
       this.requestReconnect('host silent');
     }
-    if (this.roomMissingSince !== undefined && Date.now() - this.roomMissingSince > CLIENT_ROOM_MISSING_GRACE_MS) {
+    if (this.roomMissingSince !== undefined && now - this.roomMissingSince > CLIENT_ROOM_MISSING_GRACE_MS) {
       this.log('room missing');
       this.notifyDisconnect();
     }

@@ -42,11 +42,35 @@ function createTestClient(room: RoomInfo) {
     advertiseRoom: () => {}, closeRoom: () => {}, listRooms: () => [room], destroy: () => {}, sendSignal: () => {},
     subscribeRooms: () => () => {}, subscribeSignals: () => () => {},
   };
-  return { channels, session: new ClientSession({ directory, peerId: 'client', displayName: 'Client' }) };
+  return { channels, directory, session: new ClientSession({ directory, peerId: 'client', displayName: 'Client' }) };
 }
 
 const clientRoom: RoomInfo = { roomId: 'room', hostPeerId: 'host', name: 'Room', rulesetId: 'rules', rulesetHash: '', contentHash: '', mapBundleId: 'map',
   playerCount: 1, maxPlayers: 4, transport: 'webrtc', status: 'open', createdAt: 0, lastHeartbeat: 0 };
+
+it('cancels a pending connection when a player leaves before RTC configuration is ready', async () => {
+  const { channels, session } = createTestClient(clientRoom);
+  const connecting = session.connect(clientRoom);
+  session.destroy();
+  await connecting;
+  expect(channels.size).toBe(0);
+});
+
+it('retries unanswered offers within the initial connection deadline', async () => {
+  vi.useFakeTimers();
+  const { directory, session } = createTestClient(clientRoom);
+  const signals = vi.spyOn(directory, 'sendSignal');
+  const disconnected = vi.fn();
+  session.onDisconnect(disconnected);
+  try {
+    await session.connect(clientRoom);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(signals.mock.calls.filter(([signal]) => signal.kind === 'offer')).toHaveLength(2);
+    expect(disconnected).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(disconnected).toHaveBeenCalledTimes(1);
+  } finally { session.destroy(); }
+});
 
 it('declines a welcome for a different setup before acknowledging any snapshot', async () => {
   const setup = createArenaClassicSetup(createDefaultRuleset());

@@ -2,9 +2,9 @@ import { installGameWorker } from '../../src/engine/gameWorker';
 import type { EngineSnapshot } from '../../src/engine/protocol';
 import type { GameInitContext, GameModule, GamePresentationEvent, GameSimulation } from '../../src/games/types';
 
-type Config = { draws: number };
+import { probeGame, type ProbeConfig } from './rngGame';
 
-function simulation(ctx: GameInitContext<Config>, initialTick: number): GameSimulation {
+function simulation(ctx: GameInitContext<ProbeConfig>, initialTick: number): GameSimulation {
   const { rapier, world } = ctx;
   const sensor = world.createRigidBody(rapier.RigidBodyDesc.fixed());
   world.createCollider(rapier.ColliderDesc.ball(2).setSensor(true).setActiveEvents(rapier.ActiveEvents.COLLISION_EVENTS), sensor);
@@ -31,15 +31,8 @@ function simulation(ctx: GameInitContext<Config>, initialTick: number): GameSimu
   };
 }
 
-const probe: GameModule<Config> = {
-  id: 'rng-probe', version: 1, name: 'RNG probe', camera: { mode: 'fit-world' },
-  tickRate: 30, maxPlayers: 1, worldBounds: { width: 20, height: 20 },
-  createDefaultConfig: () => ({ draws: 2 }),
-  validateConfig(raw) {
-    if (!raw || typeof raw !== 'object' || !('draws' in raw) || raw.draws !== 2) throw new Error('Expected two draws');
-    return { draws: raw.draws };
-  },
-  resolveWorldBounds() { return this.worldBounds; },
+const probe: GameModule<ProbeConfig> = {
+  ...probeGame,
   init: ctx => simulation(ctx, 0),
   restoreCheckpoint: (ctx, checkpoint) => simulation(ctx, checkpoint.tick),
 };

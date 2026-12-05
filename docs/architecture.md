@@ -39,10 +39,12 @@
 
 ### Mode behavior
 
-- `Solo` uses `ruleset.npcs.sessionSpawns` to populate session actors and does not advertise a room.
+- Solo and Host launch the selected module with a validated `GameSetup`. Arena Classic takes its config from the Workbench. Other games can launch with their descriptor defaults. The lobby shows the game selector when multiple games are registered.
+- In Arena Classic, Solo uses `ruleset.npcs.sessionSpawns` to populate session actors.
 - `Lab` uses `ruleset.npcs.labSpawns`, shows lab control UI, and can spawn additional NPC archetypes.
 - `Host` creates a `RoomInfo` advertisement and starts a `HostSession` for direct peer signaling.
 - `Client` receives the host's versioned game setup in the WebRTC welcome and verifies its hash against the advertised room before accepting snapshots.
+- **Menu** keeps the current session open. Clients can leave their room, solo players can return to the lobby, and Lab and replay offer a return to the Workbench or replay controls in the lobby. A host can pass hosting to an eligible player or explicitly end the match for everyone.
 
 ## Rules pipeline
 

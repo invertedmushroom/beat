@@ -239,6 +239,10 @@ test('ability nodes explain edited rules, open triggers, and launch the loadout 
   await page.locator('#lab-controls > summary').click();
   await expect(page.locator('#lab-spawn')).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(2);
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to Workbench' }).click();
+  await expect(page.getByRole('tab', { name: 'Abilities' })).toHaveAttribute('aria-selected', 'true');
+  await expect(overview).toContainText('4 m');
 });
 
 test('movement packages and mechanic addons preserve custom rules and respect invalid drafts', async ({ page }, testInfo) => {

@@ -29,6 +29,10 @@ test('host passes a running match from Menu and frees their seat', async ({ brow
     await expect.poll(() => roster(alice)).toHaveLength(3);
     const advertised = await host.locator('#hash-line').innerText();
     const remaining = (await roster(alice))!.filter(([name]) => name !== 'Original');
+    for (const peer of [alice, bob]) {
+      await peer.getByRole('button', { name: 'Menu' }).click();
+      await expect(peer.getByRole('button', { name: 'Leave room' })).toBeVisible();
+    }
     await host.getByRole('button', { name: 'Menu' }).click();
     await host.getByRole('button', { name: 'Leave and pass hosting' }).click();
     await expect(host.locator('#menu-view')).toBeVisible();
@@ -41,6 +45,10 @@ test('host passes a running match from Menu and frees their seat', async ({ brow
       await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__!.tick)).toBeGreaterThan(tick + 5);
     }
     const [successor, follower, followerName] = await role(alice) === 'host' ? [alice, bob, 'Bob'] as const : [bob, alice, 'Alice'] as const;
+    await expect(successor.getByRole('button', { name: 'End match for everyone' })).toBeVisible();
+    await expect(successor.getByRole('button', { name: 'Leave room' })).toBeHidden();
+    await expect(follower.getByRole('button', { name: 'Leave room' })).toBeVisible();
+    for (const peer of [successor, follower]) await peer.getByRole('button', { name: 'Resume match' }).click();
     const sequence = () => successor.evaluate(name => window.__BEAT_SNAPSHOT__?.players.find(p => p.displayName === name)?.lastInputSequence ?? 0, followerName);
     const previous = await sequence();
     await follower.keyboard.press('KeyD');

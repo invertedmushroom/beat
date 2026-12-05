@@ -57,6 +57,9 @@ test('client recordings retain aligned ghosts and show a predicted dash before d
   const index = clip.frames.findIndex((frame, i) => frame.diagnostics?.predictedPosition && clip.frames[i + 1]?.diagnostics?.predictedPosition);
   expect(index).toBeGreaterThanOrEqual(0);
   await client.getByRole('button', { name: 'Menu', exact: true }).click();
+  await expect(client.getByRole('dialog')).toBeVisible();
+  await expect(client.getByRole('button', { name: 'End match for everyone' })).toBeHidden();
+  await client.getByRole('button', { name: 'Leave room', exact: true }).click();
   await client.locator('#watch-replay').click();
   await client.locator('#replay-timeline').fill(String(Math.ceil((clip.frames[index].tick - clip.frames[0].tick) / replayTickRate(clip.metadata) * 1000)));
   await expect(client.locator('#replay-details')).toContainText('Aligned error:');
@@ -73,6 +76,7 @@ test('client recordings retain aligned ghosts and show a predicted dash before d
   await client.setViewportSize({ width: 390, height: 844 });
   await client.screenshot({ path: testInfo.outputPath('prediction-ghost.png') });
   await client.getByRole('button', { name: 'Menu', exact: true }).click();
+  await client.getByRole('button', { name: 'Back to Replays' }).click();
   await client.evaluate(() => new Promise(requestAnimationFrame));
   const left = await strokes();
   await client.evaluate(() => new Promise(requestAnimationFrame));
@@ -123,6 +127,7 @@ test('records, exports, imports, and seeks a replay without starting a live simu
   await page.keyboard.up('KeyD');
   await expect(page.locator('#export-live-replay')).toBeEnabled();
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Leave solo game' }).click();
   await expect(page.locator('#watch-replay')).toBeEnabled();
   await page.locator('#watch-replay').click();
   await expect(page.getByRole('region', { name: 'Replay controls' })).toBeVisible();
@@ -162,12 +167,14 @@ test('records, exports, imports, and seeks a replay without starting a live simu
   await page.screenshot({ path: testInfo.outputPath('replay-mobile.png') });
 
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to Replays' }).click();
   await page.locator('#replay-file').setInputFiles({ name: 'broken.beat', mimeType: 'application/octet-stream', buffer: Buffer.from('broken') });
   await expect(page.locator('#replay-summary')).toContainText('Replay import failed');
   await expect(page.locator('#watch-replay')).toBeEnabled();
   await page.locator('#watch-replay').click();
   await expect(page.getByRole('region', { name: 'Replay controls' })).toBeVisible();
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to Replays' }).click();
   await page.evaluate(() => {
     const read = File.prototype.arrayBuffer;
     File.prototype.arrayBuffer = function () {

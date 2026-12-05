@@ -93,9 +93,11 @@ test('precaches unopened simulation/prediction bundles and runs practice offline
   await page.getByRole('button', { name: 'Solo', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(5);
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Leave solo game' }).click();
   await page.getByRole('button', { name: 'Watch last replay' }).click();
   await expect(page.locator('#arena-view')).toHaveClass(/is-replay/);
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to Replays' }).click();
   await page.getByRole('button', { name: 'Choose match / experiment', exact: true }).click();
   await expect(page.locator('#workbench-view')).toBeVisible();
 });

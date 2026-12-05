@@ -168,6 +168,7 @@ Start-of-plan status:
 * **Host departure in Arena Classic (`tests/host-handoff.spec.ts`):** Complete (`f3a406f`).
 * **Milestone M1 (Scrolling Camera & Viewport Culling):** Complete and verified.
 * **Milestone M3 is complete.** The worker owns the clock, world, event queue, and seeded generator. Arena Classic owns its per-match simulation. Host, client, successor, and replay select the same validated setup. The [browser worker recovery test](../tests/worker-handoff.spec.ts) terminates the original worker and compares future random draws after a successor restores an acknowledged v4 delta.
+* **Launch and Menu are ready for M4a.** Solo and Host accept the selected game's setup. The [launch test](../tests/game-launch.spec.ts) exercises a second registered game while preserving an unfinished Arena draft. Opening Menu keeps the session alive and shows actions for the current role.
 
 Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch `CanvasRenderer.ts`. Move game identity, configuration validation, renderer split, and client module selection into M3 so M4 exercises the real multiplayer, handoff, and replay boundaries immediately.
 
