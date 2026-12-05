@@ -1,4 +1,5 @@
 import type { EngineSnapshot } from '../engine/protocol';
+import { isGameSnapshotState } from '../games/registry';
 
 export type NetworkSnapshot = Omit<EngineSnapshot, 'mechanicTraces' | 'aiTraces'>;
 
@@ -73,7 +74,7 @@ const snapshotShape: Shape = {
 /** Validate reconstructed wire state before it reaches rendering or the baseline cache. */
 export function isNetworkSnapshot(value: unknown): value is NetworkSnapshot {
   if (!matchesShape(value, snapshotShape) || !isRecord(value) || !isRecord(value.match)) return false;
-  return Number.isSafeInteger(value.tick) && (value.tick as number) >= 0;
+  return Number.isSafeInteger(value.tick) && (value.tick as number) >= 0 && isGameSnapshotState(value as NetworkSnapshot);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

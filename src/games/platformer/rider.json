@@ -1,0 +1,11 @@
+{
+  "width": 16, "height": 20,
+  "clips": {
+    "idle": { "frames": [0, 1], "ticks": 15 },
+    "run":  { "frames": [2, 3, 4, 3], "ticks": 3 },
+    "jump": { "frames": [5], "ticks": 1 },
+    "fall": { "frames": [6], "ticks": 1 },
+    "land": { "frames": [7, 0], "ticks": 3, "once": true },
+    "hurt": { "frames": [8, 7], "ticks": 3, "once": true }
+  }
+}

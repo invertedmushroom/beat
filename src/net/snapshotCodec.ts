@@ -1,5 +1,6 @@
 import { readRoomCounter } from '../rooms/roomCounter';
 import type { EngineSnapshot, Ruleset } from '../engine/protocol';
+import { ARENA_CLASSIC_GAME_ID } from '../games/arenaClassic/descriptor';
 import { fromNetworkSnapshot, isNetworkSnapshot } from './compactSnapshot';
 import {
   decodeSnapshotPatch,
@@ -69,7 +70,7 @@ function cloneQuantizedRoot(snapshot: EngineSnapshot, arena: Arena): Value {
   const source = snapshot as unknown as Record<string, Value>;
   for (const field in source) {
     if (!Object.hasOwn(source, field) || field === 'mechanicTraces' || field === 'aiTraces') continue;
-    result[field] = cloneQuantized(source[field], arena, field);
+    result[field] = field === 'gameState' ? structuredClone(source[field]) : cloneQuantized(source[field], arena, field);
   }
   return result;
 }
@@ -209,7 +210,8 @@ export class SnapshotDecoder {
   private minFencingToken = 0n;
   private readonly dequantizeField: (raw: number, key: string) => number;
 
-  constructor(arena: Arena, minFencingToken: number | bigint = 0, private readonly expectedVersion?: CodecVersion) {
+  constructor(arena: Arena, minFencingToken: number | bigint = 0, private readonly expectedVersion?: CodecVersion,
+    private readonly expectedGameId?: string) {
     const width = arena.width;
     const height = arena.height;
     this.dequantizeField = (raw, key) => dequantizePosition(raw, key === 'x' || key === 'anchorX' ? width : height);
@@ -293,6 +295,7 @@ export class SnapshotDecoder {
     try {
       const decoded = decodeSnapshotPatch(bytes, baseline, version, this.dequantizeField);
       if (!isNetworkSnapshot(decoded) || decoded.tick !== tick) return {};
+      if (this.expectedGameId && (decoded.gameId ?? ARENA_CLASSIC_GAME_ID) !== this.expectedGameId) return {};
       this.setMinFencingToken(fencingToken);
       if (base !== NO_BASELINE) this.referencedBaseline = base;
       remember(this.history, tick, decoded, this.referencedBaseline);

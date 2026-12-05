@@ -248,7 +248,7 @@ export class SnapshotSmoother {
 
     snapshot.physicsBodies = snapshot.physicsBodies.map((body) => {
       const predicted = predictedRelicsByBodyId.get(body.bodyId);
-      if (predicted) {
+      if (predicted && this.inLocalContactRange(body, localAuthPlayer, snapshot.players)) {
         return { ...body, x: predicted.x, y: predicted.y, vx: predicted.vx, vy: predicted.vy };
       }
       return this.interpolateCircle(body, this.bodyHistory.get(body.bodyId), renderTick);
@@ -256,12 +256,8 @@ export class SnapshotSmoother {
     const bodies = new Map(snapshot.physicsBodies.map((body) => [body.bodyId, body]));
     snapshot.objectives = snapshot.objectives.map((objective) => {
       if (objective.kind !== 'relicPush') return objective;
-      const predicted = predictedRelics?.get(objective.objectiveId);
-      if (predicted) {
-        return { ...objective, x: predicted.x, y: predicted.y, vx: predicted.vx, vy: predicted.vy };
-      }
       const body = objective.bodyId ? bodies.get(objective.bodyId) : undefined;
-      const position = body ?? this.interpolateCircle(objective, this.objectiveHistory.get(objective.objectiveId), renderTick);
+      const position = body ?? predictedRelics?.get(objective.objectiveId) ?? this.interpolateCircle(objective, this.objectiveHistory.get(objective.objectiveId), renderTick);
       return { ...objective, x: position.x, y: position.y, vx: position.vx, vy: position.vy };
     });
     return snapshot;
@@ -288,6 +284,16 @@ export class SnapshotSmoother {
     if (definition?.kind !== 'relicPush' || !definition.resetOnScore) return false;
     const expectedCooldown = Math.max(0, previous.scoreCooldownTicks - elapsedTicks);
     return current.scoreCooldownTicks > expectedCooldown;
+  }
+
+  private inLocalContactRange(body: MovingCircle, local: PlayerSnapshot | undefined, players: PlayerSnapshot[]): boolean {
+    if (!local?.alive || !this.ruleset) return false;
+    const tip = players.find(p => p.playerId === local.playerId) ?? local;
+    const dx = tip.x - local.x, dy = tip.y - local.y;
+    const lengthSq = dx * dx + dy * dy;
+    const t = lengthSq ? Math.max(0, Math.min(1, ((body.x - local.x) * dx + (body.y - local.y) * dy) / lengthSq)) : 0;
+    const reach = body.radius + this.ruleset.player.radius + this.ruleset.player.speed / this.config.tickRate;
+    return Math.hypot(body.x - local.x - dx * t, body.y - local.y - dy * t) <= reach;
   }
 
   private interpolateCircle<T extends MovingCircle>(current: T, history: Array<Timed<T>> | undefined, renderTick: number): T {
@@ -405,7 +411,7 @@ export class SnapshotSmoother {
 
   private predictLocalPlayer(player: PlayerSnapshot, pendingInputs: readonly PlayerInput[], dt: number): PlayerSnapshot {
     if (this.options || !this.ruleset) {
-      const prediction = this.customPredictor?.predictLocalPlayer?.(player, pendingInputs, dt);
+      const prediction = this.customPredictor?.predictLocalPlayer?.(player, pendingInputs, dt, this.latest!);
       return prediction ? { ...player, ...prediction } : player;
     }
     const target = replayPendingInputs(player, pendingInputs, this.ruleset, this.collisionPrediction?.stepLocal, (step) => {

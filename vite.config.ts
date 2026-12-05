@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => ({
     includeAssets: [],
     injectManifest: {
       globPatterns: ['**/*.{js,css,html,wasm,png,svg,webmanifest}'],
+      globIgnores: ['**/*.atlas-*.png'],
       maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
     },
   })],

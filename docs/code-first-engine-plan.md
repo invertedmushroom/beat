@@ -169,6 +169,7 @@ Start-of-plan status:
 * **Milestone M1 (Scrolling Camera & Viewport Culling):** Complete and verified.
 * **Milestone M3 is complete.** The worker owns the clock, world, event queue, and seeded generator. Arena Classic owns its per-match simulation. Host, client, successor, and replay select the same validated setup. The [browser worker recovery test](../tests/worker-handoff.spec.ts) terminates the original worker and compares future random draws after a successor restores an acknowledged v4 delta.
 * **Launch and Menu are ready for M4a.** Solo and Host accept the selected game's setup. The [launch test](../tests/game-launch.spec.ts) exercises a second registered game while preserving an unfinished Arena draft. Opening Menu keeps the session alive and shows actions for the current role.
+* **M4a is playable as Floodgate Ferry.** Choose it in the lobby for Solo or Host. The keeper latches the switch on the west ramp and a rider takes the ferry to the east beacon. One player can perform both roles. The [Rapier tests](../src/games/platformer/platformer.test.ts) cover checkpoint respawn, deck carry and v4 restoration. The [browser tests](../tests/platformer.spec.ts) exercise a Menu handoff and a renderer crash while riding, then import the successor's replay into a fresh browser and seek across the crossing. The two live cases use the same isolated SpacetimeDB setup and `BEAT_TEST_STDB_HANDOFF=1` as Arena handoff tests.
 
 Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch `CanvasRenderer.ts`. Move game identity, configuration validation, renderer split, and client module selection into M3 so M4 exercises the real multiplayer, handoff, and replay boundaries immediately.
 
@@ -213,7 +214,7 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
 
 ---
 
-### Milestone M4 — Game Module #1: Scrolling Rapier Side-Scroller (Levels, Co-op & Sprites) *(NEXT)*
+### Milestone M4 — Game Module #1: Scrolling Rapier Side-Scroller (Levels, Co-op & Sprites) *(M4a complete, M4b open)*
 * **Goal:** Prove the code-first `GameModule` + scrolling camera + full Rapier2D + sprite/animation architecture end-to-end with a genuinely fun, multiplayer-ready side-scroller that could never be built from JSON menus.
 * **First playable vertical slice (M4a).** Two players operate a switch and a locked door, ride a moving platform, and reach the exit. Author Level 1 as developer-owned layout data inside `src/games/platformer/levels/` (`spawns`, `solids`, `switches`, `doors` with `opensWhen`, `movingPlatforms`, and `exit`) with documented origin, axes, and units (structured cleanly so Tiled/LDtk JSON exports can feed it later). A lightweight dev-time validator (`validatePlatformerLevel`) checks unique IDs, valid switch references, and that geometry stays within `worldBounds` throughout platform travel.
 * **Level selection.** `PlatformerConfig` selects the starting level with `{ levelId: string }`, validated against the game version's built-in catalog. During play, the platformer uses the active level for simulation, rendering, and prediction. On handoff or replay seek, resolve the level identified by the restored tick. Add match options such as `teamLives` or `difficulty` when they have defined gameplay consequences.

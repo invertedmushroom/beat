@@ -1,6 +1,6 @@
 import type RAPIER from '@dimforge/rapier2d-compat';
 import type { SeededRng } from '../engine/prng';
-import type { EngineCheckpoint, EngineSnapshot, PlayerInput, PlayerSnapshot, PlayerSpawn, Ruleset } from '../engine/protocol';
+import type { EngineCheckpoint, EngineSnapshot, PlayerAimMode, PlayerInput, PlayerMovementMode, PlayerSnapshot, PlayerSpawn, Ruleset } from '../engine/protocol';
 import type { CameraState, GameCameraSpec, Vec2, WorldBounds } from '../render/camera';
 
 export type { CameraState, GameCameraSpec, SeededRng, WorldBounds };
@@ -62,6 +62,8 @@ export interface GameSetup<TConfig = unknown> {
 export interface GameDescriptor<TConfig = unknown> {
   readonly id: string;
   readonly name: string;
+  readonly description?: string;
+  readonly controlModes?: { movement: PlayerMovementMode; aim: PlayerAimMode };
   readonly version: number;
   readonly tickRate: number;
   readonly maxPlayers: number;
@@ -69,6 +71,7 @@ export interface GameDescriptor<TConfig = unknown> {
   readonly camera: GameCameraSpec;
   createDefaultConfig(): TConfig;
   validateConfig(raw: unknown): TConfig;
+  isSnapshotState?(snapshot: Pick<EngineSnapshot, 'tick' | 'match' | 'players' | 'gameState'>): boolean;
   resolveWorldBounds(config: TConfig): WorldBounds;
   resolveTickRate?(config: TConfig): number;
   resolveMaxPlayers?(config: TConfig): number;
@@ -116,6 +119,7 @@ export interface ClientPredictor {
     authoritative: PlayerSnapshot,
     pendingInputs: readonly PlayerInput[],
     dtSeconds: number,
+    snapshot: EngineSnapshot,
   ): Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy' | 'aimDx' | 'aimDy' | 'facingDx' | 'facingDy'>;
   predictRemotePlayer?(
     player: PlayerSnapshot,

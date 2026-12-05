@@ -648,6 +648,8 @@ export type CombatPoseFrame = {
 export type EngineSnapshot = {
   combat?: { melees: MeleeSnapshot[]; rewind?: { frames: CombatPoseFrame[] } };
   gameId?: string;
+  /** Game-owned live and recovery state. The selected module owns its schema. */
+  gameState?: Record<string, unknown>;
   rngState?: number;
   events?: GamePresentationEvent[];
   tick: number;

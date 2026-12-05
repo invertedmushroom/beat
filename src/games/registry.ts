@@ -1,8 +1,10 @@
-import type { Ruleset } from '../engine/protocol';
+import type { EngineSnapshot, Ruleset } from '../engine/protocol';
 import { stableJson } from '../utils/stableJson';
 import { sha256Hex } from '../utils/hash';
 import { ARENA_CLASSIC_GAME_ID, arenaClassicDescriptor, createArenaClassicSetup } from './arenaClassic/descriptor';
 import { createArenaClassicClientModule } from './arenaClassic/render';
+import { platformer } from './platformer/descriptor';
+import { createPlatformerClient } from './platformer/render';
 import type { GameClientModule, GameDescriptor, GameSetup, WorldBounds } from './types';
 
 export { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup };
@@ -25,9 +27,17 @@ export function registerGame<TConfig>(descriptor: GameDescriptor<TConfig>, creat
 
 // Register built-in Arena Classic immediately.
 registerGame<Ruleset>(arenaClassicDescriptor, createArenaClassicClientModule);
+registerGame(platformer, createPlatformerClient);
 
 export function listGameDescriptors(): GameDescriptor[] {
   return [...games.values()].map((entry) => entry.descriptor);
+}
+
+export function isGameSnapshotState(snapshot: Pick<EngineSnapshot, 'gameId' | 'tick' | 'match' | 'players' | 'gameState'>): boolean {
+  const validate = games.get(snapshot.gameId ?? ARENA_CLASSIC_GAME_ID)?.descriptor.isSnapshotState;
+  if (validate) return validate(snapshot);
+  const raw = snapshot.gameState;
+  return raw === undefined || (raw !== null && typeof raw === 'object' && !Array.isArray(raw));
 }
 
 export function getGameDescriptor(gameId: string, requiredVersion?: number): GameDescriptor {

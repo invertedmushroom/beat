@@ -34,6 +34,11 @@ const ENTITY_KEYS: Record<string, string> = { players: 'playerId', projectiles: 
   physicsBodies: 'bodyId', constraints: 'constraintId', objectives: 'objectiveId', zones: 'zoneId', statuses: 'id', resources: 'id', teams: 'id' };
 const indices = new WeakMap<Value[], Map<string, number> | null>();
 
+// Inside the module payload even names like x and vx are game-defined scalars.
+function fieldEncoding(parent: string, field: string): string {
+  return parent === 'gameState' ? parent : field;
+}
+
 export function quantizeVelocity(value: number): number {
   return Math.round(Math.max(VELOCITY_MIN, Math.min(VELOCITY_MAX, value)) * VELOCITY_SCALE);
 }
@@ -211,7 +216,7 @@ export class SnapshotPatchWriter {
       for (let i = 0; i < value.length; i++) {
         const entryStart = this.offset;
         this.uint(i);
-        if (this.patch(value[i], baseline[i], '')) count++;
+        if (this.patch(value[i], baseline[i], fieldEncoding(key, ''))) count++;
         else this.offset = entryStart;
       }
       if (count === 0 && value.length === baseline.length) { this.offset = start; return false; }
@@ -225,14 +230,15 @@ export class SnapshotPatchWriter {
         if (!Object.hasOwn(value, field)) continue;
         const nextVal = value[field];
         const baseVal = baseline[field];
-        if (this.valuesEqual(nextVal, baseVal, field)) continue;
+        const encoding = fieldEncoding(key, field);
+        if (this.valuesEqual(nextVal, baseVal, encoding)) continue;
         if (headerAt < 0) {
           this.byte(Tag.ObjectDelta);
           headerAt = this.reserveCount();
         }
         const entryStart = this.offset;
         this.key(field);
-        if (this.patch(nextVal, baseVal, field)) count++;
+        if (this.patch(nextVal, baseVal, encoding)) count++;
         else this.offset = entryStart;
       }
       for (const field in baseline) {
@@ -360,7 +366,7 @@ export class SnapshotPatchWriter {
     if (typeof value === 'string') { this.byte(Tag.String); this.string(value); return; }
     if (Array.isArray(value)) {
       this.byte(Tag.Array); this.uint(value.length);
-      for (let i = 0; i < value.length; i++) this.value(value[i], '');
+      for (let i = 0; i < value.length; i++) this.value(value[i], fieldEncoding(key, ''));
       return;
     }
     this.byte(Tag.Object);
@@ -368,7 +374,7 @@ export class SnapshotPatchWriter {
     let count = 0;
     for (const field in value) {
       if (!Object.hasOwn(value, field) || value[field] === undefined) continue;
-      this.key(field); this.value(value[field], field); count++;
+      this.key(field); this.value(value[field], fieldEncoding(key, field)); count++;
     }
     this.finishCount(at, count);
   }

@@ -46,8 +46,12 @@ async function cachedAsset(url: string): Promise<Response> {
     const cached = await (await caches.open(key)).match(url);
     if (cached) return cached;
   }
-  // No runtime response writes. Errors remain errors, never an HTML fallback.
-  return fetch(url);
+  const response = await fetch(url);
+  const assetPath = url.slice(new URL('assets/', scope).href.length);
+  if (/^[\w-]+\.atlas-[\w-]+\.png$/.test(assetPath) && response.ok && response.headers.get('Content-Type')?.startsWith('image/png')) {
+    await current.put(url, response.clone()).catch(() => undefined);
+  }
+  return response;
 }
 
 function shellRequest(request: Request): string | undefined {

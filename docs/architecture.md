@@ -41,6 +41,7 @@
 
 - Solo and Host launch the selected module with a validated `GameSetup`. Arena Classic takes its config from the Workbench. Other games can launch with their descriptor defaults. The lobby shows the game selector when multiple games are registered.
 - In Arena Classic, Solo uses `ruleset.npcs.sessionSpawns` to populate session actors.
+- Floodgate Ferry uses the built-in `floodgate` level for one or two players. The platformer owns its Rapier character controller, sensor contacts, sprite clips and prediction. Its `gameState` records switch activation ticks, checkpoints and rider movement state. The level and activation tick determine the gate and ferry pose during simulation, host transfer and replay. Sprite frame selection uses the recorded animation start tick. [Platformer module](../src/games/platformer/index.ts)
 - `Lab` uses `ruleset.npcs.labSpawns`, shows lab control UI, and can spawn additional NPC archetypes.
 - `Host` creates a `RoomInfo` advertisement and starts a `HostSession` for direct peer signaling.
 - `Client` receives the host's versioned game setup in the WebRTC welcome and verifies its hash against the advertised room before accepting snapshots.

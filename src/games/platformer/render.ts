@@ -1,0 +1,160 @@
+import type { EngineSnapshot } from '../../engine/protocol';
+import { SpriteAtlas } from '../../assets/spriteAtlas';
+import { worldToViewport, type CameraState } from '../../render/camera';
+import type { GameClientModule } from '../types';
+import { platformer, type PlatformerConfig } from './descriptor';
+import { levelById } from './levels';
+import { ferryX, type Rect, type PlatformerLevel } from './levelSchema';
+import { isPlatformerState, type PlatformerState } from './state';
+import manifest from './rider.json' with { type: 'json' };
+
+type Ctx = CanvasRenderingContext2D;
+function block(c: Ctx, cam: CameraState, rect: Rect, fill: string, trim: string) {
+  const p = worldToViewport(cam, rect.x, rect.y);
+  const w = rect.width * cam.scale, h = rect.height * cam.scale;
+  c.save();
+  c.translate(p.x, p.y);
+  c.rotate(rect.angle ?? 0);
+  c.fillStyle = fill;
+  c.fillRect(-w / 2, -h / 2, w, h);
+  c.fillStyle = trim;
+  c.fillRect(-w / 2, -h / 2, w, Math.min(h, cam.scale * 0.12));
+  c.restore();
+}
+
+function harbour(c: Ctx, cam: CameraState) {
+  const { viewportWidth: w, viewportHeight: h } = cam;
+  const sky = c.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#243651'); sky.addColorStop(0.65, '#d79076'); sky.addColorStop(1, '#eab58a');
+  c.fillStyle = sky; c.fillRect(0, 0, w, h);
+  c.fillStyle = '#ffdb99';
+  c.beginPath(); c.arc(w * 0.73 - cam.x * 2, h * 0.27, h * 0.07, 0, Math.PI * 2); c.fill();
+  for (const [layer, color] of ['#77657a', '#51576a'].entries()) {
+    c.fillStyle = color; c.beginPath(); c.moveTo(-2, h);
+    const unit = cam.scale * 2.4;
+    for (let i = -10; i < w / unit + 12; i++) {
+      const px = i * unit - cam.x * (2 + 3 * layer);
+      c.lineTo(px, h * (0.50 + layer * 0.09 + Math.sin(i * 2.1 + layer) * 0.045));
+    }
+    c.lineTo(w + 2, h); c.closePath(); c.fill();
+  }
+  const water = worldToViewport(cam, 0, 5.4).y;
+  c.fillStyle = '#28606b'; c.fillRect(0, water, w, h);
+  c.fillStyle = '#78b6ac';
+  for (let i = 0; i < 17; i++) c.fillRect(((i * 131 - cam.x * 7) % w + w) % w, water + (i % 5) * 9, 14 + i % 4 * 8, 2);
+}
+
+function portal(c: Ctx, cam: CameraState, rect: Rect, lit: boolean) {
+  const { x, y } = worldToViewport(cam, rect.x, rect.y);
+  const s = cam.scale;
+  c.strokeStyle = lit ? '#9ef3ce' : '#829998'; c.lineWidth = s * 0.13;
+  c.beginPath(); c.moveTo(x - s * 0.72, y + s); c.lineTo(x - s * 0.72, y - s * 0.45);
+  c.arc(x, y - s * 0.45, s * 0.72, Math.PI, 2 * Math.PI); c.lineTo(x + s * 0.72, y + s); c.stroke();
+}
+
+function quay(c: Ctx, cam: CameraState, rect: Rect) {
+  block(c, cam, rect, '#314550', '#cab594');
+  if (rect.height < 1) return;
+  const { x, y } = worldToViewport(cam, rect.x - rect.width / 2, rect.y - rect.height / 2);
+  const s = cam.scale;
+  c.save();
+  c.beginPath(); c.rect(x, y, rect.width * s, rect.height * s); c.clip();
+  c.strokeStyle = '#243941'; c.lineWidth = Math.max(1, s * 0.045); c.beginPath();
+  for (let row = 0; row * 0.72 < rect.height; row++) {
+    const top = y + (0.25 + row * 0.72) * s;
+    c.moveTo(x, top); c.lineTo(x + rect.width * s, top);
+    for (let i = row % 2 * 0.86; i < rect.width; i += 1.72) {
+      c.moveTo(x + i * s, top); c.lineTo(x + i * s, top + 0.72 * s);
+    }
+  }
+  c.stroke(); c.restore();
+}
+
+function drawFerry(c: Ctx, cam: CameraState, deck: Rect) {
+  const p = worldToViewport(cam, deck.x, deck.y);
+  const s = cam.scale, half = deck.width * s / 2;
+  c.fillStyle = '#924d3c'; c.beginPath();
+  c.moveTo(p.x - half, p.y); c.lineTo(p.x - half + s * 0.38, p.y + s * 0.57);
+  c.lineTo(p.x + half - s * 0.38, p.y + s * 0.57); c.lineTo(p.x + half, p.y); c.closePath(); c.fill();
+  block(c, cam, deck, '#ac6850', '#f0d7a1');
+  c.strokeStyle = '#463d42'; c.lineWidth = s * 0.09;
+  for (const offset of [-0.95, 0.95]) {
+    c.beginPath(); c.arc(p.x + offset * s, p.y + s * 0.14, s * 0.18, 0, Math.PI * 2); c.stroke();
+  }
+}
+
+function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot) {
+  c.fillStyle = '#ffe4a0';
+  for (const e of snapshot.events ?? []) {
+    const age = snapshot.tick - e.tick;
+    if (age < 0 || age > 12) continue;
+    const p = worldToViewport(cam, e.x, e.y);
+    for (let i = 0; i < 7; i++) {
+      const a = i * 0.49 + Math.PI;
+      const d = age * cam.scale / 13;
+      c.fillRect(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, 3, 3);
+    }
+  }
+}
+
+function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
+  for (const r of level.solids) quay(c, cam, r);
+  for (const r of level.switches) {
+    block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, '#644b42', '#85663e');
+    block(c, cam, { ...r, y: r.y + (open ? 0.45 : 0.37), width: 1.05, height: 0.16 }, '#b78951', open ? '#a7f3bd' : '#ffc76b');
+  }
+  for (const r of level.doors) {
+    const raised = state.switches[r.opensWhen] !== undefined;
+    block(c, cam, { ...r, y: raised ? r.y - r.height : r.y }, '#9e533d', '#ffce90');
+    block(c, cam, { ...r, y: r.y - r.height / 2, width: r.width + 0.36, height: 0.22 }, '#523f3b', '#a28c6d');
+  }
+  for (const r of level.checkpoints) {
+    block(c, cam, { ...r, width: 0.08 }, '#acc1af', '#acc1af');
+    block(c, cam, { ...r, x: r.x + 0.25, y: r.y - 0.56, width: 0.53, height: 0.32 }, '#f1a65f', '#ffd28a');
+  }
+  for (const r of level.movingPlatforms) drawFerry(c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
+  portal(c, cam, level.exit, open);
+}
+
+function drawRiders(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, atlas: SpriteAtlas) {
+  for (const p of snapshot.players) {
+    const pos = worldToViewport(cam, p.x, p.y);
+    const anim = p.anim ?? { clip: 'idle', startTick: 0 };
+    if (!atlas.draw(c, anim.clip, snapshot.tick - anim.startTick, pos.x, pos.y, cam.scale * 1.18, cam.scale * 1.48, !!anim.flipX)) {
+      c.fillStyle = '#ffbe64'; c.fillRect(pos.x - cam.scale * 0.32, pos.y - cam.scale * 0.67, cam.scale * 0.64, cam.scale * 1.34);
+    }
+    c.textAlign = 'center'; c.font = 'bold 12px system-ui'; c.fillStyle = '#fff2d6';
+    c.fillText(p.displayName, pos.x, pos.y - cam.scale * 0.87);
+  }
+}
+
+function drawGoal(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, open: boolean, localPlayerId?: string) {
+  const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? 'Ride the ferry to the beacon →' : '← Step on the amber switch';
+  c.textAlign = 'left'; c.font = 'bold 15px system-ui';
+  const top = cam.viewportWidth < 370 ? 130 : 68;
+  const box = Math.min(cam.viewportWidth - 24, Math.max(232, c.measureText(goal).width + 20));
+  c.fillStyle = '#162a36ed'; c.fillRect(14, top, box, 46);
+  c.fillStyle = '#ffe5ae'; c.fillText(goal, 24, top + 19);
+  c.fillStyle = '#c9dddd'; c.font = '12px system-ui';
+  const controls = touch ? 'Left pad to move · Right pad to jump' : '← → or A / D to move · Space to jump';
+  c.fillText(localPlayerId ? controls : platformer.name, 24, top + 36);
+}
+
+export function createPlatformerClient(config: PlatformerConfig): GameClientModule {
+  const atlas = new SpriteAtlas(new URL('./ferry-riders.atlas.png?no-inline', import.meta.url).href, manifest);
+  return { id: platformer.id, version: platformer.version, camera: platformer.camera, worldBounds: levelById(config.levelId).worldBounds,
+    createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
+    render(c, cam, snapshot, options) {
+      harbour(c, cam);
+      if (!snapshot || !isPlatformerState(snapshot.gameState)) return;
+      const state = snapshot.gameState;
+      const level = levelById(state.levelId);
+      const open = level.switches.every(s => state.switches[s.id] !== undefined);
+      drawLevel(c, cam, level, state, snapshot.tick, open);
+      drawRiders(c, cam, snapshot, atlas);
+      particles(c, cam, snapshot);
+      drawGoal(c, cam, snapshot, open, options.localPlayerId);
+    },
+  };
+}

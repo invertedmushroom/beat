@@ -1333,7 +1333,8 @@ export class BeatApp {
     const summary = this.menuView.querySelector<HTMLElement>('#menu-current-rules');
     if (!summary) return;
     if (this.gameSelect.value !== ARENA_CLASSIC_GAME_ID) {
-      summary.textContent = getGameDescriptor(this.gameSelect.value).name;
+      const game = getGameDescriptor(this.gameSelect.value);
+      summary.textContent = game.description ?? game.name;
       return;
     }
     const rules = this.editableRuleset;
@@ -1680,11 +1681,11 @@ export class BeatApp {
   private resolveControlProfileId(): UiProfileId {
     const base = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket);
     const rules = this.mode === 'idle' ? this.editableRuleset : this.ruleset;
-    if (!rules) return base;
-    return adaptProfileToRules(base, {
+    const modes = rules ? {
       movement: rules.player.movement.mode,
       aim: rules.player.aim.mode,
-    });
+    } : this.matchSetup && getGameDescriptor(this.matchSetup.gameId).controlModes;
+    return modes ? adaptProfileToRules(base, modes) : base;
   }
 
   /**

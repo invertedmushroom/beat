@@ -122,7 +122,7 @@ export class ReplayFeature {
     this.player = new ReplayPlayer(clip);
     this.notice = undefined;
     this.controls.hidden = false;
-    this.timeline.max = String(clip.durationMs);
+    this.timeline.max = String(Math.ceil(clip.durationMs));
     this.timeline.value = '0';
     this.speed.value = '1';
     this.ghostToggle.checked = true;

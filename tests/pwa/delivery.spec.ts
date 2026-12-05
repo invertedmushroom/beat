@@ -102,6 +102,24 @@ test('precaches unopened simulation/prediction bundles and runs practice offline
   await expect(page.locator('#workbench-view')).toBeVisible();
 });
 
+test('plays the ferry offline before first sprite load and caches its atlas on the next online launch', async ({ page, context, delivery }) => {
+  await ready(page, delivery.url);
+  const cachedAtlas = () => page.evaluate(async () => {
+    const cache = await caches.open((await caches.keys()).find(n => n.startsWith('beat-shell:'))!);
+    return (await cache.keys()).some(r => /ferry-riders\.atlas-.*\.png$/.test(r.url));
+  });
+  expect(await cachedAtlas()).toBe(false);
+  for (const offline of [true, false]) {
+    await context.setOffline(offline);
+    await page.locator('#game-select').selectOption('platformer');
+    await page.getByRole('button', { name: 'Solo', exact: true }).click();
+    await page.waitForFunction(() => window.__BEAT_SNAPSHOT__?.gameId === 'platformer' && window.__BEAT_SNAPSHOT__.tick > 2);
+    await expect.poll(cachedAtlas).toBe(!offline);
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.getByRole('button', { name: 'Leave solo game' }).click();
+  }
+});
+
 test('leaves API and missing-asset errors intact and never caches ICE credentials', async ({ page, context, delivery }) => {
   await ready(page, delivery.url);
   const result = await page.evaluate(async () => {

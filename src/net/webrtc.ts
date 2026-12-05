@@ -1050,7 +1050,7 @@ export class ClientSession {
       return;
     }
     this.localPlayerId = message.playerId;
-    this.snapshotDecoder = new SnapshotDecoder(resolveSetupWorldBounds(setup), this.minFencingToken, SNAPSHOT_WIRE_VERSION);
+    this.snapshotDecoder = new SnapshotDecoder(resolveSetupWorldBounds(setup), this.minFencingToken, SNAPSHOT_WIRE_VERSION, setup.gameId);
     for (const listener of this.welcomeListeners) listener(message.playerId, message.room, message.ruleset, setup);
     this.sendSnapshotAck(-1);
   }
