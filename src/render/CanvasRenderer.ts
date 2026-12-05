@@ -36,6 +36,7 @@ export class CanvasRenderer {
   private emptyMessage = 'No room active';
   private snapshotProvider?: () => EngineSnapshot | undefined;
   private renderTickProvider?: () => number | undefined;
+  private visualTickProvider?: () => number | undefined;
   private cameraZoom = 1;
   private cameraSpec: GameCameraSpec = { mode: 'fit-world' };
   private cameraFollowPos?: Vec2;
@@ -94,9 +95,11 @@ export class CanvasRenderer {
   setSnapshotProvider(
     provider: (() => EngineSnapshot | undefined) | undefined,
     renderTickProvider?: () => number | undefined,
+    visualTickProvider?: () => number | undefined,
   ): void {
     this.snapshotProvider = provider;
     this.renderTickProvider = provider ? renderTickProvider : undefined;
+    this.visualTickProvider = provider ? visualTickProvider : undefined;
   }
 
   /**
@@ -227,6 +230,7 @@ export class CanvasRenderer {
       aimGhost: this.aimGhost,
       predictionGhost: this.predictionGhost,
       renderTick: this.renderTickProvider?.(),
+      visualTick: this.visualTickProvider?.(),
     });
 
     this.ctx.font = '12px ui-monospace, monospace';

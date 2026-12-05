@@ -27,6 +27,7 @@ import { HostMigrationCoordinator } from './net/hostMigration';
 import { SnapshotSmoother, type SnapshotSmoothingStats } from './net/snapshotSmoothing';
 import { HostSession, ClientSession, type NetDiagnostics } from './net/webrtc';
 import { CanvasRenderer } from './render/CanvasRenderer';
+import { LocalSnapshotInterpolator } from './render/frameInterpolation';
 import { sameRoomSetup, type RoomInfo } from './rooms/directory';
 import type { DirectoryRuntime } from './rooms/directoryFactory';
 import {
@@ -193,6 +194,7 @@ export class BeatApp {
   private arenaHintEl!: HTMLDivElement;
   private fullscreenButtons: HTMLButtonElement[] = [];
   private engine?: EngineClient;
+  private localInterpolator?: LocalSnapshotInterpolator;
   private hostSession?: HostSession;
   private clientSession?: ClientSession;
   private migrationCoordinator?: HostMigrationCoordinator;
@@ -468,6 +470,7 @@ export class BeatApp {
     this.applyUiPreferences();
     this.feedback = new LiveFeedback(renderer.feedback, 0);
     this.renderer.setGameModule(renderer, ruleset);
+    this.installLocalInterpolator(setup);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(playerId);
     this.showArena();
@@ -601,6 +604,7 @@ export class BeatApp {
       const tickRate = resolveSetupTickRate(setup);
       this.input.start(tickRate);
       this.applyUiPreferences();
+      this.localInterpolator = undefined;
       this.snapshotSmoother?.destroy();
       this.snapshotSmoother = SnapshotSmoother.forGame(ruleset ?? { tickRate }, playerId, clientGame);
       this.renderer.setSnapshotProvider(() => {
@@ -610,7 +614,7 @@ export class BeatApp {
           window.__BEAT_RENDER_SNAPSHOT__ = renderSnapshot;
         }
         return renderSnapshot;
-      }, () => this.snapshotSmoother?.remoteRenderTick());
+      }, () => this.snapshotSmoother?.remoteRenderTick(), () => this.snapshotSmoother?.visualTick());
       this.feedback = new LiveFeedback(clientGame.feedback);
       this.renderer.setGameModule(clientGame, ruleset);
       this.renderer.setEmptyMessage('No room active');
@@ -905,7 +909,7 @@ export class BeatApp {
     this.clientSession = undefined;
     this.snapshotSmoother?.destroy();
     this.snapshotSmoother = undefined;
-    this.renderer.setSnapshotProvider(undefined);
+    this.installLocalInterpolator(setup);
     this.clearActiveClientSession();
     this.mode = 'host';
     this.syncMatchMenu();
@@ -1057,6 +1061,7 @@ export class BeatApp {
     this.ruleset = undefined;
     this.matchSetup = undefined;
     this.lastSnapshot = undefined;
+    this.localInterpolator = undefined;
     this.snapshotSmoother?.destroy();
     this.snapshotSmoother = undefined;
     this.networkStats = undefined;
@@ -1921,10 +1926,28 @@ export class BeatApp {
     }
   }
 
+  private installLocalInterpolator(setup: GameSetup): void {
+    const interpolator = new LocalSnapshotInterpolator(resolveSetupTickRate(setup));
+    this.localInterpolator = interpolator;
+    this.renderer.setSnapshotProvider(
+      () => {
+        const renderSnapshot = interpolator.sample(performance.now());
+        if (renderSnapshot) {
+          window.__BEAT_RENDER_SNAPSHOT__ = renderSnapshot;
+        }
+        return renderSnapshot;
+      },
+      undefined,
+      () => interpolator.visualTick(),
+    );
+  }
+
   private consumeSnapshot(snapshot: EngineSnapshot, status: string): void {
     if (this.mode === 'client' && this.snapshotSmoother) {
       this.snapshotSmoother.pushAuthoritative(snapshot);
       this.smoothingStats = this.snapshotSmoother.stats();
+    } else if (this.localInterpolator) {
+      this.localInterpolator.push(snapshot, performance.now());
     }
     const presentationSnapshot =
       this.mode === 'client' ? (this.snapshotSmoother?.render(performance.now(), this.clientSession?.pendingInputs() ?? []) ?? snapshot) : snapshot;

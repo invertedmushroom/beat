@@ -3,6 +3,7 @@ import { applyPlatformGravity } from '../engine/platformMovement';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../engine/playerMovement';
 import { canStartCharge } from '../engine/charge';
 import type { ClientPredictor, GameClientModule } from '../games/types';
+import { interpolateGameStatePresses } from '../render/frameInterpolation';
 import type { CollisionPrediction } from './collisionPrediction';
 import type { AuthoritativeRelicState, RelicRollbackPredictor } from './relicRollback';
 
@@ -51,7 +52,9 @@ export type SnapshotSmoothingStats = {
 
 export class SnapshotSmoother {
   private latest?: EngineSnapshot;
+  private previousAuthoritative?: EngineSnapshot;
   private latestReceivedAtMs?: number;
+  private lastVisualTick?: number;
   private snapshotCount = 0;
   private arrivalJitterMs = 0;
   private renderTick?: number;
@@ -189,6 +192,12 @@ export class SnapshotSmoother {
     }
 
     this.ingestDynamics(snapshot);
+    const sameStage =
+      this.latest !== undefined &&
+      snapshot.tick === this.latest.tick + 1 &&
+      snapshot.gameId === this.latest.gameId &&
+      snapshot.gameState?.levelId === this.latest.gameState?.levelId;
+    this.previousAuthoritative = sameStage ? this.latest : undefined;
     this.latest = snapshot;
     this.latestReceivedAtMs = receivedAtMs;
     this.snapshotCount += 1;
@@ -216,6 +225,16 @@ export class SnapshotSmoother {
 
     const snapshot = cloneSnapshot(this.latest);
     const renderTick = this.advanceRenderTick(nowMs, dt);
+    const localAlpha =
+      this.previousAuthoritative && this.latestReceivedAtMs !== undefined
+        ? clamp(((nowMs - this.latestReceivedAtMs) / 1_000) * this.config.tickRate, 0, 1)
+        : 1;
+    this.lastVisualTick = this.previousAuthoritative
+      ? this.previousAuthoritative.tick + localAlpha * (this.latest.tick - this.previousAuthoritative.tick)
+      : this.latest.tick;
+    if (this.previousAuthoritative && snapshot.gameState) {
+      snapshot.gameState = interpolateGameStatePresses(this.previousAuthoritative.gameState, snapshot.gameState, localAlpha);
+    }
 
     snapshot.players = snapshot.players.map((player) => {
       if (player.playerId === this.localPlayerId) {
@@ -353,6 +372,11 @@ export class SnapshotSmoother {
       this.renderTick += nominalAdvance * this.clockDilation;
     }
     return this.renderTick;
+  }
+
+  /** Continuous fractional visual tick between the previous and latest authoritative ticks. */
+  visualTick(): number | undefined {
+    return this.lastVisualTick;
   }
 
   /** Effective tick sampled for remote players on the latest render(), clamped to buffered history. */

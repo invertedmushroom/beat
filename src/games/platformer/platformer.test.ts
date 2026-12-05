@@ -6,6 +6,7 @@ import { createSeededRng } from '../../engine/prng';
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SnapshotEncoder, SnapshotDecoder } from '../../net/snapshotCodec';
 import { SnapshotSmoother } from '../../net/snapshotSmoothing';
+import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, resolveSetupWorldBounds } from '../registry';
 import { bellows } from './levels/bellows';
 import { pressworks } from './levels/pressworks';
@@ -324,4 +325,47 @@ it('rejects v2 multi-stage frames when decoding against a v1 single-crossing set
   let decoded: EngineSnapshot | undefined;
   for (const packet of packets) decoded = v2Decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
   expect(decoded?.gameState?.levelId).toBe(bellows.id);
+});
+
+it('glides local rider, ferry deck, and client prediction smoothly across 144 Hz frames without snapping', async () => {
+  const m = match();
+  m.add('keeper', -17.3, 1.8);
+  m.add('rider', -2.35, 2.2);
+  // Advance until the ferry is actively moving east with rider standing on deck.
+  const tickA = m.advance(105);
+  const tickB = m.advance(1);
+  const stepMs = 1_000 / platformer.tickRate;
+  const frameDt = 1 / 144;
+
+  // 1. Solo/Host LocalSnapshotInterpolator keeps rider locked to ferryX(visualTick) at every 144 Hz frame.
+  const interp = new LocalSnapshotInterpolator(platformer.tickRate);
+  interp.push(tickA, 1_000);
+  interp.push(tickB, 1_000 + stepMs);
+  const start = (tickB.gameState as PlatformerState).switches.sluice;
+  const offsetA = tickA.players[1].x - ferryX(floodgate.movingPlatforms[0], tickA.tick, start);
+  let prevX = -Infinity;
+  for (let f = 1; f <= 4; f++) {
+    const sample = interp.sample(1_000 + stepMs + f * frameDt * 1_000)!;
+    const x = sample.players[1].x;
+    const deckX = ferryX(floodgate.movingPlatforms[0], interp.visualTick()!, start);
+    expect(x).toBeGreaterThan(prevX);
+    expect(x - deckX).toBeCloseTo(offsetA, 3);
+    prevX = x;
+  }
+
+  // 2. Client predictor blends smoothly across 144 Hz frames instead of returning a frozen 30 Hz pose.
+  const predictor = await createPlatformerPredictor(platformer.createDefaultConfig());
+  try {
+    const pose0 = predictor.predictLocalPlayer!(tickA.players[1], [], frameDt, tickA);
+    expect(pose0.x).toBeCloseTo(tickA.players[1].x, 4);
+    const subXs: number[] = [];
+    for (let f = 1; f <= 4; f++) {
+      subXs.push(predictor.predictLocalPlayer!(tickB.players[1], [], frameDt, tickB).x);
+    }
+    for (let i = 1; i < subXs.length; i++) {
+      expect(subXs[i]).toBeGreaterThan(subXs[i - 1]);
+    }
+    expect(subXs[0]).toBeGreaterThan(tickA.players[1].x);
+    expect(subXs[subXs.length - 1]).toBeLessThan(tickB.players[1].x);
+  } finally { predictor.destroy(); }
 });

@@ -118,6 +118,8 @@ export interface GameRenderOptions {
   readonly predictionGhost?: { readonly playerId: string; readonly x: number; readonly y: number };
   /** Effective remote interpolation tick on smoothed network clients; omitted in solo/host/replay. */
   readonly renderTick?: number;
+  /** Continuous fractional display tick for smooth analytic motion (ferries, particles) between simulation ticks. */
+  readonly visualTick?: number;
 }
 
 /** Optional per-game client movement/physics predictor consumed by SnapshotSmoother. */

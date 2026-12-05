@@ -83,10 +83,10 @@ function drawFerry(c: Ctx, cam: CameraState, deck: Rect) {
   }
 }
 
-function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot) {
+function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, tick: number) {
   c.fillStyle = '#ffe4a0';
   for (const e of snapshot.events ?? []) {
-    const age = snapshot.tick - e.tick;
+    const age = tick - e.tick;
     if (age < 0 || age > 12) continue;
     const p = worldToViewport(cam, e.x, e.y);
     for (let i = 0; i < 7; i++) {
@@ -173,13 +173,14 @@ function drawRiders(
   level: PlatformerLevel,
   atlas: SpriteAtlas,
   options: GameRenderOptions,
+  drawTick: number,
 ) {
   const primary = snapshot.players.find(p => p.playerId === options.localPlayerId) ?? snapshot.players[0];
   for (const p of snapshot.players) {
     const support = p.playerId !== options.localPlayerId
       ? state.riders.find(r => r.playerId === p.playerId)?.support ?? ''
       : '';
-    const x = alignRemoteRiderX(p.x, support, level, state.switches, snapshot.tick, options.renderTick);
+    const x = alignRemoteRiderX(p.x, support, level, state.switches, drawTick, options.renderTick);
     const pos = worldToViewport(cam, x, p.y);
     const anim = p.anim ?? { clip: 'idle', startTick: 0 };
     c.save();
@@ -235,9 +236,10 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       if (!snapshot || !isPlatformerState(snapshot.gameState)) return;
       const state = snapshot.gameState;
       const open = level.switches.every(s => state.switches[s.id] !== undefined);
-      drawLevel(c, cam, level, state, snapshot.tick, open);
-      drawRiders(c, cam, snapshot, state, level, atlas, options);
-      particles(c, cam, snapshot);
+      const drawTick = options.visualTick ?? snapshot.tick;
+      drawLevel(c, cam, level, state, drawTick, open);
+      drawRiders(c, cam, snapshot, state, level, atlas, options, drawTick);
+      particles(c, cam, snapshot, drawTick);
       const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? level.goal.open : level.goal.locked;
       drawGoal(c, cam, goal, crossingReadout(snapshot.tick, state.finishedTick, options.localPlayerId));
     },
