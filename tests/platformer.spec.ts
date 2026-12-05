@@ -99,6 +99,45 @@ test('plays Floodgate Ferry in Solo with the shipped module and atlas', async ({
   await landAtBeacon(page, 'Rider');
 });
 
+test('plays the live switch once and seeks over it silently in replay', async ({ page }) => {
+  await page.addInitScript(() => {
+    const startTone = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (when) {
+      if (this.type === 'triangle') {
+        document.body.dataset.sweeps = String(Number(document.body.dataset.sweeps ?? 0) + 1);
+      }
+      startTone.call(this, when);
+    };
+    Object.defineProperty(navigator, 'vibrate', { value: () => {
+      document.body.dataset.pulses = String(Number(document.body.dataset.pulses ?? 0) + 1);
+      return true;
+    } });
+  });
+  await page.goto('/');
+  await page.locator('#display-name').fill('Rider');
+  await start(page, 'Solo');
+  await walkTo(page, 'Rider', false, -17);
+  await page.waitForFunction(() => {
+    const s = window.__BEAT_SNAPSHOT__!;
+    return s.tick > (s.gameState as PlatformerState).switches.sluice + 14;
+  });
+  const switchTick = await page.evaluate(() => (window.__BEAT_SNAPSHOT__!.gameState as PlatformerState).switches.sluice);
+  const body = page.locator('body');
+  await expect(body).toHaveAttribute('data-sweeps', '1');
+  await expect(body).toHaveAttribute('data-pulses', '1');
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  await page.getByRole('button', { name: 'Leave solo game' }).click();
+  await page.locator('#watch-replay').click();
+  const timeline = page.locator('#replay-timeline');
+  await timeline.fill('0');
+  await page.waitForFunction(() => !(window.__BEAT_SNAPSHOT__?.gameState as PlatformerState)?.switches.sluice);
+  const firstTick = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.tick);
+  await timeline.fill(String(Math.ceil((switchTick + 1 - firstTick) * 1000 / 30)));
+  await page.waitForFunction(() => window.__BEAT_SNAPSHOT__?.events?.some(e => e.kind === 'switch'));
+  await expect(body).toHaveAttribute('data-sweeps', '1');
+  await expect(body).toHaveAttribute('data-pulses', '1');
+});
+
 for (const departure of ['menu', 'crash', 'gallery'] as const) {
   test('continues the crossing after host departure · ' + departure, async ({ browser, page: host }) => {
     test.skip(!process.env.BEAT_TEST_STDB_HANDOFF, 'Requires an isolated SpacetimeDB room directory.');

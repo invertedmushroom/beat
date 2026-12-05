@@ -206,6 +206,14 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
   const start = levelById(config.levelId);
   const atlas = new SpriteAtlas(new URL('./ferry-riders.atlas.png?no-inline', import.meta.url).href, manifest);
   return { id: platformer.id, version, camera: platformer.camera, worldBounds: start.worldBounds,
+    feedback: {
+      switch: { sound: 'sweep', haptic: 'light' },
+      checkpoint: { sound: 'chime' },
+      land: { sound: 'impact' },
+      hazard: { sound: 'noise', haptic: 'heavy', hitStopMs: 40 },
+      arrival: { sound: 'chime', haptic: 'goal' },
+      exit: { sound: 'chime', haptic: 'goal', hitStopMs: 48 },
+    },
     sceneForSnapshot: snapshot => findLevel(snapshot.gameState?.levelId),
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {

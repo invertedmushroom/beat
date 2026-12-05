@@ -41,11 +41,13 @@ export class CanvasRenderer {
   private cameraFollowPos?: Vec2;
   private sceneId?: string;
   private lastDrawAtMs?: number;
+  private holdFrameUntil = 0;
+  private pendingHoldMs = 0;
   private aimGhost?: Vec2;
   private predictionGhost?: { playerId: string; x: number; y: number };
 
   constructor(private readonly canvas: HTMLCanvasElement) {
-    const context = canvas.getContext('2d');
+    const context = canvas.getContext('2d', { alpha: false });
     if (!context) {
       throw new Error('2d canvas unavailable');
     }
@@ -56,6 +58,8 @@ export class CanvasRenderer {
 
   /** Attach a pluggable GameClientModule (sets active renderer, bounds, and default camera spec). */
   setGameModule(module: GameClientModule | undefined, ruleset?: Ruleset): void {
+    this.pendingHoldMs = 0;
+    this.holdFrameUntil = 0;
     this.gameModule = module;
     this.ruleset = ruleset;
     this.cameraSpec = module ? { ...module.camera } : { mode: 'fit-world' };
@@ -69,14 +73,7 @@ export class CanvasRenderer {
 
   /** Convenience helper for Arena Classic: wraps Ruleset behind the Arena Classic GameClientModule. */
   setRuleset(ruleset: Ruleset | undefined): void {
-    this.ruleset = ruleset;
-    this.gameModule = ruleset ? createArenaClassicClientModule(ruleset) : undefined;
-    this.cameraFollowPos = undefined;
-    this.lastDrawAtMs = undefined;
-    if (!ruleset) {
-      this.snapshot = undefined;
-      this.predictionGhost = undefined;
-    }
+    this.setGameModule(ruleset ? createArenaClassicClientModule(ruleset) : undefined, ruleset);
   }
 
   setLocalPlayer(playerId: string | undefined): void {
@@ -171,6 +168,11 @@ export class CanvasRenderer {
     this.snapshot = snapshot;
   }
 
+  triggerHitStop(durationMs: number): void {
+    if (!Number.isFinite(durationMs) || performance.now() < this.holdFrameUntil) return;
+    this.pendingHoldMs = Math.max(this.pendingHoldMs, Math.min(60, durationMs));
+  }
+
   start(): void {
     const loop = () => {
       this.draw();
@@ -200,6 +202,10 @@ export class CanvasRenderer {
       this.snapshot = providedSnapshot;
     }
 
+    const nowMs = performance.now();
+    if (nowMs < this.holdFrameUntil) return;
+    this.holdFrameUntil = nowMs + this.pendingHoldMs;
+    this.pendingHoldMs = 0;
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
     this.ctx.clearRect(0, 0, width, height);
@@ -211,7 +217,6 @@ export class CanvasRenderer {
       return;
     }
 
-    const nowMs = performance.now();
     const dtSeconds = this.lastDrawAtMs === undefined ? 0 : Math.max(0, Math.min(0.1, (nowMs - this.lastDrawAtMs) / 1_000));
     this.lastDrawAtMs = nowMs;
     const camera = this.cameraForFrame(width, height, dtSeconds);

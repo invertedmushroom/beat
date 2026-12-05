@@ -28,7 +28,7 @@ import { SnapshotSmoother, type SnapshotSmoothingStats } from './net/snapshotSmo
 import { HostSession, ClientSession, type NetDiagnostics } from './net/webrtc';
 import { CanvasRenderer } from './render/CanvasRenderer';
 import type { RoomInfo } from './rooms/directory';
-import { createRoomDirectory } from './rooms/directoryFactory';
+import type { DirectoryRuntime } from './rooms/directoryFactory';
 import {
   defaultUiPreferences,
   defaultUiPreferencesV2,
@@ -79,6 +79,9 @@ import { abilityInspectorHtml } from './ui/workbench/abilityView';
 import { syncMovementPackages } from './ui/workbench/movementView';
 import { createId } from './utils/ids';
 import { shortHash } from './utils/hash';
+import { ProceduralSoundEngine } from './audio/soundEngine';
+import { LiveFeedback } from './render/liveFeedback';
+import { triggerHaptic } from './input/haptics';
 import { ReplayFeature } from './ui/ReplayFeature';
 import type { ReplayClip } from './replay/archive';
 import { PwaSession, deviceSessionHtml } from './pwa';
@@ -100,13 +103,15 @@ type StoredActiveClientSession = {
 };
 
 export class BeatApp {
-  private readonly directoryRuntime = createRoomDirectory();
-  private readonly directory = this.directoryRuntime.directory;
+  private readonly directory: DirectoryRuntime['directory'];
   private readonly peerId = loadSessionPeerId();
   private readonly handleFullscreenChange = () => this.syncFullscreenButton();
   private readonly handleVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
       void this.refreshRoomsNow();
+    } else {
+      this.feedback?.reset();
+      this.sound.silence();
     }
   };
   private readonly handlePageShow = () => {
@@ -119,6 +124,11 @@ export class BeatApp {
     // Migration-capable rooms hand off on pagehide or recover via lease expiry.
     if (!this.directory.initiateHostMigration) this.hostSession?.destroy();
   };
+  private readonly sound = new ProceduralSoundEngine();
+  private readonly unlockGameAudio = () => {
+    if (this.mode !== 'idle' && this.mode !== 'replay') this.sound.unlock();
+  };
+  private feedback?: LiveFeedback;
   private readonly renderer: CanvasRenderer;
   private readonly replays: ReplayFeature;
   private readonly pwa: PwaSession;
@@ -220,7 +230,8 @@ export class BeatApp {
   private labPaused = false;
   private restoringClientSession = false;
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, private readonly directoryRuntime: DirectoryRuntime) {
+    this.directory = directoryRuntime.directory;
     this.root = container;
     this.root.innerHTML = shellHtml();
     this.bindDom();
@@ -245,6 +256,9 @@ export class BeatApp {
   }
 
   start(): void {
+    this.root.addEventListener('click', this.unlockGameAudio);
+    this.root.addEventListener('keydown', this.unlockGameAudio);
+    this.root.addEventListener('pointerup', this.unlockGameAudio);
     this.renderer.start();
     this.input.start();
     this.unsubscribeInput = this.input.onInput((input) => this.handleInput(input));
@@ -327,6 +341,10 @@ export class BeatApp {
     this.canvas.removeEventListener('pointermove', this.onCanvasPointerMove);
     this.canvas.removeEventListener('pointerleave', this.onCanvasPointerLeave);
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDownForHover);
+    this.root.removeEventListener('click', this.unlockGameAudio);
+    this.root.removeEventListener('keydown', this.unlockGameAudio);
+    this.root.removeEventListener('pointerup', this.unlockGameAudio);
+    this.sound.destroy();
     this.input.destroy();
     this.renderer.destroy();
     this.replays.destroy();
@@ -423,6 +441,7 @@ export class BeatApp {
     const playerId = createId('player');
     this.localPlayerId = playerId;
     this.applyUiPreferences();
+    this.feedback = new LiveFeedback(renderer.feedback, 0);
     this.renderer.setGameModule(renderer, ruleset);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(playerId);
@@ -561,6 +580,7 @@ export class BeatApp {
         }
         return renderSnapshot;
       }, () => this.snapshotSmoother?.remoteRenderTick());
+      this.feedback = new LiveFeedback(clientGame.feedback);
       this.renderer.setGameModule(clientGame, ruleset);
       this.renderer.setEmptyMessage('No room active');
       this.renderer.setLocalPlayer(playerId);
@@ -978,6 +998,8 @@ export class BeatApp {
   }
 
   private stopActiveMode(): void {
+    this.feedback = undefined;
+    this.sound.silence();
     this.matchMenu.close();
     this.matchMenuStatus.textContent = '';
     this.passingHost = undefined;
@@ -1403,8 +1425,8 @@ export class BeatApp {
       return;
     }
     const next = { ...this.uiPreferences };
-    if (field === 'traceDefaultOpen' && target instanceof HTMLInputElement) {
-      next.traceDefaultOpen = target.checked;
+    if ((field === 'traceDefaultOpen' || field === 'soundMuted') && target instanceof HTMLInputElement) {
+      next[field] = target.checked;
     } else if (field === 'skillBarPosition' || field === 'touchHandedness' || field === 'hudDensity') {
       next[field] = target.value as never;
     } else {
@@ -1601,6 +1623,8 @@ export class BeatApp {
     setControlValue(this.workbenchView, '#pref-touch-handedness', this.uiPreferences.touchHandedness);
     setControlValue(this.workbenchView, '#pref-touch-scale', String(this.uiPreferences.touchScale));
     setControlValue(this.workbenchView, '#pref-touch-opacity', String(this.uiPreferences.touchOpacity));
+    setControlValue(this.workbenchView, '#pref-sound-volume', String(this.uiPreferences.soundVolume));
+    setControlChecked(this.workbenchView, '#pref-sound-muted', this.uiPreferences.soundMuted);
     setControlChecked(this.workbenchView, '#pref-trace-open', this.uiPreferences.traceDefaultOpen);
     setControlValue(this.workbenchView, '#pref-hud-density', this.uiPreferences.hudDensity);
     this.syncConditionalWorkbenchFields(ruleset);
@@ -1650,6 +1674,7 @@ export class BeatApp {
   }
 
   private applyUiPreferences(): void {
+    this.sound.setPreferences(this.uiPreferences.soundVolume, this.uiPreferences.soundMuted);
     this.arenaView.classList.toggle('game-hud-only', !!this.matchSetup && !this.ruleset);
     const shell = this.root.querySelector<HTMLElement>('.app-shell');
     if (!shell) {
@@ -1889,6 +1914,15 @@ export class BeatApp {
     });
   }
 
+  private playLiveFeedback(snapshot: EngineSnapshot): void {
+    if (document.hidden) return;
+    for (const cue of this.feedback?.take(snapshot) ?? []) {
+      if (cue.sound) this.sound.play(cue.sound);
+      if (cue.haptic) triggerHaptic(cue.haptic);
+      if (cue.hitStopMs) this.renderer.triggerHitStop(cue.hitStopMs);
+    }
+  }
+
   private consumeSnapshot(snapshot: EngineSnapshot, status: string): void {
     if (this.mode === 'client' && this.snapshotSmoother) {
       this.snapshotSmoother.pushAuthoritative(snapshot);
@@ -1906,6 +1940,7 @@ export class BeatApp {
     window.__BEAT_TRACE__ = snapshot.mechanicTraces;
     window.__BEAT_AI_TRACE__ = snapshot.aiTraces;
     this.renderer.update(presentationSnapshot);
+    this.playLiveFeedback(snapshot);
     this.updateAimOrigin(presentationSnapshot);
     this.updateSkillBar(presentationSnapshot);
     this.updateLocalMechanics(presentationSnapshot);

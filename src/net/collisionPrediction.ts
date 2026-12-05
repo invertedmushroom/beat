@@ -1,3 +1,4 @@
+import { arenaWalls } from '../games/arenaClassic/arenaWalls';
 import RAPIER from '@dimforge/rapier2d-compat';
 import { initializeRapier } from '../engine/rapier';
 import type { PlayerSnapshot, Ruleset } from '../engine/protocol';
@@ -16,16 +17,7 @@ export class CollisionPrediction {
 
   private constructor(private readonly rules: Ruleset) {
     this.world = new RAPIER.World({ x: 0, y: rules.player.movement.mode === 'platform' ? rules.player.movement.platform.gravity : 0 });
-    const halfW = rules.arena.width / 2;
-    const halfH = rules.arena.height / 2;
-    const wall = 0.55;
-    for (const box of [
-      { x: 0, y: -halfH - wall, halfWidth: halfW + wall, halfHeight: wall },
-      { x: 0, y: halfH + wall, halfWidth: halfW + wall, halfHeight: wall },
-      { x: -halfW - wall, y: 0, halfWidth: wall, halfHeight: halfH + wall },
-      { x: halfW + wall, y: 0, halfWidth: wall, halfHeight: halfH + wall },
-      ...rules.obstacles,
-    ]) {
+    for (const box of [...arenaWalls(rules.arena), ...rules.obstacles]) {
       this.world.createCollider(RAPIER.ColliderDesc.cuboid(box.halfWidth, box.halfHeight).setTranslation(box.x, box.y));
     }
     this.body = this.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setCcdEnabled(true).lockRotations().setCanSleep(false));

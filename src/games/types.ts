@@ -130,6 +130,12 @@ export interface ClientPredictor {
   destroy(): void;
 }
 
+export interface FeedbackCue {
+  readonly sound?: 'sweep' | 'impact' | 'noise' | 'chime';
+  readonly haptic?: 'light' | 'heavy' | 'goal';
+  readonly hitStopMs?: number;
+}
+
 /** Client-side game presentation module (must NEVER statically import Rapier WASM). */
 export interface GameClientModule {
   readonly id: string;
@@ -137,6 +143,7 @@ export interface GameClientModule {
   readonly camera: GameCameraSpec;
   readonly worldBounds: WorldBounds;
   readonly pickRadius?: number;
+  readonly feedback?: Readonly<Record<string, FeedbackCue>>;
   sceneForSnapshot?(snapshot: EngineSnapshot): { id: string; worldBounds: WorldBounds } | undefined;
   render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot | undefined, options: GameRenderOptions): void;
   createClientPredictor?(): Promise<ClientPredictor>;

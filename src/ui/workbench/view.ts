@@ -134,6 +134,8 @@ function preferencesPanelHtml(): string {
     'Local Preferences',
     `
               <div class="workbench-grid">
+                <label class="field"><span>Game volume</span><input id="pref-sound-volume" data-pref-field="soundVolume" type="range" min="0" max="1" step="0.05" /></label>
+                <label class="field field--inline"><input id="pref-sound-muted" data-pref-field="soundMuted" type="checkbox" /><span>Mute game audio</span></label>
                 <label class="field"><span>HUD scale</span><input id="pref-hud-scale" data-pref-field="hudScale" type="number" min="0.75" max="1.35" step="0.05" /></label>
                 <label class="field"><span>HUD density</span><select id="pref-hud-density" data-pref-field="hudDensity"><option value="detailed">Detailed</option><option value="compact">Compact</option></select></label>
                 <label class="field"><span>Skill bar</span><select id="pref-skill-position" data-pref-field="skillBarPosition"><option value="bottom">Bottom</option><option value="left">Left</option><option value="right">Right</option></select></label>

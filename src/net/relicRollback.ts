@@ -1,3 +1,4 @@
+import { arenaWalls } from '../games/arenaClassic/arenaWalls';
 import RAPIER from '@dimforge/rapier2d-compat';
 import { canStartCharge } from '../engine/charge';
 import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../engine/playerMovement';
@@ -81,16 +82,7 @@ export class RelicRollbackPredictor {
     this.world = new RAPIER.World({ x: 0, y: gravity });
     this.world.timestep = 1 / rules.tickRate;
 
-    const halfW = rules.arena.width / 2;
-    const halfH = rules.arena.height / 2;
-    const wall = 0.55;
-    for (const box of [
-      { x: 0, y: -halfH - wall, halfWidth: halfW + wall, halfHeight: wall },
-      { x: 0, y: halfH + wall, halfWidth: halfW + wall, halfHeight: wall },
-      { x: -halfW - wall, y: 0, halfWidth: wall, halfHeight: halfH + wall },
-      { x: halfW + wall, y: 0, halfWidth: wall, halfHeight: halfH + wall },
-      ...rules.obstacles,
-    ]) {
+    for (const box of [...arenaWalls(rules.arena), ...rules.obstacles]) {
       this.world.createCollider(RAPIER.ColliderDesc.cuboid(box.halfWidth, box.halfHeight).setTranslation(box.x, box.y));
     }
 

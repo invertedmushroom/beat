@@ -9,6 +9,11 @@ export function createArenaClassicClientModule(ruleset: Ruleset): GameClientModu
     version: ARENA_CLASSIC_VERSION,
     camera: { mode: 'fit-world' },
     worldBounds: { width: ruleset.arena.width, height: ruleset.arena.height },
+    feedback: {
+      impact: { sound: 'impact' },
+      death: { sound: 'noise', haptic: 'heavy', hitStopMs: 48 },
+      goal: { sound: 'chime', haptic: 'goal', hitStopMs: 36 },
+    },
     pickRadius: ruleset.player.radius * 1.35,
     render(ctx, camera, snapshot, options) {
       renderArenaClassicWorld(ctx, camera, snapshot, { ...options, ruleset: options.ruleset ?? ruleset });

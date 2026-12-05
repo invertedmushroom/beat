@@ -18,6 +18,8 @@ export type TouchHandedness = 'right' | 'left';
 export type HudDensity = 'detailed' | 'compact';
 
 export type UiPreferences = {
+  soundVolume: number;
+  soundMuted: boolean;
   hudScale: number;
   skillBarPosition: SkillBarPosition;
   touchHandedness: TouchHandedness;
@@ -32,6 +34,8 @@ type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 export const UI_PREFERENCES_KEY = 'beat.uiPreferences.v1';
 export function defaultUiPreferences(): UiPreferences {
   return {
+    soundVolume: 0.5,
+    soundMuted: false,
     hudScale: 1,
     skillBarPosition: 'bottom',
     touchHandedness: 'right',
@@ -67,6 +71,8 @@ export function parseUiPreferences(value: unknown): UiPreferences {
     return defaults;
   }
   return {
+    soundVolume: readNumber(value.soundVolume, defaults.soundVolume, 0, 1),
+    soundMuted: typeof value.soundMuted === 'boolean' ? value.soundMuted : defaults.soundMuted,
     hudScale: readNumber(value.hudScale, defaults.hudScale, 0.75, 1.35),
     skillBarPosition: readEnum(value.skillBarPosition, ['bottom', 'left', 'right'], defaults.skillBarPosition),
     touchHandedness: readEnum(value.touchHandedness, ['right', 'left'], defaults.touchHandedness),

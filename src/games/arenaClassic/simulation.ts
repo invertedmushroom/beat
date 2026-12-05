@@ -1,3 +1,5 @@
+import { RecentPresentationEvents } from '../presentationEvents';
+import { arenaWalls } from './arenaWalls';
 import RAPIER from '@dimforge/rapier2d-compat';
 import { meleesFromSnapshot, projectilesFromSnapshot } from '../../engine/combatCheckpoint';
 import { canStartCharge, chargeRatio, scaleAbilityForCharge } from '../../engine/charge';
@@ -258,6 +260,7 @@ const DIRECT_SLOW_STATUS_ID = '__direct_slow';
 export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?: EngineCheckpoint, localPlayerId?: string): GameSimulation {
   const { world, config: ruleset, colliders: colliderRegistry } = ctx;
   let tick = 0;
+  const presentation = new RecentPresentationEvents(checkpoint?.snapshot.events);
   let spawnIndex = 0;
   let projectileIndex = 0;
   let physicsBodyIndex = 0;
@@ -760,13 +763,9 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
   }
 
   function addArenaWalls(activeRuleset: Ruleset): void {
-    const halfW = activeRuleset.arena.width / 2;
-    const halfH = activeRuleset.arena.height / 2;
-    const wall = 0.55;
-    addStaticBox(0, -halfH - wall, halfW + wall, wall, { kind: 'wall', id: 'top' });
-    addStaticBox(0, halfH + wall, halfW + wall, wall, { kind: 'wall', id: 'bottom' });
-    addStaticBox(-halfW - wall, 0, wall, halfH + wall, { kind: 'wall', id: 'left' });
-    addStaticBox(halfW + wall, 0, wall, halfH + wall, { kind: 'wall', id: 'right' });
+    for (const wall of arenaWalls(activeRuleset.arena)) {
+      addStaticBox(wall.x, wall.y, wall.halfWidth, wall.halfHeight, { kind: 'wall', id: wall.id });
+    }
   }
 
   function addStaticBox(x: number, y: number, halfWidth: number, halfHeight: number, entity: ColliderEntityMeta): void {
@@ -1477,6 +1476,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
     player.respawnTick = tick + ruleset.player.respawnTicks;
     player.body.setLinvel({ x: 0, y: 0 }, true);
     player.body.setEnabled(false);
+    presentation.emit(tick + 1, 'death', pos.x, pos.y, player.spawn.playerId);
     addEffect('death', pos.x, pos.y, ruleset.player.radius * 5, '#ffffff', 28);
     emitMechanicEvent({
       event: 'onKill',
@@ -1960,6 +1960,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
     matchScores.set(zone.team, nextScore);
     objective.lastScoreTick = tick;
     objective.lastScoredTeamId = zone.team;
+    presentation.emit(tick + 1, 'goal', pos.x, pos.y);
     addEffect('trigger', pos.x, pos.y, zone.radius, teamColor(zone.team, zone.color), 28);
     addCombatText(pos.x, pos.y - zone.radius * 0.55, 'resource', zone.points, teamColor(zone.team, zone.color));
     const source = closestAlivePlayerTo({ x: pos.x, y: pos.y }, zone.team);
@@ -2822,6 +2823,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
   }
 
   function addImpact(x: number, y: number, radius: number, color: string): void {
+    presentation.emit(tick + 1, 'impact', x, y);
     addEffect('impact', x, y, radius, color, 14);
   }
 
@@ -2997,6 +2999,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
     return {
       tick,
       nowMs: performance.now(),
+      events: presentation.at(tick),
       rulesetId: activeRuleset.id,
       match: toMatchSnapshot(activeRuleset),
       objectives: Array.from(objectives.values()).map(toObjectiveSnapshot),

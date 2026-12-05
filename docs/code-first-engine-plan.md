@@ -63,7 +63,7 @@ src/
 └── games/                # [M3+] Pure TypeScript game cartridges
     ├── types.ts          # GameModule (worker), GameClientModule (renderer + optional lazy ClientPredictor),
     │                     #   GamePresentationEvent, ActorAnimState, GameRapierEvents
-    ├── registry.ts       # Built-in game catalog (by id + content version hash; worker vs. client split)
+    ├── registry.ts       # Built-in game catalog (by game ID and integer version; worker vs. client split)
     ├── arenaClassic/     # [M3] Existing arena/relic mode wrapped behind GameModule (zero regression)
     ├── platformer/       # [M4] Game #1: Scrolling Rapier side-scroller with levels, switches, moving platforms
     └── rpg/              # Optional later game: co-op scrolling dungeon/RPG
@@ -73,79 +73,11 @@ src/
 
 Keep **worker simulation modules** (`@dimforge/rapier2d-compat` physics) strictly separate from **client presentation modules** (`GameRenderer`, `SpriteAtlas`, optional lazy `ClientPredictor`) so client replay playback never pulls Rapier WASM into the main bundle.
 
-Treat these interfaces as a draft until the first M4 co-op level passes live handoff and replay verification:
+The [shipped game interfaces](../src/games/types.ts) define the worker context, snapshot validation, client renderer, and optional player predictor. The worker supplies the Rapier world and drains its events once per tick. Games own collider meaning, geometry, interactions, and checkpoint state. Keep shared-object prediction with Arena's relic until another game needs to predict a locally hit object.
 
-```ts
-export interface GameCameraSpec {
-  mode: 'fit-world' | 'follow-local';
-  /** World meters visible vertically when mode === 'follow-local' (e.g., 14 m). */
-  viewportWorldHeight?: number;
-  /** Smooth follow damping rate (1/s); 0 = rigid lock. */
-  followDamping?: number;
-  /** Optional look-ahead along aim/velocity in world meters. */
-  lookAheadMeters?: number;
-}
+The codec uses a fixed coordinate range throughout a match for the selected setup. A scrolling renderer can resolve the current scene and its camera bounds from the active snapshot, including after a handoff or replay seek. Floodgate v2 uses 148 × 22 m across all stages. Preserve older game versions for recordings the project wants to keep. Report an unavailable version explicitly on join or import.
 
-export interface GameRapierEvents {
-  contacts: ReadonlyArray<{
-    handleA: number;
-    handleB: number;
-    started: boolean;
-    sensor: boolean;
-  }>;
-  contactForces: ReadonlyArray<{
-    handleA: number;
-    handleB: number;
-    totalForceMagnitude: number;
-  }>;
-}
-
-/** Replicated per-actor presentation state (no frame indices on the wire). */
-export interface ActorAnimState {
-  /** Base locomotion or one-shot semantic clip name (e.g. 'idle', 'run', 'jump', 'fall', 'attack'). */
-  clip: string;
-  /** Simulation tick when `clip` started; client computes frame index from `snapshot.tick - startTick`. */
-  startTick: number;
-  flipX?: boolean;
-}
-
-/** Monotonic short-lived semantic events driving client SFX, particles, overlays, and shader pulses. */
-export interface GamePresentationEvent {
-  id: number;
-  tick: number;
-  kind: string;
-  x: number;
-  y: number;
-  actorId?: string;
-  color?: string;
-  scale?: number;
-}
-
-/** Deterministic seeded PRNG owned by the runtime and persisted in checkpoints. */
-export interface SeededRng {
-  next(): number; // [0, 1)
-  state(): number;
-}
-
-/** Each worker module creates a simulation instance for one match. */
-export interface GameModule<TConfig = unknown> extends GameDescriptor<TConfig> {
-  init(ctx: GameInitContext<TConfig>): GameSimulation;
-  restoreCheckpoint(ctx: GameInitContext<TConfig>, checkpoint: EngineCheckpoint, localPlayerId?: string): GameSimulation;
-}
-
-/** The client registry creates one instance from validated setup for live play or replay.
- * The renderer and optional lazy predictor share that setup. */
-export interface GameClientModule {
-  readonly id: string;
-  readonly camera: GameCameraSpec;
-  /** Draw world-space layers onto the active canvas; later swappable for a WebGL2 quad-batch backend. */
-  render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot, options: GameRenderOptions): void;
-  /** Optional lazy-loaded local movement/physics predictor (defaults to authoritative smoothing). */
-  createClientPredictor?(): Promise<ClientPredictor>;
-}
-```
-
-> A 250 m wide `worldBounds` envelope gives `quantizePosition` a horizontal step of about 3.8 mm. Use one fixed envelope for the first co-op level. Subsequent levels can share it. Revisit synchronized bounds changes when an authored level exceeds that envelope.
+For a new stateful mechanic, capture an acknowledged snapshot while the mechanic is active. Restore a fresh world, apply the same next input and check the first interaction against the uninterrupted simulation. The [lowered-press test](../src/games/platformer/platformer.test.ts) checks that the rider is blocked on the first tick after restore.
 
 ---
 
@@ -157,9 +89,8 @@ export interface GameClientModule {
 Host departure in Arena Classic [DONE: f3a406f]
   → M1 scrolling camera [DONE]
   → M3 minimum runtime seam (EventQueue, GameModule/GameRenderer split, ClientPredictor hook, PRNG, presentation events) [DONE]
-  → M4 first co-op level, live handoff, replay, and SpriteAtlas presentation
-  → finalize the module interface and expand M4
-  → M2 shared engine feel pack (audio, coalesced pointer, hit-stop, haptics)
+  → M4 co-op campaign, live handoff, replay, and SpriteAtlas presentation [DONE]
+  → M2 shared engine feel pack (audio, coalesced pointer, hit-stop, haptics) [DONE]
   → M5 game picker with the Arena Classic workbench
   → [Optional M6] thin WebGL2 2D sprite & GLSL shader backend (bloom, hit-flash, lighting, distortion)
 ```
@@ -174,7 +105,7 @@ Start-of-plan status:
 * **M4b is playable as a three-stage crossing.** Either rider can take the party through a lit beacon. Bellows Gallery (124 m) uses a spring pad and a one-way switch gallery. Counterweight Works (148 m) uses spring-driven presses whose contact forces can send a rider back to their last checkpoint. Platformer v2 uses a fixed 148 × 22 m coordinate range for the whole match. V1 recordings retain the original Floodgate layout and coordinate range.
 * The [multi-stage handoff test](../tests/platformer.spec.ts) passes hosting after the gallery switch opens and checks the successor's checkpoint and position. It imports the successor's replay into a fresh browser and seeks to the Floodgate and Bellows signs. Run the live cases with `BEAT_TEST_STDB_HANDOFF=1` and an isolated SpacetimeDB directory.
 
-Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch `CanvasRenderer.ts`. Move game identity, configuration validation, renderer split, and client module selection into M3 so M4 exercises the real multiplayer, handoff, and replay boundaries immediately.
+M5 is next. Both shipped games provide live feedback cues through their client modules.
 
 ---
 
@@ -240,8 +171,8 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
 
 ---
 
-### Milestone M2 — Shared Engine Feel Pack (Target 5C Platform Primitives)
-* **Goal:** Add reusable, zero-asset audio, low-latency pointer ingestion, visual micro hit-stop, and progressive haptics once at the engine layer so every game module inherits them via `GamePresentationEvent`s.
+### Milestone M2 — Shared Engine Feel Pack *(DONE)*
+* **Goal:** Add reusable, zero-asset audio, low-latency pointer ingestion, visual micro hit-stop, and progressive haptics once at the engine layer for games that map their presentation event kinds to sound, haptic, or hit-stop cues.
 * **Depends on:** M3 + M4 first playable level (so `CanvasRenderer.ts` and `GamePresentationEvent`s are stable first).
 * **Owned Files:**
   * `src/audio/soundEngine.ts` + `src/audio/soundEngine.test.ts` *(new)*
@@ -250,13 +181,14 @@ Defer M2 (feel pack) until the first M4 level works, because M1/M2/M3 all touch 
   * [`src/ui/preferences.ts`](../src/ui/preferences.ts) (optional `soundVolume` / `soundMuted` preference)
   * [`src/render/CanvasRenderer.ts`](../src/render/CanvasRenderer.ts) (`{ alpha: false }` context option + visual-only `triggerHitStop(ms)` freeze without touching worker clock)
 * **Key Tasks:**
-  1. Build `ProceduralSoundEngine` using Web Audio API (`AudioContext` lazy init + `resume()` on first user gesture, master gain/mute, polyphony voice cap `<= 12` concurrent nodes, white-noise buffer, reusable primitives: `playSweep`, `playImpact`, `playNoiseBurst`, `playChime`, mapped cleanly to `GamePresentationEvent`s).
+  1. Games map event kinds to sweep, impact, noise, or chime cues. Game audio unlocks on a gameplay gesture and shares a master volume, mute setting and reusable noise buffer. Five simultaneous voices use up to eleven audio nodes.
   2. Wire `event.getCoalescedEvents?.()` in `InputController` pointermove handlers so 120–240 Hz touch/mouse flicks sample the sharpest vector.
   3. Add progressive `triggerHaptic('light' | 'heavy' | 'goal')` wrapper around `navigator.vibrate` (safe no-op on iOS Safari / desktop / SSR).
   4. Add visual-only `triggerHitStop(durationMs)` (clamped `<= 60 ms`) in `CanvasRenderer` triggered on heavy impacts/kills/goals without pausing network snapshots or Rapier physics.
   5. Do **not** force `desynchronized: true` on Canvas 2D (known WebKit/ANGLE flicker risk).
 * **Acceptance Criteria:**
   * Unit tests for `ProceduralSoundEngine` (mock `AudioContext`: gesture unlock, mute suppression, polyphony cap, disposal) and `haptics.ts` (unsupported browser no-op).
+  * Repeated snapshots deliver each live cue once. Joining, restoring a session, and seeking a replay suppress historical feedback. The [browser test](../tests/platformer.spec.ts) observes the live switch sound and vibration, then seeks across the recorded switch.
   * Zero audio asset files added to core PWA precache.
 
 ---

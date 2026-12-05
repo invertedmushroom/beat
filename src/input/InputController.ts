@@ -285,7 +285,7 @@ export class InputController {
     if (!this.mouseAimEnabled) {
       return;
     }
-    this.updateMouseAim(event);
+    this.updateMouseAim(latestPointerSample(event));
   };
 
   private readonly onContextMenu = (event: MouseEvent): void => {
@@ -348,7 +348,7 @@ export class InputController {
 
   private readonly onJoystickPointerMove = (event: PointerEvent): void => {
     if (event.pointerId === this.joystickPointerId) {
-      this.updateJoystick(event);
+      this.updateJoystick(latestPointerSample(event));
     }
   };
 
@@ -374,7 +374,7 @@ export class InputController {
 
   private readonly onFirePointerMove = (event: PointerEvent): void => {
     if (event.pointerId === this.firePointerId) {
-      this.updateFire(event);
+      this.updateFire(latestPointerSample(event));
     }
   };
 
@@ -415,7 +415,7 @@ export class InputController {
 
   private readonly onSkillPointerMove = (event: PointerEvent): void => {
     if (event.pointerId === this.skillPointerId) {
-      this.updateSkillAim(event);
+      this.updateSkillAim(latestPointerSample(event));
     }
   };
 
@@ -600,4 +600,8 @@ function normalized(value: Vec2): Vec2 {
     return { x: 0, y: 0 };
   }
   return { x: value.x / mag, y: value.y / mag };
+}
+
+export function latestPointerSample(event: PointerEvent): PointerEvent {
+  return event.getCoalescedEvents?.().at(-1) ?? event;
 }

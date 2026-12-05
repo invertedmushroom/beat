@@ -205,7 +205,7 @@ test('tank movement mode turns body and fires along facing', async ({ page }) =>
     });
     return `${JSON.stringify(rules, null, 2)}\n`;
   });
-  await page.locator('#rules-json').fill(patchedRules);
+  await loadRulesFixture(page, patchedRules);
   await applyAndCloseWorkbench(page);
   await page.getByRole('button', { name: 'Solo' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
@@ -269,6 +269,7 @@ test('workbench edits platform controls and local preferences persist', async ({
   await page.locator('#pref-hud-scale').fill('1.2');
   await page.locator('#pref-skill-position').selectOption('right');
   await page.locator('#pref-trace-open').check();
+  await page.getByLabel('Mute game audio').check();
   await applyAndCloseWorkbench(page);
 
   await page.reload();
@@ -277,6 +278,7 @@ test('workbench edits platform controls and local preferences persist', async ({
   await expect(page.locator('#pref-hud-scale')).toHaveValue('1.2');
   await expect(page.locator('#pref-skill-position')).toHaveValue('right');
   await expect(page.locator('#pref-trace-open')).toBeChecked();
+  await expect(page.getByLabel('Mute game audio')).toBeChecked();
   await page.getByRole('tab', { name: 'Player' }).click();
   await page.locator('#workbench-movement-mode').selectOption('platform');
   await applyAndCloseWorkbench(page);
@@ -350,7 +352,7 @@ test('advanced JSON wrapper and invalid edits preserve last accepted rules', asy
   await openAdvancedJson(page);
   const baseJson = await page.locator('#rules-json').inputValue();
   const baseRules = JSON.parse(baseJson) as Record<string, unknown>;
-  await page.locator('#rules-json').fill(
+  await loadRulesFixture(page,
     `${JSON.stringify(
       {
         schemaVersion: 1,

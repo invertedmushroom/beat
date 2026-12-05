@@ -1,5 +1,6 @@
+import { RecentPresentationEvents } from '../presentationEvents';
 import type { EngineSnapshot } from '../../engine/protocol';
-import type { GameInitContext, GameModule, GamePresentationEvent, GameSimulation } from '../types';
+import type { GameInitContext, GameModule, GameSimulation } from '../types';
 import { platformer, singleCrossing, type PlatformerConfig } from './descriptor';
 import type { PlatformerLevel } from './levelSchema';
 import { levelById, successor } from './levels';
@@ -18,21 +19,16 @@ type NextLevel = (current: PlatformerLevel) => PlatformerLevel | undefined;
 function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, state: PlatformerState, restored?: EngineSnapshot): GameSimulation {
   let tick = restored?.tick ?? 0;
   let finishedTick = state.finishedTick;
-  let events = structuredClone(restored?.events ?? []);
+  const events = new RecentPresentationEvents(restored?.events);
   let switches = { ...state.switches };
   let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses);
   if (restored) restorePlayers(scene, restored, state);
-
-  function emit(kind: string, x: number, y: number, actorId?: string) {
-    const event: GamePresentationEvent = { id: tick * 64 + events.filter(e => e.tick === tick).length, tick, kind, x, y, actorId };
-    events.push(event);
-  }
 
   function enterLevel(next: PlatformerLevel) {
     const party = [...scene.riders.values()];
     scene.dispose();
     switches = {};
-    events = [];
+    events.clear();
     scene = new PlatformerWorld(ctx, next, tick, switches);
     for (const { player, motor } of party) {
       scene.add({ ...player, local: false });
@@ -51,7 +47,6 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     beforePhysics() { scene.advance(tick + 1, switches); },
     step(physics) {
       tick++;
-      events = events.filter(e => tick - e.tick <= 12);
       const level = scene.level;
       let crossed = false;
       scene.contacts(physics, (rider, { kind, rect }) => {
@@ -70,25 +65,29 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
             crossed = true;
             break;
         }
-        emit(kind, rect.x, rect.y, rider.player.playerId);
+        events.emit(tick, kind, rect.x, rect.y, rider.player.playerId);
       });
       if (crossed) {
         const next = nextLevel(level);
-        if (next) { enterLevel(next); return; }
+        if (next) {
+          enterLevel(next);
+          events.emit(tick, 'arrival', next.spawns[0].x, next.spawns[0].y);
+          return;
+        }
         finishedTick = tick;
       }
       for (const rider of scene.riders.values()) {
         if (rider.body.translation().y > level.worldBounds.height / 2) scene.respawn(rider, tick);
         Object.assign(rider.player, rider.body.translation());
         if (rider.player.anim?.clip === 'land' && rider.player.anim.startTick === tick)
-          emit('land', rider.player.x, rider.player.y + 0.65, rider.player.playerId);
+          events.emit(tick, 'land', rider.player.x, rider.player.y + 0.65, rider.player.playerId);
       }
     },
     readSnapshot(): EngineSnapshot {
       const riders = [...scene.riders.values()];
       return { tick, nowMs: tick * 1000 / ctx.tickRate, gameId: platformer.id, rulesetId: platformer.id,
         gameState: { levelId: scene.level.id, ...scene.pressState(), switches: { ...switches }, finishedTick, riders: riders.map(r => ({ ...r.motor })) } satisfies PlatformerState,
-        events: [...events], players: riders.map(r => structuredClone(r.player)),
+        events: events.at(tick), players: riders.map(r => structuredClone(r.player)),
         match: { elapsedTicks: tick, remainingTicks: 0, durationTicks: 0, scoreLimit: 1, finished: finishedTick !== null, teams: [] },
         objectives: [], projectiles: [], physicsBodies: [], constraints: [], effects: [], combatTexts: [], mechanicTraces: [], aiTraces: [],
       };

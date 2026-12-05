@@ -21,6 +21,8 @@ describe('ui preferences', () => {
   it('clamps and defaults local preference values', () => {
     expect(
       parseUiPreferences({
+        soundVolume: 12,
+        soundMuted: true,
         hudScale: 9,
         skillBarPosition: 'corner',
         touchHandedness: 'left',
@@ -31,6 +33,8 @@ describe('ui preferences', () => {
       }),
     ).toEqual({
       ...defaultUiPreferences(),
+      soundVolume: 1,
+      soundMuted: true,
       hudScale: 1.35,
       touchHandedness: 'left',
       touchScale: 0.75,
