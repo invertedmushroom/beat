@@ -1,4 +1,4 @@
-import type { RoomCounter } from './roomCounter';
+import { hasValidRoomCounters, type RoomCounter } from './roomCounter';
 
 export type RoomStatus = 'open' | 'full' | 'migrating' | 'closed';
 
@@ -6,6 +6,8 @@ export type RoomInfo = {
   roomId: string;
   hostPeerId: string;
   name: string;
+  gameId: string;
+  gameVersion: number;
   rulesetId: string;
   rulesetName?: string;
   rulesetHash: string;
@@ -23,6 +25,32 @@ export type RoomInfo = {
   createdAt: number;
   lastHeartbeat: number;
 };
+
+type RoomSetupIdentity = Pick<RoomInfo, 'gameId' | 'gameVersion' | 'contentHash'>;
+
+export function sameRoomSetup(a: RoomSetupIdentity, b: RoomSetupIdentity): boolean {
+  return a.gameId === b.gameId && a.gameVersion === b.gameVersion && a.contentHash === b.contentHash;
+}
+
+/** Validate JSON room advertisements before displaying them or accepting a welcome. */
+export function isRoomInfo(value: unknown): value is RoomInfo {
+  if (!value || typeof value !== 'object') return false;
+  const room = value as Partial<RoomInfo>;
+  return hasRoomGameIdentity(room) && hasValidRoomCounters(room) && hasRoomDetails(room);
+}
+
+function hasRoomDetails(room: Partial<RoomInfo>): boolean {
+  const text = [room.roomId, room.hostPeerId, room.name, room.rulesetId, room.rulesetHash, room.contentHash, room.mapBundleId];
+  return text.every(field => typeof field === 'string') &&
+    [room.playerCount, room.maxPlayers].every(Number.isSafeInteger) &&
+    [room.createdAt, room.lastHeartbeat].every(Number.isFinite) &&
+    room.transport === 'webrtc' && ['open', 'full', 'migrating', 'closed'].includes(room.status ?? '');
+}
+
+function hasRoomGameIdentity(room: Partial<RoomInfo>): boolean {
+  return typeof room.gameId === 'string' && room.gameId.trim().length > 0 &&
+    typeof room.gameVersion === 'number' && Number.isSafeInteger(room.gameVersion) && room.gameVersion > 0;
+}
 
 export type PeerTelemetry = {
   highestAckedTick: number;

@@ -1,5 +1,8 @@
-import type { RoomDirectory, RoomInfo, RoomSignal } from './directory';
-import { hasValidRoomCounters } from './roomCounter';
+import { isRoomInfo, type RoomDirectory, type RoomInfo, type RoomSignal } from './directory';
+
+function listedRooms(rooms: RoomInfo[]): RoomInfo[] {
+  return Array.isArray(rooms) ? rooms.filter(isRoomInfo) : [];
+}
 
 type DirectoryEvent =
   | { type: 'rooms'; rooms: RoomInfo[] }
@@ -19,11 +22,12 @@ export class HttpRoomDirectory implements RoomDirectory {
     this.startPolling();
   }
 
-  advertiseRoom(room: RoomInfo): void {
-    void this.request(`/rooms/${encodeURIComponent(room.roomId)}`, {
+  async advertiseRoom(room: RoomInfo): Promise<void> {
+    await this.request(`/rooms/${encodeURIComponent(room.roomId)}`, {
       method: 'PUT',
       body: JSON.stringify(room),
-    }).then(() => void this.refreshRooms());
+    });
+    await this.refreshRooms();
   }
 
   closeRoom(roomId: string): void {
@@ -101,7 +105,7 @@ export class HttpRoomDirectory implements RoomDirectory {
 
   private async fetchRooms(): Promise<RoomInfo[]> {
     const rooms = await this.request<RoomInfo[]>('/rooms', { method: 'GET' }).catch(() => []);
-    return Array.isArray(rooms) ? rooms.filter(room => room && hasValidRoomCounters(room)) : [];
+    return listedRooms(rooms);
   }
 
   private async pollSignals(peerId: string): Promise<void> {
@@ -126,7 +130,7 @@ export class HttpRoomDirectory implements RoomDirectory {
       }
       if (message.type === 'rooms') {
         if (!Array.isArray(message.rooms)) return;
-        this.roomsCache = message.rooms.filter(room => room && hasValidRoomCounters(room));
+        this.roomsCache = listedRooms(message.rooms);
         this.notifyRooms();
       } else {
         this.dispatchSignal(message.signal);

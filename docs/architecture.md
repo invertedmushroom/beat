@@ -5,10 +5,11 @@
 - `index.html` loads `src/main.ts`.
 - `src/main.ts` constructs the app and mounts the UI.
 - `src/app.ts` is the main application controller: it manages menu state, room modes, rule editing, engine startup, and networking.
+- `src/games/registry.ts` resolves versioned game descriptors and client modules. `src/games/arenaClassic/` and `src/games/platformer/` own simulation, validation, rendering and built-in content for their games.
 - `src/engine/worker.ts` registers the built-in simulations. `src/engine/gameWorker.ts` runs the selected game in a Web Worker.
 - `src/net/webrtc.ts` manages host/client WebRTC sessions and snapshot/input messaging.
 - `src/rooms/spacetimeDirectory.ts`, `src/rooms/httpDirectory.ts`, and `src/rooms/localDirectory.ts` provide room discovery and signaling backends.
-- `src/engine/rulesValidation.ts` validates the JSON rule schema before starting a game.
+- `src/ui/workbench/` edits Arena Classic rules. `src/ui/settingsView.ts` exposes device-local preferences for every game.
 
 ## PWA delivery and device session
 
@@ -31,7 +32,7 @@
 `src/app.ts` supports six runtime modes:
 
 - `idle`: initial lobby state.
-- `solo`: single-player game using the current ruleset.
+- `solo`: single-player session using the selected game setup.
 - `lab`: local authoring/test harness using `labSpawns`.
 - `host`: multiplayer host with room advertising and peer connections.
 - `client`: joined player connected to a host over WebRTC.
@@ -39,22 +40,22 @@
 
 ### Mode behavior
 
-- Solo and Host launch the selected module with a validated `GameSetup`. Arena Classic takes its config from the Workbench. Other games can launch with their descriptor defaults. The lobby shows the game selector when multiple games are registered.
+- Solo and Host use the selected descriptor’s `validateConfig()` through `readMatchSetup()`. Arena Classic reads its Workbench draft. Other games use `createDefaultConfig()` or expose a `setupPicker` with labeled built-in configs. The lobby retains each selection while players switch games. Joining a room or opening a replay uses the setup from that session.
 - In Arena Classic, Solo uses `ruleset.npcs.sessionSpawns` to populate session actors.
 - Floodgate Ferry starts at the built-in level selected by `config.levelId`. In v2, either rider can bring the party to the next stage. Simulation, prediction and the camera resolve the active stage from `gameState.levelId` on each restore or seek. Switch ticks reconstruct doors and ferry movement. Checkpoints, rider motion, press positions and press velocities carry over on host transfer. Sprite clips use their recorded start ticks. [Platformer module](../src/games/platformer/index.ts)
 - Platformer v2 uses one coordinate range for every stage in a match. Keep that range fixed for the game version because live snapshots and archived frames use it to encode positions. The v1 descriptor preserves the original single crossing. [Platformer descriptors](../src/games/platformer/descriptor.ts)
 - `Lab` uses `ruleset.npcs.labSpawns`, shows lab control UI, and can spawn additional NPC archetypes.
 - `Host` creates a `RoomInfo` advertisement and starts a `HostSession` for direct peer signaling.
-- `Client` receives the host's versioned game setup in the WebRTC welcome and verifies its hash against the advertised room before accepting snapshots.
+- `Client` validates the welcome setup through the game registry and hashes the result. The selected room advertisement and welcome header must both match its game ID, version and content hash before the client creates a snapshot decoder. Reconnects retain the originally selected room identity.
 - **Menu** keeps the current session open. Clients can leave their room, solo players can return to the lobby, and Lab and replay offer a return to the Workbench or replay controls in the lobby. A host can pass hosting to an eligible player or explicitly end the match for everyone.
 
-## Rules pipeline
+## Arena Classic rules pipeline
 
 1. User selects a match kit or edits rules through the workbench and Advanced JSON.
 2. `applyRulesJson()` parses `parseRulesetJson()` and validates via `validateRuleset()`.
 3. If valid, `hashRuleset()` computes the ruleset hash, and the app updates the inspector.
 4. Starting `Solo`, `Lab`, or `Host` works only with a validated ruleset.
-5. The host advertises `rulesetHash`, `contentHash`, and `mapBundleId` from the selected ruleset.
+5. The Arena host advertises the rules fingerprint and map bundle ID alongside the game ID, game version and hash of the full setup.
 
 ### Library and current configuration
 

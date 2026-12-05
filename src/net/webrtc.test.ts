@@ -45,7 +45,7 @@ function createTestClient(room: RoomInfo) {
   return { channels, directory, session: new ClientSession({ directory, peerId: 'client', displayName: 'Client' }) };
 }
 
-const clientRoom: RoomInfo = { roomId: 'room', hostPeerId: 'host', name: 'Room', rulesetId: 'rules', rulesetHash: '', contentHash: '', mapBundleId: 'map',
+const clientRoom: RoomInfo = { roomId: 'room', hostPeerId: 'host', name: 'Room', gameId: 'arena-classic', gameVersion: 1, rulesetId: 'rules', rulesetHash: '', contentHash: '', mapBundleId: 'map',
   playerCount: 1, maxPlayers: 4, transport: 'webrtc', status: 'open', createdAt: 0, lastHeartbeat: 0 };
 
 it('cancels a pending connection when a player leaves before RTC configuration is ready', async () => {
@@ -75,15 +75,45 @@ it('retries unanswered offers within the initial connection deadline', async () 
 it('declines a welcome for a different setup before acknowledging any snapshot', async () => {
   const setup = createArenaClassicSetup(createDefaultRuleset());
   const room = { ...clientRoom, contentHash: await hashGameSetup(setup) };
-  const { channels, session } = createTestClient(room);
+  const { channels, directory, session } = createTestClient(room);
+  const changed = { ...setup, config: { ...setup.config, name: 'Different match' } };
+  const replacedListing = { ...room, contentHash: await hashGameSetup(changed) };
+  directory.subscribeRooms = listener => {
+    listener([replacedListing]);
+    return () => {};
+  };
   try {
     await session.connect(room);
     const disconnected = new Promise(resolve => session.onDisconnect(resolve));
     const control = channels.get('beat-control')!;
-    const changed = { ...setup, config: { ...setup.config, name: 'Different match' } };
     control.onmessage!({ data: JSON.stringify({ type: 'welcome', snapshotWireVersion: 4, playerId: 'local',
-      room: { ...room, contentHash: await hashGameSetup(changed) }, setup: changed }) });
+      room: replacedListing, setup: changed }) });
     expect(await disconnected).toMatch(/differs from the advertised room/);
+    expect(control.sent).not.toContainEqual(expect.stringContaining('snapshot-ack'));
+  } finally { session.destroy(); }
+});
+
+it.each([
+  { listing: { gameId: 'arena-classic' }, header: {} },
+  { listing: { gameVersion: 1 }, header: {} },
+  { listing: {}, header: { gameId: 'arena-classic' } },
+  { listing: {}, header: { gameVersion: 1 } },
+  { listing: { gameVersion: 1 }, header: { gameVersion: 1 } },
+])('checks both advertised identities against the validated setup: %j', async ({ listing, header }) => {
+  const setup = { gameId: 'platformer', version: 2, config: { levelId: 'floodgate' } };
+  const room = { ...clientRoom, gameId: setup.gameId, gameVersion: setup.version, contentHash: await hashGameSetup(setup) };
+  const advertised = { ...room, ...listing };
+  const { channels, session } = createTestClient(advertised);
+  try {
+    await session.connect(advertised);
+    const welcomed = vi.fn();
+    session.onWelcome(welcomed);
+    const disconnected = new Promise(resolve => session.onDisconnect(resolve));
+    const control = channels.get('beat-control')!;
+    control.onmessage!({ data: JSON.stringify({ type: 'welcome', snapshotWireVersion: 4, playerId: 'local',
+      room: { ...room, ...header }, setup }) });
+    expect(await disconnected).toMatch(/differs from the advertised room/);
+    expect(welcomed).not.toHaveBeenCalled();
     expect(control.sent).not.toContainEqual(expect.stringContaining('snapshot-ack'));
   } finally { session.destroy(); }
 });
@@ -93,7 +123,7 @@ it('paces the actual input channel, preserves coalesced skill events, and cancel
   let now = 1_000;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   const ruleset = createDefaultRuleset();
-  const room = { ...clientRoom, rulesetId: ruleset.id, rulesetHash: await hashRuleset(ruleset), contentHash: ruleset.contentHash };
+  const room = { ...clientRoom, rulesetId: ruleset.id, rulesetHash: await hashRuleset(ruleset), contentHash: await hashGameSetup(createArenaClassicSetup(ruleset)) };
   const { channels, session } = createTestClient(room);
   try {
     await session.connect(room);
@@ -154,7 +184,7 @@ it('shares host preparation, bounds reliable keyframes, and pushes only phase ch
   vi.stubGlobal('RTCPeerConnection', Connection);
   let deliverSignal!: (signal: RoomSignal) => void;
   let answerSent: () => void = () => {};
-  const room: RoomInfo = { roomId: 'room', hostPeerId: 'host', name: 'Room', rulesetId: 'rules', rulesetHash: 'hash', contentHash: 'hash', mapBundleId: 'map',
+  const room: RoomInfo = { ...clientRoom, rulesetHash: 'hash', contentHash: 'hash',
     playerCount: 1, maxPlayers: 6, transport: 'webrtc', status: 'open', createdAt: 0, lastHeartbeat: 0 };
   const directory: RoomDirectory = {
     advertiseRoom: () => {}, closeRoom: () => {}, listRooms: () => [room], destroy: () => {},
@@ -262,7 +292,7 @@ it('carries peer-to-player roster through promotion and reclaims restored actors
   const room: RoomInfo = {
     roomId: 'room-mig',
     hostPeerId: 'peer-cand',
-    name: 'Migrated Arena',
+    name: 'Migrated Arena', gameId: 'arena-classic', gameVersion: 1,
     rulesetId: 'rules',
     rulesetHash: 'rh',
     contentHash: 'ch',

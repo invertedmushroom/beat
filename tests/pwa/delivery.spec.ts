@@ -153,8 +153,8 @@ test('defers a real A→B update through live play, cancel and a second tab, the
   const tick = await client.evaluate(() => window.__BEAT_SNAPSHOT__!.tick);
   await expect.poll(() => client.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(tick + 5);
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'End match for everyone' }).click();
+  await page.getByRole('button', { name: 'End match', exact: true }).click();
   await page.getByRole('button', { name: 'Choose match / experiment', exact: true }).click();
   await page.locator('#pwa-status').evaluate((node) => { node.textContent = ''; });
   await page.locator('#pwa-update').evaluate((button: HTMLButtonElement) => button.click());

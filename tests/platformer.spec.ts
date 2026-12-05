@@ -88,6 +88,46 @@ async function verifySuccessorReplay(browser: Browser, rider: Page, switchTick: 
   } finally { await fresh.close(); }
 }
 
+for (const levelId of ['floodgate', 'bellows', 'pressworks']) {
+  test('starts solo and joins a hosted match directly at ' + levelId, async ({ page, context, browser }) => {
+    await page.goto('/');
+    const game = page.getByRole('combobox', { name: 'Game', exact: true });
+    const level = page.getByRole('combobox', { name: 'Starting level' });
+    await game.selectOption('platformer');
+    await level.selectOption(levelId);
+    await game.selectOption('arena-classic');
+    await expect(level).toBeHidden();
+    await game.selectOption('platformer');
+    await expect(level).toHaveValue(levelId);
+    const stage = (p: Page) => p.evaluate(() => window.__BEAT_SNAPSHOT__?.gameState?.levelId);
+    await page.getByRole('button', { name: 'Solo', exact: true }).click();
+    await expect.poll(() => stage(page)).toBe(levelId);
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.getByRole('button', { name: 'Leave solo game' }).click();
+    const roomName = levelId + Date.now();
+    await page.getByLabel('Room', { exact: true }).fill(roomName);
+    await page.getByRole('button', { name: 'Host', exact: true }).click();
+    const guest = process.env.BEAT_TEST_STDB_HANDOFF ? await browser.newPage() : await context.newPage();
+    try {
+      await guest.goto('/');
+      const room = guest.locator('.room-row').filter({ hasText: roomName });
+      await expect(room).toContainText('v2');
+      await room.click();
+      await expect.poll(() => stage(guest)).toBe(levelId);
+      if (levelId === 'pressworks') {
+        const download = guest.waitForEvent('download');
+        await guest.locator('#export-live-replay').click();
+        const file = (await (await download).path())!;
+        await guest.getByRole('button', { name: 'Menu', exact: true }).click();
+        await guest.getByRole('button', { name: 'Leave room' }).click();
+        await guest.locator('#replay-file').setInputFiles(file);
+        await expect(guest.locator('#replay-controls')).toBeVisible();
+        await expect.poll(() => stage(guest)).toBe(levelId);
+      }
+    } finally { await guest.close(); }
+  });
+}
+
 test('plays Floodgate Ferry in Solo with the shipped module and atlas', async ({ page }) => {
   await page.goto('/');
   await page.locator('#display-name').fill('Rider');

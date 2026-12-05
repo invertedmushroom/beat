@@ -8,6 +8,7 @@ function roomInfo(overrides: Partial<RoomInfo> = {}): RoomInfo {
     roomId: 'room_1',
     hostPeerId: 'peer_host',
     name: 'Room',
+    gameId: 'arena-classic', gameVersion: 1,
     rulesetId: 'rules',
     rulesetHash: 'rules_hash',
     contentHash: 'content_hash',

@@ -1,5 +1,6 @@
 import { DbConnection, tables, type SubscriptionHandle } from '../module_bindings';
 import type { HostedRoom, HostedRoomPeer, HostedRoomSignal } from '../module_bindings/types';
+import { isRoomInfo } from './directory';
 import type { PeerTelemetry, RoomDirectory, RoomInfo, RoomPeerCandidate, RoomSignal, RoomStatus, SignalKind } from './directory';
 
 import { readRoomCounter, wireRoomCounter, type RoomCounter } from './roomCounter';
@@ -68,6 +69,8 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
       roomId: room.roomId,
       hostPeerId: room.hostPeerId,
       name: room.name,
+      gameId: room.gameId,
+      gameVersion: room.gameVersion,
       rulesetId: room.rulesetId,
       rulesetHash: room.rulesetHash,
       contentHash: room.contentHash,
@@ -525,6 +528,8 @@ export function toRoomInfo(row: HostedRoom): RoomInfo {
     hostPeerId: row.hostPeerId,
     departedHostPeerId: row.departedHostPeerId.trim() || undefined,
     name: row.name,
+    gameId: row.gameId,
+    gameVersion: row.gameVersion,
     rulesetId: row.rulesetId,
     rulesetHash: row.rulesetHash,
     contentHash: row.contentHash,
@@ -596,7 +601,7 @@ function activeRooms(rooms: RoomInfo[]): RoomInfo[] {
   const now = Date.now();
   return rooms
     .filter((room) => {
-      if (room.status === 'closed') return false;
+      if (room.status === 'closed' || !isRoomInfo(room)) return false;
       if (room.status === 'migrating') return now - (room.migratingSince ?? room.lastHeartbeat) < MIGRATING_ROOM_TTL_MS;
       return now - room.lastHeartbeat < ROOM_TTL_MS;
     })

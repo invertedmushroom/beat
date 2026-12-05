@@ -99,8 +99,8 @@ test('mobile bouncy relic kit hosts shared rules and a moving ball', async ({ pa
   expect(motion.some((sample, index) => index > 0 && motion[index - 1].tick === sample.tick && Math.abs(motion[index - 1].x - sample.x) > 0.00001)).toBe(true);
   expect(motion.every((sample) => sample.x === sample.objectiveX)).toBe(true);
   await host.getByRole('button', { name: 'Menu', exact: true }).click();
-  host.once('dialog', dialog => dialog.accept());
   await host.getByRole('button', { name: 'End match for everyone' }).click();
+  await host.getByRole('button', { name: 'End match', exact: true }).click();
   await host.getByRole('button', { name: 'Choose match / experiment', exact: true }).click();
   await expect(host.locator('#kit-bouncy')).toBeChecked();
   expect(await rules(host)).toEqual(compiled);

@@ -14,6 +14,8 @@ export default {
   roomId: __t.string(),
   hostPeerId: __t.string(),
   name: __t.string(),
+  gameId: __t.string(),
+  gameVersion: __t.u32(),
   rulesetId: __t.string(),
   rulesetHash: __t.string(),
   contentHash: __t.string(),

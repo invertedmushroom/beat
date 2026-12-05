@@ -35,6 +35,8 @@ const hostedRoom = table(
     // SDK 2.1 omits empty-string defaults. A space backfills existing rooms
     // with a blank value and cannot match a valid peer ID.
     departedHostPeerId: t.string().default(' '),
+    gameId: t.string().default(' '),
+    gameVersion: t.u32().default(0),
   }
 );
 
@@ -107,6 +109,8 @@ export const createHostedRoom = spacetimedb.reducer(
     roomId: t.string(),
     hostPeerId: t.string(),
     name: t.string(),
+    gameId: t.string(),
+    gameVersion: t.u32(),
     rulesetId: t.string(),
     rulesetHash: t.string(),
     contentHash: t.string(),
@@ -135,6 +139,8 @@ export const createHostedRoom = spacetimedb.reducer(
       roomId: args.roomId,
       hostPeerId: args.hostPeerId,
       name: args.name,
+      gameId: args.gameId,
+      gameVersion: args.gameVersion,
       rulesetId: args.rulesetId,
       rulesetHash: args.rulesetHash,
       contentHash: args.contentHash,
@@ -521,6 +527,8 @@ function assertRoomShape(room: {
   roomId: string;
   hostPeerId: string;
   name: string;
+  gameId: string;
+  gameVersion: number;
   rulesetId: string;
   rulesetHash: string;
   contentHash: string;
@@ -532,6 +540,8 @@ function assertRoomShape(room: {
 }): void {
   assertId(room.roomId, 'roomId');
   assertId(room.hostPeerId, 'hostPeerId');
+  assertId(room.gameId, 'gameId');
+  if (room.gameVersion === 0) throw new SenderError('gameVersion must be positive');
   assertHash(room.rulesetHash, 'rulesetHash');
   assertHash(room.contentHash, 'contentHash');
   clampText(room.name, MAX_NAME_LENGTH, 'name');

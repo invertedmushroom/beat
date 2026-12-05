@@ -1,7 +1,6 @@
 import type { EngineTickTiming, MatchConfigSource, PlayerInput } from '../engine/protocol';
 import { readMatchSetup } from '../games/registry';
-import { hasValidRoomCounters } from '../rooms/roomCounter';
-import type { RoomInfo } from '../rooms/directory';
+import { isRoomInfo, type RoomInfo } from '../rooms/directory';
 import { SNAPSHOT_WIRE_VERSION } from './snapshotBinary';
 
 const MAX_DISPLAY_NAME_LENGTH = 24;
@@ -93,7 +92,7 @@ function isHostMessage(value: unknown): value is HostToClientMessage {
   }
   switch (value.type) {
     case 'welcome':
-      return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfoLike(value.room) && (isRecord(value.setup) || isRecord(value.ruleset)) &&
+      return typeof value.playerId === 'string' && value.playerId.length > 0 && isRoomInfo(value.room) && (isRecord(value.setup) || isRecord(value.ruleset)) &&
         value.snapshotWireVersion === SNAPSHOT_WIRE_VERSION;
     case 'notice':
       return typeof value.message === 'string';
@@ -125,28 +124,6 @@ function isPlayerInput(value: unknown): value is PlayerInput {
     isInputEventArray(value.slotPresses) &&
     isInputEventArray(value.slotReleases) &&
     isFiniteNumber(value.sampledAtMs)
-  );
-}
-
-function isRoomInfoLike(value: unknown): value is RoomInfo {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    typeof value.roomId === 'string' &&
-    typeof value.hostPeerId === 'string' &&
-    typeof value.name === 'string' &&
-    typeof value.rulesetId === 'string' &&
-    typeof value.rulesetHash === 'string' &&
-    typeof value.contentHash === 'string' &&
-    typeof value.mapBundleId === 'string' &&
-    hasValidRoomCounters(value) &&
-    isSafeInteger(value.playerCount) &&
-    isSafeInteger(value.maxPlayers) &&
-    value.transport === 'webrtc' &&
-    (value.status === 'open' || value.status === 'full' || value.status === 'migrating' || value.status === 'closed') &&
-    isFiniteNumber(value.createdAt) &&
-    isFiniteNumber(value.lastHeartbeat)
   );
 }
 

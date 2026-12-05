@@ -1,5 +1,5 @@
 import { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup, createGameClientModule, getGameDescriptor, hashGameSetup, listGameDescriptors, readMatchSetup, resolveSetupTickRate } from './games/registry';
-import type { GameSetup } from './games/types';
+import type { GameDescriptor, GameSetup } from './games/types';
 import { createDefaultRuleset, defaultObjectiveForKind } from './engine/defaultRules';
 import { promotionRoster } from './net/promotionRoster';
 import { EngineClient } from './engine/EngineClient';
@@ -27,7 +27,7 @@ import { HostMigrationCoordinator } from './net/hostMigration';
 import { SnapshotSmoother, type SnapshotSmoothingStats } from './net/snapshotSmoothing';
 import { HostSession, ClientSession, type NetDiagnostics } from './net/webrtc';
 import { CanvasRenderer } from './render/CanvasRenderer';
-import type { RoomInfo } from './rooms/directory';
+import { sameRoomSetup, type RoomInfo } from './rooms/directory';
 import type { DirectoryRuntime } from './rooms/directoryFactory';
 import {
   defaultUiPreferences,
@@ -61,6 +61,7 @@ import {
   type WorkbenchState,
   type WorkbenchTab,
 } from './ui/workbench/state';
+import { bindSettings, settingsHtml } from './ui/settingsView';
 import { workbenchHtml } from './ui/workbench/view';
 import {
   MATCH_KITS,
@@ -148,6 +149,7 @@ export class BeatApp {
   private matchMenu!: HTMLDialogElement;
   private passHostingButton!: HTMLButtonElement;
   private endMatchButton!: HTMLButtonElement;
+  private endMatchDialog!: HTMLDialogElement;
   private resumeMatchButton!: HTMLButtonElement;
   private exitSessionButton!: HTMLButtonElement;
   private matchMenuStatus!: HTMLElement;
@@ -263,6 +265,11 @@ export class BeatApp {
     this.input.start();
     this.unsubscribeInput = this.input.onInput((input) => this.handleInput(input));
     this.unsubscribeRooms = this.directory.subscribeRooms((rooms) => this.renderRooms(rooms));
+    bindSettings(this.menuView, this.uiPreferences, preferences => {
+      this.uiPreferences = preferences;
+      saveUiPreferences(preferences);
+      this.applyUiPreferences();
+    });
     this.gameSelect.addEventListener('change', () => this.syncGameSelection());
     this.syncGameSelection();
     this.hostButton.addEventListener('click', () => void this.launchSelectedGame('host'));
@@ -278,7 +285,10 @@ export class BeatApp {
     this.exitSessionButton.addEventListener('click', () => this.leaveSessionFromMenu());
     this.passHostingButton.addEventListener('click', () => void this.leaveAndPassHosting());
     this.endMatchButton.addEventListener('click', () => {
-      if (this.hostSession && !this.passingHost && window.confirm('End this match and disconnect everyone?')) this.stopActiveMode();
+      if (this.hostSession && !this.passingHost) this.endMatchDialog.showModal();
+    });
+    requireNode('#confirm-end-match').addEventListener('click', () => {
+      if (this.hostSession && !this.passingHost) this.stopActiveMode();
     });
     this.matchMenu.addEventListener('keydown', event => event.stopPropagation());
     this.matchMenu.addEventListener('keyup', event => event.stopPropagation());
@@ -319,7 +329,7 @@ export class BeatApp {
     void this.refreshRulesInspector();
     this.syncFullscreenButton();
     this.showMenu();
-    this.setStatus('idle: local directory ready');
+    this.setStatus(`idle: ${this.directoryRuntime.label}`);
     this.hashLine.textContent = this.directoryRuntime.label;
     this.peerLine.textContent = `peer ${shortHash(this.peerId)}`;
     void this.refreshRoomsNow();
@@ -369,6 +379,7 @@ export class BeatApp {
     this.matchMenu = requireNode<HTMLDialogElement>('#match-menu');
     this.passHostingButton = requireNode<HTMLButtonElement>('#pass-hosting');
     this.endMatchButton = requireNode<HTMLButtonElement>('#end-match');
+    this.endMatchDialog = requireNode<HTMLDialogElement>('#end-match-dialog');
     this.resumeMatchButton = requireNode<HTMLButtonElement>('#resume-match');
     this.exitSessionButton = requireNode<HTMLButtonElement>('#exit-session');
     this.matchMenuStatus = requireNode<HTMLElement>('#match-menu-status');
@@ -410,7 +421,15 @@ export class BeatApp {
   }
 
   private syncGameSelection(): void {
-    const arena = this.gameSelect.value === ARENA_CLASSIC_GAME_ID;
+    const game = getGameDescriptor(this.gameSelect.value);
+    const arena = game.id === ARENA_CLASSIC_GAME_ID;
+    const description = requireNode<HTMLElement>('#game-description');
+    description.textContent = game.description ?? '';
+    description.hidden = !game.description;
+    requireNode<HTMLElement>('#arena-configuration').hidden = !arena;
+    for (const field of this.menuView.querySelectorAll<HTMLElement>('[data-setup-for]')) {
+      field.hidden = field.dataset.setupFor !== this.gameSelect.value;
+    }
     this.workbenchButton.hidden = !arena;
     this.labButton.hidden = !arena;
     this.syncConfigurationSummary();
@@ -421,11 +440,19 @@ export class BeatApp {
     try {
       const game = getGameDescriptor(this.gameSelect.value);
       const setup = game.id === ARENA_CLASSIC_GAME_ID ? this.readArenaSetup()
-        : { gameId: game.id, version: game.version, config: game.createDefaultConfig() };
+        : { gameId: game.id, version: game.version, config: this.readPickerConfig(game) };
       if (setup) await this.launchGame(setup, mode);
     } catch (error) {
       this.setStatus(`Could not start game: ${readError(error)}`);
     }
+  }
+
+  private readPickerConfig(game: GameDescriptor): unknown {
+    if (!game.setupPicker) return game.createDefaultConfig();
+    const select = this.menuView.querySelector<HTMLSelectElement>('[data-setup-for]:not([hidden]) select');
+    const choice = game.setupPicker.choices.find(option => option.id === select?.value);
+    if (!choice) throw new Error(`Choose a valid ${game.setupPicker.label.toLowerCase()}`);
+    return choice.config;
   }
 
   private async launchGame(selected: GameSetup, mode: LaunchMode): Promise<void> {
@@ -492,6 +519,8 @@ export class BeatApp {
       roomId: createId('room'),
       hostPeerId: this.peerId,
       name: this.roomNameInput.value.trim() || `${this.displayName()}'s room`,
+      gameId: setup.gameId,
+      gameVersion: setup.version,
       rulesetId: rules?.id ?? game.id,
       rulesetName: rules?.name ?? game.name,
       rulesetHash, contentHash,
@@ -540,6 +569,10 @@ export class BeatApp {
     if (unavailable) {
       this.log(`join blocked: ${room.name} is unavailable${stale ? ' (stale)' : ''}`);
       this.setStatus(`room unavailable: ${room.name}`);
+      return;
+    }
+    if (!sameRoomSetup(room, liveRoom)) {
+      this.setStatus('The match setup changed. Choose the room again to join.');
       return;
     }
     room = liveRoom;
@@ -1000,6 +1033,7 @@ export class BeatApp {
   private stopActiveMode(): void {
     this.feedback = undefined;
     this.sound.silence();
+    this.endMatchDialog.close();
     this.matchMenu.close();
     this.matchMenuStatus.textContent = '';
     this.passingHost = undefined;
@@ -1115,26 +1149,30 @@ export class BeatApp {
       return;
     }
     const sortedRooms = [...openRooms, ...fullRooms];
+    const games = listGameDescriptors();
     for (const room of sortedRooms) {
-      const row = document.createElement('button');
-      const stale = roomIsStale(room);
-      const joinable = roomHasOpenSlot(room) && !stale;
-      row.className = 'room-row';
-      row.classList.toggle('room-row--full', !joinable);
-      row.classList.toggle('room-row--stale', stale);
-      row.type = 'button';
-      row.disabled = !joinable;
-      const rulesLabel = room.rulesetName ? `${room.rulesetName} (${room.rulesetId})` : room.rulesetId;
-      row.innerHTML = `
-        <span class="room-row__name">${escapeHtml(room.name)}</span>
-        <span class="room-row__meta">${room.playerCount}/${room.maxPlayers}${stale ? ' · stale' : joinable ? '' : ' · full'} · rules ${escapeHtml(rulesLabel)}</span>
-        <span class="room-row__meta room-row__meta--sub">map ${escapeHtml(room.mapBundleId)} · content ${shortHash(room.contentHash)} · rules ${shortHash(room.rulesetHash)}</span>
-      `;
-      if (joinable) {
-        row.addEventListener('click', () => void this.joinRoom(room));
-      }
-      this.roomList.append(row);
+      this.renderRoomRow(room, games.find(game => game.id === room.gameId)?.name ?? room.gameId);
     }
+  }
+
+  private renderRoomRow(room: RoomInfo, gameName: string): void {
+    const row = document.createElement('button');
+    const stale = roomIsStale(room);
+    const joinable = roomHasOpenSlot(room) && !stale;
+    row.className = 'room-row';
+    row.classList.toggle('room-row--full', !joinable);
+    row.classList.toggle('room-row--stale', stale);
+    row.type = 'button';
+    row.disabled = !joinable;
+    row.innerHTML = `
+      <span class="room-row__name">${escapeHtml(room.name)}</span>
+      <span class="room-row__meta">${room.playerCount}/${room.maxPlayers}${stale ? ' · stale' : joinable ? '' : ' · full'} · ${escapeHtml(gameName)} v${room.gameVersion}</span>
+      <span class="room-row__meta room-row__meta--sub">${escapeHtml(roomSetupSummary(room))}</span>
+    `;
+    if (joinable) {
+      row.addEventListener('click', () => void this.joinRoom(room));
+    }
+    this.roomList.append(row);
   }
 
   private displayName(): string {
@@ -1293,10 +1331,6 @@ export class BeatApp {
       if (selection) await this.applyKitSelection(selection);
       return;
     }
-    if (target.dataset.prefField) {
-      this.updatePreferenceFromControl(target);
-      return;
-    }
     if (target.dataset.abilitySelect === 'true') {
       this.workbenchState.selectedAbilityId = target.value;
       this.syncWorkbenchControls();
@@ -1356,12 +1390,7 @@ export class BeatApp {
 
   private syncConfigurationSummary(): void {
     const summary = this.menuView.querySelector<HTMLElement>('#menu-current-rules');
-    if (!summary) return;
-    if (this.gameSelect.value !== ARENA_CLASSIC_GAME_ID) {
-      const game = getGameDescriptor(this.gameSelect.value);
-      summary.textContent = game.description ?? game.name;
-      return;
-    }
+    if (!summary || this.gameSelect.value !== ARENA_CLASSIC_GAME_ID) return;
     const rules = this.editableRuleset;
     const invalid = this.rulesValidationLine.classList.contains('is-error');
     const abilities = rules.loadout.abilityIds.map((id) => rules.abilities.find((entry) => entry.id === id)?.name).join(' / ');
@@ -1417,29 +1446,6 @@ export class BeatApp {
       return;
     }
     await this.commitWorkbenchRules(next, workbenchCommandPath(command, this.workbenchState));
-  }
-
-  private updatePreferenceFromControl(target: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): void {
-    const field = target.dataset.prefField as keyof UiPreferences | undefined;
-    if (!field) {
-      return;
-    }
-    const next = { ...this.uiPreferences };
-    if ((field === 'traceDefaultOpen' || field === 'soundMuted') && target instanceof HTMLInputElement) {
-      next[field] = target.checked;
-    } else if (field === 'skillBarPosition' || field === 'touchHandedness' || field === 'hudDensity') {
-      next[field] = target.value as never;
-    } else {
-      const value = readControlNumber(target);
-      if (value === undefined) {
-        return;
-      }
-      next[field] = value as never;
-    }
-    this.uiPreferences = next;
-    saveUiPreferences(this.uiPreferences);
-    this.applyUiPreferences();
-    this.syncWorkbenchControls();
   }
 
   private async handleLibraryCommand(button: HTMLButtonElement): Promise<void> {
@@ -1618,15 +1624,6 @@ export class BeatApp {
       setControlChecked(this.workbenchView, '#workbench-npc-session', ruleset.npcs.sessionSpawns.some((spawn) => spawn.archetypeId === npc.id));
     }
 
-    setControlValue(this.workbenchView, '#pref-hud-scale', String(this.uiPreferences.hudScale));
-    setControlValue(this.workbenchView, '#pref-skill-position', this.uiPreferences.skillBarPosition);
-    setControlValue(this.workbenchView, '#pref-touch-handedness', this.uiPreferences.touchHandedness);
-    setControlValue(this.workbenchView, '#pref-touch-scale', String(this.uiPreferences.touchScale));
-    setControlValue(this.workbenchView, '#pref-touch-opacity', String(this.uiPreferences.touchOpacity));
-    setControlValue(this.workbenchView, '#pref-sound-volume', String(this.uiPreferences.soundVolume));
-    setControlChecked(this.workbenchView, '#pref-sound-muted', this.uiPreferences.soundMuted);
-    setControlChecked(this.workbenchView, '#pref-trace-open', this.uiPreferences.traceDefaultOpen);
-    setControlValue(this.workbenchView, '#pref-hud-density', this.uiPreferences.hudDensity);
     this.syncConditionalWorkbenchFields(ruleset);
     const invalidDraft = this.rulesValidationLine.classList.contains('is-error');
     for (const input of this.workbenchView.querySelectorAll<HTMLInputElement>('[data-movement-package], [data-mechanic-preset]')) input.disabled = invalidDraft;
@@ -2430,6 +2427,13 @@ function roomIsStale(room: RoomInfo | undefined): boolean {
   return Boolean(room && Date.now() - room.lastHeartbeat > ROOM_STALE_MS);
 }
 
+function roomSetupSummary(room: RoomInfo): string {
+  const content = `content ${shortHash(room.contentHash)}`;
+  if (room.gameId !== ARENA_CLASSIC_GAME_ID) return content;
+  const rules = room.rulesetName ?? room.rulesetId;
+  return `rules ${rules} · map ${room.mapBundleId} · ${content} · rules ${shortHash(room.rulesetHash)}`;
+}
+
 function roomHasOpenSlot(room: RoomInfo): boolean {
   return room.status === 'open' && room.playerCount < room.maxPlayers;
 }
@@ -2442,6 +2446,15 @@ function isUiProfileId(value: string): value is UiProfileId {
   return UI_PROFILE_ID_SET.has(value as UiProfileId);
 }
 
+function setupPickerHtml(game: GameDescriptor): string {
+  const picker = game.setupPicker;
+  if (!picker) return '';
+  const options = picker.choices.map(({ id, label }) => `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`);
+  return `<label class="field" data-setup-for="${escapeHtml(game.id)}" hidden>
+    <span>${escapeHtml(picker.label)}</span><select>${options.join('')}</select>
+  </label>`;
+}
+
 function shellHtml(): string {
   const games = listGameDescriptors();
   return `
@@ -2449,18 +2462,22 @@ function shellHtml(): string {
       <section id="menu-view" class="menu-view">
         <div class="brand">
           <div class="brand__mark"></div>
-          <div>
-            <h1>Beat</h1>
-            <p>PWA hosted arena rooms</p>
-          </div>
+          <h1>Beat</h1>
         </div>
         <div class="menu-grid">
           <section class="menu-section">
-            <h2>Lobby</h2>
+            <h2>Play</h2>
             <label class="field" ${games.length === 1 ? 'hidden' : ''}>
               <span>Game</span>
               <select id="game-select">${games.map(game => `<option value="${escapeHtml(game.id)}">${escapeHtml(game.name)}</option>`).join('')}</select>
             </label>
+            <p id="game-description" class="game-description" hidden></p>
+            ${games.map(setupPickerHtml).join('')}
+            <section id="arena-configuration" class="menu-configuration" aria-label="Current configuration">
+              <h2>Current configuration</h2>
+              <div id="menu-current-rules" class="menu-current-rules"></div>
+              <button id="open-workbench" class="button" type="button">Choose match / experiment</button>
+            </section>
             <label class="field">
               <span>Name</span>
               <input id="display-name" value="Player" autocomplete="off" maxlength="24" />
@@ -2473,15 +2490,11 @@ function shellHtml(): string {
               <button id="host-room" class="button button--primary" type="button">Host</button>
               <button id="solo-room" class="button" type="button">Solo</button>
               <button id="lab-room" class="button" type="button">Lab</button>
-              <button id="menu-fullscreen-toggle" class="button fullscreen-toggle-button" type="button">Fullscreen</button>
-              <button id="open-workbench" class="button button--full" type="button">Choose match / experiment</button>
             </div>
             <div id="menu-status-line" class="menu-status">starting</div>
-            <section class="menu-configuration" aria-label="Current configuration">
-              <h2>Current configuration</h2>
-              <div id="menu-current-rules" class="menu-current-rules"></div>
-            </section>
-            <section class="room-section">
+          </section>
+          <div class="menu-library">
+            <section class="menu-section room-section">
               <div class="room-section__header">
                 <h2>Rooms</h2>
                 <button id="refresh-rooms" class="button room-refresh-button" type="button">Refresh</button>
@@ -2489,8 +2502,7 @@ function shellHtml(): string {
               <div id="room-summary" class="room-summary"></div>
               <div id="room-list" class="room-list"></div>
             </section>
-            ${deviceSessionHtml()}
-            <section class="replay-library" aria-labelledby="replay-heading">
+            <section class="menu-section replay-library" aria-labelledby="replay-heading">
               <h2 id="replay-heading">Replays</h2>
               <div class="button-grid">
                 <button id="watch-replay" class="button" type="button" disabled>Watch last replay</button>
@@ -2500,7 +2512,11 @@ function shellHtml(): string {
               </div>
               <div id="replay-summary" class="room-summary" role="status"></div>
             </section>
-          </section>
+            <section class="menu-section">
+              ${settingsHtml()}
+              ${deviceSessionHtml()}
+            </section>
+          </div>
         </div>
       </section>
 
@@ -2538,6 +2554,13 @@ function shellHtml(): string {
             <button id="end-match" class="button" type="button">End match for everyone</button>
           </div>
           <p id="match-menu-status" role="status"></p>
+        </dialog>
+        <dialog id="end-match-dialog" class="match-menu" aria-labelledby="end-match-title">
+          <h2 id="end-match-title">End the match for everyone?</h2>
+          <form method="dialog" class="match-menu__actions">
+            <button type="submit" class="button" autofocus>Cancel</button>
+            <button id="confirm-end-match" type="button" class="button button--danger">End match</button>
+          </form>
         </dialog>
         <div id="replay-live-status" class="replay-live-status" role="status"></div>
         <section id="replay-controls" class="replay-controls" aria-label="Replay controls" hidden>
@@ -2633,11 +2656,6 @@ function blurActiveElement(): void {
   if (document.activeElement instanceof HTMLElement) {
     document.activeElement.blur();
   }
-}
-
-function readControlNumber(target: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): number | undefined {
-  const value = Number(target.value);
-  return Number.isFinite(value) ? value : undefined;
 }
 
 function shouldPreferEditPath(diagnosticPath: string): boolean {

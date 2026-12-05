@@ -30,6 +30,8 @@ export const HostedRoom = __t.object("HostedRoom", {
   freezeTick: __t.u32(),
   migratingSince: __t.timestamp(),
   departedHostPeerId: __t.string(),
+  gameId: __t.string(),
+  gameVersion: __t.u32(),
 });
 export type HostedRoom = __Infer<typeof HostedRoom>;
 

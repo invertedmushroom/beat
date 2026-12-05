@@ -39,8 +39,8 @@ test('solo and host launch the selected module while preserving the Arena draft'
   await client.getByRole('button', { name: 'Leave room' }).click();
   await expect.poll(activeGame).toBe('rng-probe');
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'End match for everyone' }).click();
+  await page.getByRole('button', { name: 'End match', exact: true }).click();
   await game.selectOption('arena-classic');
   await page.getByRole('button', { name: 'Solo', exact: true }).click();
   await expect(page.locator('#rules-json')).toBeVisible();

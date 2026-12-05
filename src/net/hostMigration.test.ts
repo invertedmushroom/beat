@@ -36,6 +36,7 @@ function makeRoom(overrides: Partial<RoomInfo> = {}): RoomInfo {
     roomId: 'room-1',
     hostPeerId: 'host-1',
     name: 'Arena',
+    gameId: 'arena-classic', gameVersion: 1,
     rulesetId: 'default',
     rulesetHash: 'rh',
     contentHash: 'ch',

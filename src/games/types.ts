@@ -69,6 +69,11 @@ export interface GameDescriptor<TConfig = unknown> {
   readonly maxPlayers: number;
   readonly worldBounds: WorldBounds;
   readonly camera: GameCameraSpec;
+  /** Optional complete setups for the lobby. The first choice is the default. */
+  readonly setupPicker?: {
+    readonly label: string;
+    readonly choices: ReadonlyArray<{ id: string; label: string; config: TConfig }>;
+  };
   createDefaultConfig(): TConfig;
   validateConfig(raw: unknown): TConfig;
   isSnapshotState?(snapshot: Pick<EngineSnapshot, 'tick' | 'match' | 'players' | 'gameState'>): boolean;

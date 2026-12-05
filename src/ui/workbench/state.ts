@@ -7,7 +7,6 @@ export type WorkbenchTab =
   | 'abilities'
   | 'mechanics'
   | 'npcs'
-  | 'preferences'
   | 'advanced';
 
 export type WorkbenchEditorState = {
@@ -44,7 +43,6 @@ export const WORKBENCH_TABS: Array<{ id: WorkbenchTab; label: string }> = [
   { id: 'abilities', label: 'Abilities' },
   { id: 'mechanics', label: 'Mechanics' },
   { id: 'npcs', label: 'NPCs' },
-  { id: 'preferences', label: 'Preferences' },
   { id: 'advanced', label: 'Advanced JSON' },
 ];
 

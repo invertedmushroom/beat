@@ -105,7 +105,7 @@ Start-of-plan status:
 * **M4b is playable as a three-stage crossing.** Either rider can take the party through a lit beacon. Bellows Gallery (124 m) uses a spring pad and a one-way switch gallery. Counterweight Works (148 m) uses spring-driven presses whose contact forces can send a rider back to their last checkpoint. Platformer v2 uses a fixed 148 × 22 m coordinate range for the whole match. V1 recordings retain the original Floodgate layout and coordinate range.
 * The [multi-stage handoff test](../tests/platformer.spec.ts) passes hosting after the gallery switch opens and checks the successor's checkpoint and position. It imports the successor's replay into a fresh browser and seeks to the Floodgate and Bellows signs. Run the live cases with `BEAT_TEST_STDB_HANDOFF=1` and an isolated SpacetimeDB directory.
 
-M5 is next. Both shipped games provide live feedback cues through their client modules.
+M2 supplies live feedback cues through both shipped client modules. M5 adds built-in starting-level selection, shared Settings and a game/version/hash check on every join. M6 remains optional.
 
 ---
 

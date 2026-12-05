@@ -9,7 +9,7 @@ export function workbenchHtml(): string {
       <section id="workbench-view" class="workbench-view" hidden>
         <header class="workbench-header">
           <div>
-            <h1>Workbench</h1>
+            <h1>Arena Classic Workbench</h1>
             <div id="rules-hash-line" class="rules-hash">rules hash</div>
             <div id="rules-validation-line" class="rules-validation" role="status" aria-live="polite">validating</div>
           </div>
@@ -31,7 +31,6 @@ export function workbenchHtml(): string {
             ${abilitiesPanelHtml()}
             ${mechanicsPanelHtml()}
             ${npcsPanelHtml()}
-            ${preferencesPanelHtml()}
             ${advancedPanelHtml()}
           </div>
           <aside class="rules-panel workbench-inspector-panel">
@@ -123,26 +122,6 @@ function npcsPanelHtml(): string {
               <div class="workbench-grid">
                 <label class="field"><span>Edit NPC</span><select id="workbench-npc-select" data-npc-select="true"></select></label>
                 ${fieldsHtml('npcs')}
-              </div>
-    `,
-  );
-}
-
-function preferencesPanelHtml(): string {
-  return panelHtml(
-    'preferences',
-    'Local Preferences',
-    `
-              <div class="workbench-grid">
-                <label class="field"><span>Game volume</span><input id="pref-sound-volume" data-pref-field="soundVolume" type="range" min="0" max="1" step="0.05" /></label>
-                <label class="field field--inline"><input id="pref-sound-muted" data-pref-field="soundMuted" type="checkbox" /><span>Mute game audio</span></label>
-                <label class="field"><span>HUD scale</span><input id="pref-hud-scale" data-pref-field="hudScale" type="number" min="0.75" max="1.35" step="0.05" /></label>
-                <label class="field"><span>HUD density</span><select id="pref-hud-density" data-pref-field="hudDensity"><option value="detailed">Detailed</option><option value="compact">Compact</option></select></label>
-                <label class="field"><span>Skill bar</span><select id="pref-skill-position" data-pref-field="skillBarPosition"><option value="bottom">Bottom</option><option value="left">Left</option><option value="right">Right</option></select></label>
-                <label class="field"><span>Touch layout</span><select id="pref-touch-handedness" data-pref-field="touchHandedness"><option value="right">Right handed</option><option value="left">Left handed</option></select></label>
-                <label class="field"><span>Touch scale</span><input id="pref-touch-scale" data-pref-field="touchScale" type="number" min="0.75" max="1.35" step="0.05" /></label>
-                <label class="field"><span>Touch opacity</span><input id="pref-touch-opacity" data-pref-field="touchOpacity" type="number" min="0.25" max="1" step="0.05" /></label>
-                <label class="field field--inline"><input id="pref-trace-open" data-pref-field="traceDefaultOpen" type="checkbox" /><span>Open trace by default</span></label>
               </div>
     `,
   );

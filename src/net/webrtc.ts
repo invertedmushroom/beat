@@ -5,7 +5,7 @@ import type { EngineClient } from '../engine/EngineClient';
 import { hashRuleset } from '../engine/rulesHash';
 import type { EngineSnapshot, EngineTickTiming, MatchConfigSource, PlayerInput, Ruleset } from '../engine/protocol';
 import { readRoomCounter, wireRoomCounter, type RoomCounter } from '../rooms/roomCounter';
-import type { RoomDirectory, RoomInfo, RoomSignal } from '../rooms/directory';
+import { sameRoomSetup, type RoomDirectory, type RoomInfo, type RoomSignal } from '../rooms/directory';
 import { createId } from '../utils/ids';
 import { SNAPSHOT_WIRE_VERSION } from './snapshotBinary';
 import { decodeClientMessage, decodeHostMessage, encodeMessage, type ClientToHostMessage } from './messages';
@@ -274,6 +274,8 @@ export class HostSession {
   private currentRoomInfo(): RoomInfo {
     return {
       ...this.options.room,
+      gameId: this.setup.gameId,
+      gameVersion: this.setup.version,
       contentHash: this.contentHash,
       playerCount: this.currentPlayerCount,
       status: this.currentPlayerCount >= this.options.room.maxPlayers ? 'full' : 'open',
@@ -692,6 +694,7 @@ export class ClientSession {
   private hostSilenceHandle?: number;
   private statsHandle?: number;
   private currentRoom?: RoomInfo;
+  private advertisedRoom?: RoomInfo;
   private sessionId = createId('session');
   private readonly pendingIce: RTCIceCandidateInit[] = [];
   private readonly pendingInputQueue = new PendingInputQueue();
@@ -774,6 +777,7 @@ export class ClientSession {
     this.sawRoomInDirectory = options.preserveSnapshotState ? this.sawRoomInDirectory : false;
     this.roomMissingSince = undefined;
     if (!options.preserveSnapshotState) {
+      this.advertisedRoom = room;
       this.receivedFirstSnapshot = false;
       this.firstSnapshotDeadline = this.lastHostMessageAt + CLIENT_CONNECT_TIMEOUT_MS;
     }
@@ -1039,10 +1043,10 @@ export class ClientSession {
     const channel = this.controlChannel;
     const setup = message.setup ?? createArenaClassicSetup(message.ruleset);
     try {
-      const expectedContent = message.setup ? await hashGameSetup(setup) : message.ruleset.contentHash;
+      const expectedContent = await hashGameSetup(setup);
       const expectedRules = message.setup ? undefined : await hashRuleset(message.ruleset);
       if (channel !== this.controlChannel || this.disconnected) return;
-      if (!matchesAdvertisement(this.currentRoom, message.room, expectedContent, expectedRules)) {
+      if (!matchesAdvertisement(this.advertisedRoom, message.room, setup, expectedContent, expectedRules)) {
         throw new Error('Match setup differs from the advertised room');
       }
     } catch (error) {
@@ -1315,8 +1319,9 @@ export class ClientSession {
   }
 }
 
-function matchesAdvertisement(room: RoomInfo | undefined, welcome: RoomInfo, contentHash: string, rulesHash?: string): boolean {
-  return room?.roomId === welcome.roomId && room.contentHash === contentHash && welcome.contentHash === contentHash &&
+function matchesAdvertisement(room: RoomInfo | undefined, welcome: RoomInfo, setup: GameSetup, contentHash: string, rulesHash?: string): boolean {
+  if (!room || room.roomId !== welcome.roomId) return false;
+  return sameRoomSetup(room, welcome) && sameRoomSetup(welcome, { gameId: setup.gameId, gameVersion: setup.version, contentHash }) &&
     (rulesHash === undefined || (room.rulesetHash === rulesHash && welcome.rulesetHash === rulesHash));
 }
 

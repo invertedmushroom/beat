@@ -72,12 +72,14 @@ The Menu
 
 | Setting | Where | What it affects | Notes |
 | --- | --- | --- | --- |
+| `Game` | Lobby picker | Selects the game for Solo or Host | Floodgate Ferry also offers a starting level. Arena Classic opens its rules editor through **Choose match / experiment**. |
+| `Settings` | Lobby | Changes local sound, HUD and touch preferences | Applies across games on this device. |
 | `Name` | Lobby input | Your local display name | UI max length is 24 characters. Used for your local player and sent in join requests. |
 | `Room` | Lobby input | Hosted room title in the room list | UI max length is 36 characters. If blank, hosting falls back to `"<Name>'s room"`. |
-| `Host` | Lobby button | Starts a multiplayer room with the current Rules JSON | The room is advertised through the configured directory and runs over WebRTC. |
-| `Solo` | Lobby button | Starts a local single-player session with the current Rules JSON | Does not advertise a room. Uses `sessionSpawns`, not `labSpawns`. |
+| `Host` | Lobby button | Hosts the selected game setup | The room is advertised through the configured directory and runs over WebRTC. |
+| `Solo` | Lobby button | Starts a local session with the selected game setup | Arena Classic uses `sessionSpawns`. |
 | `Lab` | Lobby button | Starts the local authoring/test harness with the current Rules JSON | Uses `labSpawns`, exposes trace/debug controls, and lets you spawn configured NPC archetypes. |
-| Room row click | Rooms list | Joins the selected hosted room | On join, the client receives the host's ruleset. Your local JSON does not override the host. |
+| Room row click | Rooms list | Joins the selected hosted room | The client verifies the host's game, version and setup hash before accepting snapshots. |
 | `Apply` | Rules editor | Re-parse and validate the Rules JSON | Invalid JSON or invalid rule values block start. |
 | `Copy` | Rules editor | Normalizes and copies the current Rules JSON | Good for exporting a clean, validated version. |
 | `Reset` | Rules editor | Resets to the current default preset | The default preset is created by `createDefaultRuleset()`. |
@@ -92,9 +94,10 @@ When you press `Host`, the app builds a `RoomInfo` record. Only some of its fiel
 | `roomId` | Generated at host start | No | Runtime ID. |
 | `hostPeerId` | Generated for the local peer | No | Runtime peer ID. |
 | `name` | Lobby `Room` input | Yes | Falls back to `"<Name>'s room"` if the field is blank. |
+| `gameId`, `gameVersion` | Registered game descriptor | No | Identifies the version required to join. |
 | `rulesetId` | `rules.id` | Yes | Good for human-readable preset naming/versioning. |
-| `rulesetHash` | Calculated from the validated ruleset | No | Auto-derived. Shown in the UI in short form. |
-| `contentHash` | `rules.contentHash` | Yes | Host advertises it exactly as written in the rules. |
+| `rulesetHash` | Arena rules fingerprint | No | Other games use the setup hash. |
+| `contentHash` | Hash of the validated `{ gameId, version, config }` | No | Includes the selected starting level or complete Arena rules. |
 | `mapBundleId` | `rules.mapBundleId` | Yes | Host advertises it exactly as written in the rules. |
 | `playerCount` | Runtime | No | Starts at `1` for the host and changes as peers join/leave. |
 | `maxPlayers` | `rules.maxPlayers` | Yes | Room capacity comes directly from the ruleset. |

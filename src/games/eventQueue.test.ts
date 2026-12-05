@@ -201,7 +201,7 @@ describe('Milestone M3: Rapier EventQueue, PRNG handoff, and GameModule seam', (
 
     // Welcome control message validates explicit setup and rejects unknown games.
     const room = {
-      roomId: 'r1', hostPeerId: 'h1', name: 'Arena', rulesetId: rules.id, rulesetHash: 'rh', contentHash: hashA,
+      roomId: 'r1', hostPeerId: 'h1', name: 'Arena', gameId: setup.gameId, gameVersion: setup.version, rulesetId: rules.id, rulesetHash: 'rh', contentHash: hashA,
       mapBundleId: rules.mapBundleId, playerCount: 1, maxPlayers: 4, transport: 'webrtc' as const, status: 'open' as const,
       createdAt: 1, lastHeartbeat: 1,
     };
@@ -250,7 +250,7 @@ describe('Milestone M3: Rapier EventQueue, PRNG handoff, and GameModule seam', (
       () => ({ id, version: 1, camera: { mode: 'fit-world' }, worldBounds: bounds, render() {} }));
     const setup = resolveGameSetup({ gameId: id, version: 1, config });
     const welcome = encodeMessage({ type: 'welcome', setup, playerId: 'p1', snapshotWireVersion: SNAPSHOT_WIRE_VERSION,
-      room: { roomId: 'r1', hostPeerId: 'h1', name: 'Bridge', rulesetId: id, rulesetHash: '', contentHash: 'hash',
+      room: { roomId: 'r1', hostPeerId: 'h1', name: 'Bridge', gameId: id, gameVersion: 1, rulesetId: id, rulesetHash: '', contentHash: 'hash',
         mapBundleId: 'bridge', playerCount: 1, maxPlayers: 4, transport: 'webrtc', status: 'open', createdAt: 1, lastHeartbeat: 1 } });
     expect(JSON.parse(welcome)).not.toHaveProperty('ruleset');
     expect(decodeHostMessage(welcome)).toMatchObject({ type: 'welcome', setup });

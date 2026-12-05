@@ -12,6 +12,8 @@ Table names and reducer names are shown here using the module's snake_case schem
 - `host_identity: Identity`
 - `host_peer_id: String`
 - `name: String`
+- `game_id: String`
+- `game_version: u32`
 - `ruleset_id: String`
 - `ruleset_hash: String`
 - `content_hash: String`
@@ -92,7 +94,7 @@ Those env vars only configure the directory and signaling mailbox. They do not p
 - The host identity owns room metadata.
 - `request_join_hosted_room` rejects new join attempts when the room is already full.
 - Signal reducers verify that the sender identity owns the source peer id, or owns the host peer id for the room.
-- Room listings include `ruleset_hash` and `content_hash` so clients can decide whether to trust the host before opening a peer connection.
+- All three directories carry `gameId`, `gameVersion` and `contentHash` in `RoomInfo`. An HTTP service must preserve those fields in its listings and SSE updates. After connecting over WebRTC, the client validates the welcome setup and checks all three fields before accepting gameplay.
 - STDB does not store live snapshots or full rules JSON; WebRTC data channels carry host rules, inputs, and snapshots.
 - STDB carries SDP/ICE signaling only; it does not relay gameplay traffic. Network traversal still depends on the configured ICE servers.
 - Signaling payloads should never contain gameplay secrets. They are short-lived SDP/ICE messages. A private `hosted_room_sweep` schedule prunes expired rooms, pending joins, orphan peers, and signals without a browser. `prune_hosted_rooms` remains available for refreshes. See [networking.md](networking.md#room-lifecycle) for lease and expiry semantics.

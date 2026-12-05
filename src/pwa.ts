@@ -34,6 +34,7 @@ export function deviceSessionHtml(): string {
     <h2 id="device-heading">App &amp; device</h2>
     <p id="device-context" class="room-summary"></p>
     <div class="button-grid">
+      <button id="menu-fullscreen-toggle" class="button fullscreen-toggle-button" type="button">Fullscreen</button>
       <button id="pwa-install" class="button" type="button">Install via browser</button>
       <button class="button" type="button" data-wake-lock aria-pressed="false">Keep screen awake</button>
       <button id="pwa-update" class="button button--primary" type="button" hidden>Apply update</button>
