@@ -17,6 +17,7 @@ import PassHostingAndLeaveReducer from "../pass_hosting_and_leave_reducer";
 import PruneHostedRoomsReducer from "../prune_hosted_rooms_reducer";
 import ReportPeerTelemetryReducer from "../report_peer_telemetry_reducer";
 import RequestJoinHostedRoomReducer from "../request_join_hosted_room_reducer";
+import SendHostedRoomChatReducer from "../send_hosted_room_chat_reducer";
 import SendHostedRoomSignalReducer from "../send_hosted_room_signal_reducer";
 
 export type AcceptJoinHostedRoomParams = __Infer<typeof AcceptJoinHostedRoomReducer>;
@@ -30,5 +31,6 @@ export type PassHostingAndLeaveParams = __Infer<typeof PassHostingAndLeaveReduce
 export type PruneHostedRoomsParams = __Infer<typeof PruneHostedRoomsReducer>;
 export type ReportPeerTelemetryParams = __Infer<typeof ReportPeerTelemetryReducer>;
 export type RequestJoinHostedRoomParams = __Infer<typeof RequestJoinHostedRoomReducer>;
+export type SendHostedRoomChatParams = __Infer<typeof SendHostedRoomChatReducer>;
 export type SendHostedRoomSignalParams = __Infer<typeof SendHostedRoomSignalReducer>;
 

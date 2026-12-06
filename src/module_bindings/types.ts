@@ -10,6 +10,14 @@ import {
   type Infer as __Infer,
 } from "spacetimedb";
 
+export const ChatRateLimit = __t.object("ChatRateLimit", {
+  senderKey: __t.string(),
+  tokensMilli: __t.u32(),
+  updatedAtMs: __t.u64(),
+  mutedUntilMs: __t.u64(),
+});
+export type ChatRateLimit = __Infer<typeof ChatRateLimit>;
+
 export const HostedRoom = __t.object("HostedRoom", {
   roomId: __t.string(),
   hostIdentity: __t.identity(),
@@ -30,10 +38,21 @@ export const HostedRoom = __t.object("HostedRoom", {
   freezeTick: __t.u32(),
   migratingSince: __t.timestamp(),
   departedHostPeerId: __t.string(),
+  hostDisplayName: __t.string(),
   gameId: __t.string(),
   gameVersion: __t.u32(),
 });
 export type HostedRoom = __Infer<typeof HostedRoom>;
+
+export const HostedRoomChat = __t.object("HostedRoomChat", {
+  messageId: __t.string(),
+  roomId: __t.string(),
+  fromPeerId: __t.string(),
+  displayName: __t.string(),
+  text: __t.string(),
+  sentAt: __t.timestamp(),
+});
+export type HostedRoomChat = __Infer<typeof HostedRoomChat>;
 
 export const HostedRoomPeer = __t.object("HostedRoomPeer", {
   membershipId: __t.string(),

@@ -1,7 +1,8 @@
 import { DbConnection, tables, type SubscriptionHandle } from '../module_bindings';
-import type { HostedRoom, HostedRoomPeer, HostedRoomSignal } from '../module_bindings/types';
+import type { HostedRoom, HostedRoomChat, HostedRoomPeer, HostedRoomSignal } from '../module_bindings/types';
 import { isRoomInfo } from './directory';
-import type { PeerTelemetry, RoomDirectory, RoomInfo, RoomPeerCandidate, RoomSignal, RoomStatus, SignalKind } from './directory';
+import type { PeerTelemetry, RoomChatMessage, RoomDirectory, RoomInfo, RoomPeerCandidate, RoomSignal, RoomStatus, SignalKind } from './directory';
+import { createId } from '../utils/ids';
 
 import { readRoomCounter, wireRoomCounter, type RoomCounter } from './roomCounter';
 
@@ -21,9 +22,12 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
   private readonly peersByRoom = new Map<string, Map<string, RoomPeerCandidate>>();
   private readonly signalListeners = new Map<string, Set<(signal: RoomSignal) => void>>();
   private readonly signalSubscriptions = new Map<string, SubscriptionHandle>();
+  private readonly chatListeners = new Map<string, Set<(message: RoomChatMessage) => void>>();
+  private readonly chatSubscriptions = new Map<string, SubscriptionHandle>();
   private readonly hostedRooms = new Map<string, RoomInfo>();
   private readonly rooms = new Map<string, RoomInfo>();
   private readonly seenSignals = new Set<string>();
+  private readonly seenChatMessages = new Set<string>();
   private ready: Promise<DbConnection>;
   private connection?: DbConnection;
   private connectionActive = false;
@@ -68,6 +72,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     await connection.reducers.createHostedRoom({
       roomId: room.roomId,
       hostPeerId: room.hostPeerId,
+      hostDisplayName: room.hostDisplayName?.trim() || 'Host',
       name: room.name,
       gameId: room.gameId,
       gameVersion: room.gameVersion,
@@ -192,6 +197,41 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     );
   }
 
+  async sendChat(roomId: string, peerId: string, _displayName: string, text: string): Promise<void> {
+    if (!this.connectionActive) {
+      throw new Error('Chat directory disconnected');
+    }
+    const messageId = createId('chat');
+    // Never auto-retry on disconnect / UnknownCallResultError to avoid duplicate messages.
+    await this.withConnection((connection) =>
+      connection.reducers.sendHostedRoomChat({
+        messageId,
+        roomId,
+        peerId,
+        text,
+      }),
+    );
+  }
+
+  subscribeChat(roomId: string, listener: (message: RoomChatMessage) => void): () => void {
+    const listeners = this.chatListeners.get(roomId) ?? new Set<(message: RoomChatMessage) => void>();
+    listeners.add(listener);
+    this.chatListeners.set(roomId, listeners);
+    void this.ensureChatSubscription(roomId);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size > 0) {
+        return;
+      }
+      this.chatListeners.delete(roomId);
+      const subscription = this.chatSubscriptions.get(roomId);
+      if (subscription && !subscription.isEnded()) {
+        subscription.unsubscribe();
+      }
+      this.chatSubscriptions.delete(roomId);
+    };
+  }
+
   async sendSignal(signal: RoomSignal): Promise<void> {
     await this.withConnection(async (connection) => {
       if (signal.kind === 'answer') {
@@ -249,6 +289,11 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         subscription.unsubscribe();
       }
     }
+    for (const subscription of this.chatSubscriptions.values()) {
+      if (!subscription.isEnded()) {
+        subscription.unsubscribe();
+      }
+    }
     if (this.roomSubscription && !this.roomSubscription.isEnded()) {
       this.roomSubscription.unsubscribe();
     }
@@ -259,6 +304,8 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     this.peersByRoom.clear();
     this.signalListeners.clear();
     this.signalSubscriptions.clear();
+    this.chatListeners.clear();
+    this.chatSubscriptions.clear();
   }
 
   private connect(): Promise<DbConnection> {
@@ -282,6 +329,7 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         this.installRoomCallbacks(connection);
         this.installPeerCallbacks(connection);
         this.installSignalCallbacks(connection);
+        this.installChatCallbacks(connection);
         this.roomSubscription = connection
           .subscriptionBuilder()
           .onApplied(() => this.emitRoomsFromCache())
@@ -292,6 +340,9 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
         }
         for (const peerId of this.signalListeners.keys()) {
           void this.ensureSignalSubscription(peerId);
+        }
+        for (const roomId of this.chatListeners.keys()) {
+          void this.ensureChatSubscription(roomId);
         }
         void connection.reducers.pruneHostedRooms({});
         void this.reAdvertiseHostedRooms(connection);
@@ -315,6 +366,12 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
           }
         }
         this.peerSubscriptions.clear();
+        for (const subscription of this.chatSubscriptions.values()) {
+          if (!subscription.isEnded()) {
+            subscription.unsubscribe();
+          }
+        }
+        this.chatSubscriptions.clear();
         if (this.roomSubscription && !this.roomSubscription.isEnded()) {
           this.roomSubscription.unsubscribe();
         }
@@ -386,6 +443,27 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
     connection.db.hostedRoomSignal.onInsert((_ctx, row) => {
       this.dispatchSignalRow(row);
     });
+  }
+
+  private installChatCallbacks(connection: DbConnection): void {
+    connection.db.hostedRoomChat.onInsert((_ctx, row) => {
+      this.dispatchChatRow(row);
+    });
+  }
+
+  private async ensureChatSubscription(roomId: string): Promise<void> {
+    if (this.chatSubscriptions.has(roomId)) {
+      return;
+    }
+    const connection = await this.ready;
+    if (this.destroyed || this.chatSubscriptions.has(roomId) || !this.chatListeners.has(roomId)) {
+      return;
+    }
+    const subscription = connection
+      .subscriptionBuilder()
+      .onError((ctx) => console.warn(`Chat subscription failed for ${roomId}`, ctx.event))
+      .subscribe(tables.hostedRoomChat.where((row) => row.roomId.eq(roomId)));
+    this.chatSubscriptions.set(roomId, subscription);
   }
 
   private async ensurePeerSubscription(roomId: string): Promise<void> {
@@ -520,12 +598,38 @@ export class SpacetimeRoomDirectory implements RoomDirectory {
       listener(signal);
     }
   }
+  private dispatchChatRow(row: HostedRoomChat): void {
+    if (this.seenChatMessages.has(row.messageId)) {
+      return;
+    }
+    const listeners = this.chatListeners.get(row.roomId);
+    if (!listeners) {
+      return;
+    }
+    this.seenChatMessages.add(row.messageId);
+    if (this.seenChatMessages.size > 500) {
+      const oldest = this.seenChatMessages.values().next().value;
+      if (oldest !== undefined) this.seenChatMessages.delete(oldest);
+    }
+    const message: RoomChatMessage = {
+      messageId: row.messageId,
+      roomId: row.roomId,
+      fromPeerId: row.fromPeerId,
+      displayName: row.displayName,
+      text: row.text,
+      sentAtMs: Number(row.sentAt.toMillis()),
+    };
+    for (const listener of listeners) {
+      listener(message);
+    }
+  }
 }
 
 export function toRoomInfo(row: HostedRoom): RoomInfo {
   return {
     roomId: row.roomId,
     hostPeerId: row.hostPeerId,
+    hostDisplayName: row.hostDisplayName?.trim() || undefined,
     departedHostPeerId: row.departedHostPeerId.trim() || undefined,
     name: row.name,
     gameId: row.gameId,

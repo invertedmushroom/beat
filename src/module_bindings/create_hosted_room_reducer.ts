@@ -13,6 +13,7 @@ import {
 export default {
   roomId: __t.string(),
   hostPeerId: __t.string(),
+  hostDisplayName: __t.string(),
   name: __t.string(),
   gameId: __t.string(),
   gameVersion: __t.u32(),

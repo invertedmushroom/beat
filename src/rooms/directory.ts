@@ -5,6 +5,7 @@ export type RoomStatus = 'open' | 'full' | 'migrating' | 'closed';
 export type RoomInfo = {
   roomId: string;
   hostPeerId: string;
+  hostDisplayName?: string;
   name: string;
   gameId: string;
   gameVersion: number;
@@ -82,6 +83,15 @@ export type RoomSignal = {
   createdAt: number;
 };
 
+export type RoomChatMessage = {
+  messageId: string;
+  roomId: string;
+  fromPeerId: string;
+  displayName: string;
+  text: string;
+  sentAtMs: number;
+};
+
 export type RoomDirectory = {
   advertiseRoom(room: RoomInfo): void | Promise<void>;
   heartbeatRoom?(roomId: string, playerCount: number, status: RoomStatus, fencingToken: RoomCounter, currentTick: number): void | Promise<void>;
@@ -95,6 +105,8 @@ export type RoomDirectory = {
   initiateHostMigration?(roomId: string, finalTick: number, fencingToken?: RoomCounter, intent?: 'leave'): void | Promise<void>;
   claimHostAuthority?(roomId: string, newHostPeerId: string, expectedEpoch: RoomCounter): void | Promise<void>;
   leaveRoom?(roomId: string, peerId: string): void | Promise<void>;
+  sendChat?(roomId: string, peerId: string, displayName: string, text: string): void | Promise<void>;
+  subscribeChat?(roomId: string, listener: (message: RoomChatMessage) => void): () => void;
   sendSignal(signal: RoomSignal): void | Promise<void>;
   subscribeSignals(peerId: string, listener: (signal: RoomSignal) => void): () => void;
   destroy(): void;

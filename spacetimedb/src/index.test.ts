@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const sdk = vi.hoisted(() => ({ scheduled: [] as Array<() => (ctx: unknown) => void>, connected: [] as Array<(ctx: unknown) => void> }));
+const sdk = vi.hoisted(() => ({
+  scheduled: [] as Array<() => (ctx: unknown) => void>,
+  connected: [] as Array<(ctx: unknown) => void>,
+  rlsFilters: [] as string[],
+}));
 vi.mock('spacetimedb/server', () => {
   const column = new Proxy({}, { get: () => () => column });
   return {
@@ -14,6 +18,9 @@ vi.mock('spacetimedb/server', () => {
       schemaType: {},
       init: (callback: (ctx: unknown) => void) => callback,
       clientConnected: (callback: (ctx: unknown) => void) => { sdk.connected.push(callback); return callback; },
+      clientVisibilityFilter: {
+        sql: (filter: string) => { sdk.rlsFilters.push(filter); return filter; },
+      },
       reducer: (...args: unknown[]) => {
         const callback = args[args.length - 1] as (ctx: unknown) => void;
         return callback;
@@ -26,28 +33,34 @@ import * as directory from './index';
 const timestamp = (ms: number) => ({ toMillis: () => BigInt(ms) });
 const identity = (id: string) => ({
   id,
+  toHexString: () => id,
   isEqual(other: { id: string }) {
     return other.id === id;
   },
 });
 
-type Row = { roomId: string; [key: string]: unknown };
+type Row = { roomId?: string; [key: string]: unknown };
 
 function context(senderId = 'host-id', nowMs = 20_000) {
   const rooms = new Map<string, Row>([
-    ['stale', { roomId: 'stale', hostIdentity: identity('stale-host'), hostPeerId: 'stale-host-peer', status: 'open', epoch: 1n, fencingToken: 1n, freezeTick: 0, migratingSince: timestamp(1), lastHeartbeat: timestamp(1), playerCount: 1, maxPlayers: 4 }],
-    ['live', { roomId: 'live', hostIdentity: identity('host-id'), hostPeerId: 'host-peer', status: 'open', epoch: 1n, fencingToken: 1n, freezeTick: 0, migratingSince: timestamp(20_000), lastHeartbeat: timestamp(20_000), playerCount: 2, maxPlayers: 4 }],
+    ['stale', { roomId: 'stale', hostIdentity: identity('stale-host'), hostPeerId: 'stale-host-peer', hostDisplayName: 'StaleHost', status: 'open', epoch: 1n, fencingToken: 1n, freezeTick: 0, migratingSince: timestamp(1), lastHeartbeat: timestamp(1), playerCount: 1, maxPlayers: 4 }],
+    ['live', { roomId: 'live', hostIdentity: identity('host-id'), hostPeerId: 'host-peer', hostDisplayName: 'Captain', status: 'open', epoch: 1n, fencingToken: 1n, freezeTick: 0, migratingSince: timestamp(20_000), lastHeartbeat: timestamp(20_000), playerCount: 2, maxPlayers: 4 }],
   ]);
   const peers = new Map<string, Row>([
-    ['stale-peer', { membershipId: 'stale-peer', roomId: 'stale', peerIdentity: identity('stale-p'), peerId: 'stale-p', state: 'accepted', updatedAt: timestamp(1) }],
-    ['live:peer-1', { membershipId: 'live:peer-1', roomId: 'live', peerIdentity: identity('peer-1-id'), peerId: 'peer-1', state: 'accepted', highestAckedTick: 50, meanRttMs: 25, isMobile: false, batteryLevelPct: 100, workerActive: true, joinedAt: timestamp(10_000), updatedAt: timestamp(19_500) }],
-    ['orphan', { membershipId: 'orphan', roomId: 'missing', peerIdentity: identity('orphan-p'), peerId: 'orphan-p', state: 'accepted', updatedAt: timestamp(1) }],
-    ['old-request', { membershipId: 'old-request', roomId: 'live', peerIdentity: identity('old-p'), peerId: 'old-p', state: 'pending', updatedAt: timestamp(-100_000) }],
-    ['recent-request', { membershipId: 'recent-request', roomId: 'live', peerIdentity: identity('recent-p'), peerId: 'recent-p', state: 'pending', updatedAt: timestamp(19_000) }],
+    ['stale-peer', { membershipId: 'stale-peer', roomId: 'stale', peerIdentity: identity('stale-p'), peerId: 'stale-p', displayName: 'StalePeer', state: 'accepted', updatedAt: timestamp(1) }],
+    ['live:peer-1', { membershipId: 'live:peer-1', roomId: 'live', peerIdentity: identity('peer-1-id'), peerId: 'peer-1', displayName: 'Scout', state: 'accepted', highestAckedTick: 50, meanRttMs: 25, isMobile: false, batteryLevelPct: 100, workerActive: true, joinedAt: timestamp(10_000), updatedAt: timestamp(19_500) }],
+    ['orphan', { membershipId: 'orphan', roomId: 'missing', peerIdentity: identity('orphan-p'), peerId: 'orphan-p', displayName: 'Orphan', state: 'accepted', updatedAt: timestamp(1) }],
+    ['old-request', { membershipId: 'old-request', roomId: 'live', peerIdentity: identity('old-p'), peerId: 'old-p', displayName: 'OldPending', state: 'pending', updatedAt: timestamp(-100_000) }],
+    ['recent-request', { membershipId: 'recent-request', roomId: 'live', peerIdentity: identity('recent-p'), peerId: 'recent-p', displayName: 'RecentPending', state: 'pending', updatedAt: timestamp(19_000) }],
   ]);
   const signals = new Map<string, Row>([
     ['expired', { signalId: 'expired', roomId: 'live', fromPeerId: 'host-peer', toPeerId: 'peer-1', createdAt: timestamp(-200_000) }],
     ['live-signal', { signalId: 'live-signal', roomId: 'live', fromPeerId: 'host-peer', toPeerId: 'peer-1', createdAt: timestamp(20_000) }],
+  ]);
+  const chatEvents: Row[] = [];
+  const rateLimits = new Map<string, Row>([
+    ['stale-chatter', { senderKey: 'stale-chatter', tokensMilli: 2_000, updatedAtMs: BigInt(-200_000), mutedUntilMs: 0n }],
+    ['muted-chatter', { senderKey: 'muted-chatter', tokensMilli: 0, updatedAtMs: BigInt(-200_000), mutedUntilMs: BigInt(90_000) }],
   ]);
   function table(rows: Map<string, Row>, primary: string) {
     const deleteByField = (field: string) => (val: string) => {
@@ -76,15 +89,17 @@ function context(senderId = 'host-id', nowMs = 20_000) {
       hostedRoom: table(rooms, 'roomId'),
       hostedRoomPeer: table(peers, 'membershipId'),
       hostedRoomSignal: table(signals, 'signalId'),
+      hostedRoomChat: { insert: (row: Row) => { chatEvents.push(row); } },
+      chatRateLimit: table(rateLimits, 'senderKey'),
       hostedRoomSweep: { sweepId: { find: () => sweepRows[0] }, insert: (row: unknown) => sweepRows.push(row) },
     },
   };
-  return { ctx, rooms, peers, signals, sweepRows };
+  return { ctx, rooms, peers, signals, chatEvents, rateLimits, sweepRows };
 }
 
 describe('advertising a game setup', () => {
   const room = {
-    roomId: 'new-room', hostPeerId: 'host-peer', name: 'Ferry', gameId: 'platformer', gameVersion: 2,
+    roomId: 'new-room', hostPeerId: 'host-peer', hostDisplayName: 'Captain', name: 'Ferry', gameId: 'platformer', gameVersion: 2,
     rulesetId: 'platformer', rulesetHash: 'rules', contentHash: 'content', mapBundleId: 'platformer',
     playerCount: 1, maxPlayers: 2, transport: 'webrtc', status: 'open', fencingToken: 1n,
   };
@@ -99,6 +114,8 @@ describe('advertising a game setup', () => {
   it.each([
     { overrides: { gameId: 'bad/id' }, reason: 'gameId' },
     { overrides: { gameVersion: 0 }, reason: 'gameVersion' },
+    { overrides: { name: 'Bad Fuck Room' }, reason: 'disallowed' },
+    { overrides: { hostDisplayName: 'sh1thead' }, reason: 'disallowed' },
   ])('rejects $overrides before inserting a room', ({ overrides, reason }) => {
     const state = context();
     expect(() => create(state.ctx, { ...room, ...overrides })).toThrow(reason);
@@ -304,5 +321,67 @@ describe('autonomous directory expiry and split-brain-safe host migration', () =
     expect(() => join(state.ctx, returning)).toThrow(/full/);
     sdk.scheduled[0]()(state.ctx);
     expect(state.peers.has('live:host-peer')).toBe(false);
+  });
+});
+
+describe('hosted room chat and moderation', () => {
+  const sendChat = directory.sendHostedRoomChat as unknown as (
+    ctx: unknown,
+    args: { messageId: string; roomId: string; peerId: string; text: string },
+  ) => void;
+  const join = directory.requestJoinHostedRoom as unknown as (
+    ctx: unknown,
+    args: { roomId: string; peerId: string; displayName: string },
+  ) => void;
+
+  it('rejects disallowed display names on join and exports row-level security filters for hosted_room_chat', () => {
+    const state = context('joiner-id');
+    expect(() => join(state.ctx, { roomId: 'live', peerId: 'joiner', displayName: 'sh1thead' })).toThrow(/disallowed/);
+    expect(sdk.rlsFilters).toEqual([
+      'SELECT c.* FROM hosted_room_chat c JOIN hosted_room r ON c.room_id = r.room_id WHERE r.host_identity = :sender',
+      "SELECT c.* FROM hosted_room_chat c JOIN hosted_room_peer p ON c.room_id = p.room_id WHERE p.peer_identity = :sender AND p.state = 'accepted'",
+    ]);
+  });
+
+  it('lets host and accepted peers send masked chat, rejects pending or spoofed senders, and rate-limits bursts', () => {
+    const state = context('host-id', 20_000);
+
+    // Host sends chat -> stamped with authoritative hostDisplayName and masked text.
+    sendChat(state.ctx, { messageId: 'm1', roomId: 'live', peerId: 'host-peer', text: 'watch out, fuck!' });
+    expect(state.chatEvents[0]).toMatchObject({
+      messageId: 'm1',
+      roomId: 'live',
+      fromPeerId: 'host-peer',
+      displayName: 'Captain',
+      text: 'watch out, ***!',
+    });
+
+    // Pending peer cannot chat.
+    state.ctx.sender = identity('recent-p');
+    state.peers.set('live:recent-p', { ...state.peers.get('recent-request')!, membershipId: 'live:recent-p' });
+    expect(() => sendChat(state.ctx, { messageId: 'm-pend', roomId: 'live', peerId: 'recent-p', text: 'hi' })).toThrow(/accepted/);
+
+    // Spoofing another peer's peerId is rejected.
+    state.ctx.sender = identity('other-id');
+    expect(() => sendChat(state.ctx, { messageId: 'm-spoof', roomId: 'live', peerId: 'peer-1', text: 'hi' })).toThrow(/peer owner/);
+
+    // Accepted peer sends 3 burst messages, 4th is rate-limited, then refills after 1.5s.
+    state.ctx.sender = identity('peer-1-id');
+    sendChat(state.ctx, { messageId: 'm2', roomId: 'live', peerId: 'peer-1', text: 'one' });
+    sendChat(state.ctx, { messageId: 'm3', roomId: 'live', peerId: 'peer-1', text: 'two' });
+    sendChat(state.ctx, { messageId: 'm4', roomId: 'live', peerId: 'peer-1', text: 'three' });
+    expect(state.chatEvents.at(-1)).toMatchObject({ displayName: 'Scout', text: 'three' });
+    expect(() => sendChat(state.ctx, { messageId: 'm5', roomId: 'live', peerId: 'peer-1', text: 'four' })).toThrow(/Slow down/);
+
+    state.ctx.timestamp = timestamp(21_600);
+    sendChat(state.ctx, { messageId: 'm6', roomId: 'live', peerId: 'peer-1', text: 'four' });
+    expect(state.chatEvents.at(-1)).toMatchObject({ messageId: 'm6', text: 'four' });
+  });
+
+  it('prunes expired unmuted rate-limit rows while retaining active mutes', () => {
+    const state = context('host-id', 20_000);
+    sdk.scheduled[0]()(state.ctx);
+    expect(state.rateLimits.has('stale-chatter')).toBe(false);
+    expect(state.rateLimits.has('muted-chatter')).toBe(true);
   });
 });

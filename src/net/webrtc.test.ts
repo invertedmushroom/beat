@@ -389,3 +389,105 @@ it('carries peer-to-player roster through promotion and reclaims restored actors
     promotedHost.destroy({ closeRoom: false });
   }
 });
+
+it('relays and rate-limits quick-chat presets over the control channel', async () => {
+  vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval });
+  const connections: Array<{ ondatachannel?: (event: { channel: Channel }) => void }> = [];
+  vi.stubGlobal('RTCPeerConnection', class {
+    ondatachannel?: (event: { channel: Channel }) => void;
+    constructor() { connections.push(this); }
+    async setRemoteDescription() {}
+    async createAnswer() { return { type: 'answer', sdp: 'test' }; }
+    async setLocalDescription() {}
+    close() {}
+  });
+  let deliverSignal!: (signal: RoomSignal) => void;
+  const directory: RoomDirectory = {
+    advertiseRoom: () => {},
+    closeRoom: () => {},
+    listRooms: () => [],
+    destroy: () => {},
+    sendSignal: () => {},
+    subscribeRooms: () => () => {},
+    subscribeSignals: (_peerId, listener) => {
+      deliverSignal = listener;
+      return () => {};
+    },
+  };
+  const engine = {
+    addPlayer: vi.fn(),
+    removePlayer: vi.fn(),
+    submitInput: vi.fn(),
+    tickTiming: () => ({ tick: 0, nextTickAtMs: 0, intervalMs: 33 }),
+    onTiming: () => () => {},
+  } as unknown as EngineClient;
+  const ruleset = createDefaultRuleset();
+  const room: RoomInfo = { ...clientRoom, roomId: 'room-qc', hostPeerId: 'host', hostDisplayName: 'Captain' };
+  const host = new HostSession({ directory, engine, room, hostPeerId: 'host', ruleset });
+  const hostReceived: Array<{ fromPeerId: string; displayName: string; presetId: string }> = [];
+  host.onQuickChat((event) => hostReceived.push({ fromPeerId: event.fromPeerId, displayName: event.displayName, presetId: event.presetId }));
+
+  try {
+    await host.start();
+    deliverSignal({
+      signalId: 'offer-qc',
+      roomId: room.roomId,
+      fromPeerId: 'peer-1',
+      toPeerId: 'host',
+      kind: 'offer',
+      payload: { type: 'offer', sdp: 'test' },
+      createdAt: 0,
+    });
+    await vi.waitFor(() => expect(connections).toHaveLength(1));
+
+    const control = new Channel('beat-control');
+    connections[0].ondatachannel!({ channel: control });
+    control.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: 'Scout', snapshotWireVersion: 4 }) });
+
+    // Host sends quick-chat -> emitted locally and sent to connected client.
+    expect(host.sendQuickChat('ready').ok).toBe(true);
+    expect(hostReceived[0]).toEqual({ fromPeerId: 'host', displayName: 'Captain', presetId: 'ready' });
+    expect(control.sent.some((msg) => typeof msg === 'string' && msg.includes('"type":"quick-chat"') && msg.includes('"presetId":"ready"'))).toBe(true);
+
+    // Client sends 3 quick-chats within burst -> relayed; 4th is dropped by rate limit.
+    control.onmessage!({ data: JSON.stringify({ type: 'quick-chat', presetId: 'wait' }) });
+    control.onmessage!({ data: JSON.stringify({ type: 'quick-chat', presetId: 'switch' }) });
+    control.onmessage!({ data: JSON.stringify({ type: 'quick-chat', presetId: 'gg' }) });
+    control.onmessage!({ data: JSON.stringify({ type: 'quick-chat', presetId: 'nice' }) });
+
+    expect(hostReceived.slice(1)).toEqual([
+      { fromPeerId: 'peer-1', displayName: 'Scout', presetId: 'wait' },
+      { fromPeerId: 'peer-1', displayName: 'Scout', presetId: 'switch' },
+      { fromPeerId: 'peer-1', displayName: 'Scout', presetId: 'gg' },
+    ]);
+
+    // A second hello from the admitted peer cannot overwrite its accepted name.
+    control.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: 'sh1thead', snapshotWireVersion: 4 }) });
+    control.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: 'Impostor', snapshotWireVersion: 4 }) });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2_000);
+    control.onmessage!({ data: JSON.stringify({ type: 'quick-chat', presetId: 'nice' }) });
+    expect(hostReceived.at(-1)).toEqual({ fromPeerId: 'peer-1', displayName: 'Scout', presetId: 'nice' });
+
+    // A new peer sending a disallowed displayName at hello is rejected before admission.
+    deliverSignal({
+      signalId: 'offer-bad-name',
+      roomId: room.roomId,
+      fromPeerId: 'peer-bad',
+      toPeerId: 'host',
+      kind: 'offer',
+      payload: { type: 'offer', sdp: 'test' },
+      createdAt: 0,
+    });
+    await vi.waitFor(() => expect(connections).toHaveLength(2));
+    const badControl = new Channel('beat-control');
+    connections[1].ondatachannel!({ channel: badControl });
+    badControl.onmessage!({ data: JSON.stringify({ type: 'hello', displayName: 'sh1thead', snapshotWireVersion: 4 }) });
+    expect(badControl.sent.some((msg) => typeof msg === 'string' && msg.includes('disallowed language'))).toBe(true);
+    expect(badControl.sent.some((msg) => typeof msg === 'string' && msg.includes('"type":"host-closed"'))).toBe(true);
+    expect(badControl.readyState).toBe('closed');
+    expect(badControl.onmessage).toBeNull();
+    expect(engine.addPlayer).toHaveBeenCalledTimes(1);
+  } finally {
+    host.destroy({ closeRoom: false });
+  }
+});

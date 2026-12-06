@@ -45,12 +45,14 @@ import PassHostingAndLeaveReducer from "./pass_hosting_and_leave_reducer";
 import PruneHostedRoomsReducer from "./prune_hosted_rooms_reducer";
 import ReportPeerTelemetryReducer from "./report_peer_telemetry_reducer";
 import RequestJoinHostedRoomReducer from "./request_join_hosted_room_reducer";
+import SendHostedRoomChatReducer from "./send_hosted_room_chat_reducer";
 import SendHostedRoomSignalReducer from "./send_hosted_room_signal_reducer";
 
 // Import all procedure arg schemas
 
 // Import all table schema definitions
 import HostedRoomRow from "./hosted_room_table";
+import HostedRoomChatRow from "./hosted_room_chat_table";
 import HostedRoomPeerRow from "./hosted_room_peer_table";
 import HostedRoomSignalRow from "./hosted_room_signal_table";
 
@@ -61,6 +63,9 @@ const tablesSchema = __schema({
   hostedRoom: __table({
     name: 'hosted_room',
     indexes: [
+      { accessor: 'hostIdentity', name: 'hosted_room_host_identity_idx_btree', algorithm: 'btree', columns: [
+        'hostIdentity',
+      ] },
       { accessor: 'hostPeerId', name: 'hosted_room_host_peer_id_idx_btree', algorithm: 'btree', columns: [
         'hostPeerId',
       ] },
@@ -78,6 +83,14 @@ const tablesSchema = __schema({
       { name: 'hosted_room_room_id_key', constraint: 'unique', columns: ['roomId'] },
     ],
   }, HostedRoomRow),
+  hostedRoomChat: __table({
+    name: 'hosted_room_chat',
+    indexes: [
+    ],
+    constraints: [
+    ],
+    event: true,
+  }, HostedRoomChatRow),
   hostedRoomPeer: __table({
     name: 'hosted_room_peer',
     indexes: [
@@ -86,6 +99,9 @@ const tablesSchema = __schema({
       ] },
       { accessor: 'peerId', name: 'hosted_room_peer_peer_id_idx_btree', algorithm: 'btree', columns: [
         'peerId',
+      ] },
+      { accessor: 'peerIdentity', name: 'hosted_room_peer_peer_identity_idx_btree', algorithm: 'btree', columns: [
+        'peerIdentity',
       ] },
       { accessor: 'roomId', name: 'hosted_room_peer_room_id_idx_btree', algorithm: 'btree', columns: [
         'roomId',
@@ -139,6 +155,7 @@ const reducersSchema = __reducers(
   __reducerSchema("prune_hosted_rooms", PruneHostedRoomsReducer),
   __reducerSchema("report_peer_telemetry", ReportPeerTelemetryReducer),
   __reducerSchema("request_join_hosted_room", RequestJoinHostedRoomReducer),
+  __reducerSchema("send_hosted_room_chat", SendHostedRoomChatReducer),
   __reducerSchema("send_hosted_room_signal", SendHostedRoomSignalReducer),
 );
 

@@ -37,6 +37,24 @@ describe('net message decoding guards', () => {
     expect(decodeClientMessage(encodeMessage({ type: 'leave' }))).toEqual({ type: 'leave' });
   });
 
+  it('validates quick-chat messages against the closed preset allowlist', () => {
+    const clientMsg = { type: 'quick-chat', presetId: 'switch' } as const;
+    expect(decodeClientMessage(encodeMessage(clientMsg))).toEqual(clientMsg);
+    expect(decodeClientMessage(JSON.stringify({ type: 'quick-chat', presetId: 'free-text' }))).toBeUndefined();
+
+    const hostMsg = {
+      type: 'quick-chat',
+      messageId: 'qchat_1',
+      fromPeerId: 'peer_1',
+      displayName: 'Pilot',
+      presetId: 'gg',
+      sentAtMs: 1234,
+    } as const;
+    expect(decodeHostMessage(encodeMessage(hostMsg))).toEqual(hostMsg);
+    expect(decodeHostMessage(JSON.stringify({ ...hostMsg, presetId: 'nope' }))).toBeUndefined();
+    expect(decodeHostMessage(JSON.stringify({ ...hostMsg, displayName: '   ' }))).toBeUndefined();
+  });
+
   it('accepts valid client input and rejects malformed payloads', () => {
     expect(
       decodeClientMessage(

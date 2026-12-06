@@ -1,6 +1,7 @@
 import type { EngineTickTiming, MatchConfigSource, PlayerInput } from '../engine/protocol';
 import { readMatchSetup } from '../games/registry';
 import { isRoomInfo, type RoomInfo } from '../rooms/directory';
+import { isQuickChatPresetId, type QuickChatPresetId } from '../ui/chat/presets';
 import { SNAPSHOT_WIRE_VERSION } from './snapshotBinary';
 
 const MAX_DISPLAY_NAME_LENGTH = 24;
@@ -12,6 +13,7 @@ export type ClientToHostMessage =
   | { type: 'input'; input: PlayerInput; redundantInputs?: PlayerInput[] }
   | { type: 'ping'; sentAtMs: number }
   | { type: 'snapshot-ack'; tick: number }
+  | { type: 'quick-chat'; presetId: QuickChatPresetId }
   | { type: 'leave' };
 
 export type HostToClientMessage =
@@ -19,6 +21,7 @@ export type HostToClientMessage =
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
   | { type: 'timing'; timing: EngineTickTiming }
+  | { type: 'quick-chat'; messageId: string; fromPeerId: string; displayName: string; presetId: QuickChatPresetId; sentAtMs: number }
   | { type: 'pong'; sentAtMs: number; receivedAtMs: number; serverSentAtMs?: number; timing?: EngineTickTiming };
 
 export function encodeMessage(message: ClientToHostMessage | HostToClientMessage): string {
@@ -67,6 +70,8 @@ function isClientMessage(value: unknown): value is ClientToHostMessage {
       return isFiniteNumber(value.sentAtMs);
     case 'leave':
       return true;
+    case 'quick-chat':
+      return isQuickChatPresetId(value.presetId);
     case 'snapshot-ack':
       return Number.isSafeInteger(value.tick) && (value.tick as number) >= -1 && (value.tick as number) < 0xffffffff;
     case 'input':
@@ -100,6 +105,20 @@ function isHostMessage(value: unknown): value is HostToClientMessage {
       return true;
     case 'timing':
       return isTickTiming(value.timing);
+    case 'quick-chat':
+      return (
+        typeof value.messageId === 'string' &&
+        value.messageId.length > 0 &&
+        value.messageId.length <= 96 &&
+        typeof value.fromPeerId === 'string' &&
+        value.fromPeerId.length > 0 &&
+        value.fromPeerId.length <= 96 &&
+        typeof value.displayName === 'string' &&
+        value.displayName.trim().length > 0 &&
+        value.displayName.length <= MAX_DISPLAY_NAME_LENGTH &&
+        isQuickChatPresetId(value.presetId) &&
+        isFiniteNumber(value.sentAtMs)
+      );
     case 'pong':
       return isFiniteNumber(value.sentAtMs) && isFiniteNumber(value.receivedAtMs) &&
         (value.serverSentAtMs === undefined || (isFiniteNumber(value.serverSentAtMs) && value.serverSentAtMs >= value.receivedAtMs)) &&

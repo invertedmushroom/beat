@@ -30,6 +30,7 @@ export default __t.row({
   freezeTick: __t.u32().name("freeze_tick"),
   migratingSince: __t.timestamp().name("migrating_since"),
   departedHostPeerId: __t.string().name("departed_host_peer_id"),
+  hostDisplayName: __t.string().name("host_display_name"),
   gameId: __t.string().name("game_id"),
   gameVersion: __t.u32().name("game_version"),
 });

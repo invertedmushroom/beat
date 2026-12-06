@@ -1,4 +1,14 @@
-import { isRoomInfo, type RoomDirectory, type RoomInfo, type RoomSignal } from './directory';
+import { isRoomInfo, type RoomChatMessage, type RoomDirectory, type RoomInfo, type RoomSignal } from './directory';
+import {
+  consumeRateLimitToken,
+  MAX_CHAT_TEXT_LENGTH,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_ROOM_NAME_LENGTH,
+  sanitizeChatText,
+  validateSafeName,
+  type RateLimitBucket,
+} from '../../spacetimedb/src/textModeration';
+import { createId } from '../utils/ids';
 
 const ROOMS_KEY = 'beat:rooms:v1';
 const SIGNALS_KEY = 'beat:signals:v1';
@@ -8,19 +18,25 @@ const SIGNAL_TTL_MS = 120_000;
 
 type ChannelMessage =
   | { type: 'rooms' }
-  | { type: 'signal'; signal: RoomSignal };
+  | { type: 'signal'; signal: RoomSignal }
+  | { type: 'chat'; message: RoomChatMessage };
 
 export class LocalRoomDirectory implements RoomDirectory {
   private readonly channel = new BroadcastChannel(CHANNEL_NAME);
   private readonly roomListeners = new Set<(rooms: RoomInfo[]) => void>();
   private readonly signalListeners = new Map<string, Set<(signal: RoomSignal) => void>>();
+  private readonly chatListeners = new Map<string, Set<(message: RoomChatMessage) => void>>();
+  private readonly chatRateBuckets = new Map<string, RateLimitBucket>();
   private readonly seenSignals = new Set<string>();
+  private readonly seenChatMessages = new Set<string>();
   private readonly pollHandle: number;
 
   constructor() {
     this.channel.addEventListener('message', (event: MessageEvent<ChannelMessage>) => {
       if (event.data.type === 'rooms') {
         this.emitRooms();
+      } else if (event.data.type === 'chat') {
+        this.dispatchChat(event.data.message);
       } else {
         this.dispatchSignal(event.data.signal);
       }
@@ -33,8 +49,12 @@ export class LocalRoomDirectory implements RoomDirectory {
   }
 
   advertiseRoom(room: RoomInfo): void {
+    const cleanName = validateSafeName(room.name, MAX_ROOM_NAME_LENGTH, 'name');
+    const cleanHostName = room.hostDisplayName
+      ? validateSafeName(room.hostDisplayName, MAX_DISPLAY_NAME_LENGTH, 'displayName')
+      : undefined;
     const rooms = this.readRooms().filter((candidate) => candidate.roomId !== room.roomId);
-    rooms.push({ ...room, lastHeartbeat: Date.now() });
+    rooms.push({ ...room, name: cleanName, hostDisplayName: cleanHostName, lastHeartbeat: Date.now() });
     this.writeRooms(rooms);
     this.channel.postMessage({ type: 'rooms' } satisfies ChannelMessage);
     this.emitRooms();
@@ -60,6 +80,38 @@ export class LocalRoomDirectory implements RoomDirectory {
     this.roomListeners.add(listener);
     listener(this.activeRooms());
     return () => this.roomListeners.delete(listener);
+  }
+
+  sendChat(roomId: string, peerId: string, displayName: string, text: string): void {
+    const nowMs = Date.now();
+    const limit = consumeRateLimitToken(this.chatRateBuckets.get(peerId), nowMs);
+    if (!limit.allowed) {
+      throw new Error(`Slow down — try again in ${Math.ceil(limit.retryAfterMs / 1000)}s`);
+    }
+    const { text: sanitized } = sanitizeChatText(text, MAX_CHAT_TEXT_LENGTH);
+    this.chatRateBuckets.set(peerId, limit.next);
+    const message: RoomChatMessage = {
+      messageId: createId('chat'),
+      roomId,
+      fromPeerId: peerId,
+      displayName: displayName.trim().slice(0, MAX_DISPLAY_NAME_LENGTH) || 'Player',
+      text: sanitized,
+      sentAtMs: nowMs,
+    };
+    this.channel.postMessage({ type: 'chat', message } satisfies ChannelMessage);
+    this.dispatchChat(message);
+  }
+
+  subscribeChat(roomId: string, listener: (message: RoomChatMessage) => void): () => void {
+    const listeners = this.chatListeners.get(roomId) ?? new Set();
+    listeners.add(listener);
+    this.chatListeners.set(roomId, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        this.chatListeners.delete(roomId);
+      }
+    };
   }
 
   sendSignal(signal: RoomSignal): void {
@@ -88,6 +140,21 @@ export class LocalRoomDirectory implements RoomDirectory {
     this.channel.close();
     this.roomListeners.clear();
     this.signalListeners.clear();
+    this.chatListeners.clear();
+  }
+
+  private dispatchChat(message: RoomChatMessage): void {
+    if (this.seenChatMessages.has(message.messageId)) {
+      return;
+    }
+    const listeners = this.chatListeners.get(message.roomId);
+    if (!listeners) {
+      return;
+    }
+    this.seenChatMessages.add(message.messageId);
+    for (const listener of listeners) {
+      listener(message);
+    }
   }
 
   private emitRooms(): void {

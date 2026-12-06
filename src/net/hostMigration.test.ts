@@ -79,7 +79,7 @@ describe('deterministic host election & HostMigrationCoordinator', () => {
     const lease = previous + 1n;
     const rules = createDefaultRuleset();
     const room = toRoomInfo({
-      ...makeRoom(), hostIdentity: new Identity(1n), epoch: lease, fencingToken: lease, freezeTick: 10, departedHostPeerId: ' ',
+      ...makeRoom(), hostIdentity: new Identity(1n), hostDisplayName: ' ', epoch: lease, fencingToken: lease, freezeTick: 10, departedHostPeerId: ' ',
       createdAt: Timestamp.UNIX_EPOCH, lastHeartbeat: Timestamp.UNIX_EPOCH, migratingSince: Timestamp.UNIX_EPOCH,
     });
     expect(room.departedHostPeerId).toBeUndefined();

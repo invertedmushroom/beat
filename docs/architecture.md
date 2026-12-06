@@ -9,7 +9,7 @@
 - `src/engine/worker.ts` registers the built-in simulations. `src/engine/gameWorker.ts` runs the selected game in a Web Worker.
 - `src/net/webrtc.ts` manages host/client WebRTC sessions and snapshot/input messaging.
 - `src/rooms/spacetimeDirectory.ts`, `src/rooms/httpDirectory.ts`, and `src/rooms/localDirectory.ts` provide room discovery and signaling backends.
-- `src/ui/workbench/` owns Arena Classic rule editing (`WorkbenchFeature.ts` for DOM control, `draftPipeline.ts` for the authoritative draft and validation pipeline, `panelSync.ts` for per-tab synchronization). `src/ui/settingsView.ts` exposes device-local preferences for every game.
+- `src/ui/workbench/` owns Arena Classic rule editing (`WorkbenchFeature.ts` for DOM control, `draftPipeline.ts` for the authoritative draft and validation pipeline, `panelSync.ts` for per-tab synchronization). `src/ui/chat/ChatFeature.ts` owns room-scoped chat UI (SpacetimeDB / local-directory moderated free-text + WebRTC control-channel quick-chat presets). `src/ui/settingsView.ts` exposes device-local preferences for every game.
 
 ## PWA delivery and device session
 

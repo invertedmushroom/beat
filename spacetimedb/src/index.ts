@@ -1,13 +1,20 @@
 import { ScheduleAt, Timestamp, type Identity } from 'spacetimedb';
 import { schema, table, t, SenderError, type ReducerCtx } from 'spacetimedb/server';
+import {
+  CHAT_RATE_ENTRY_TTL_MS,
+  consumeRateLimitToken,
+  MAX_CHAT_TEXT_LENGTH,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_ROOM_NAME_LENGTH,
+  sanitizeChatText,
+  validateSafeName,
+} from './textModeration';
 
 const ROOM_TTL_MS = 8_000;
 const MIGRATION_GRACE_MS = 12_000;
 const MIGRATION_PEER_TTL_MS = 12_000;
 const SIGNAL_TTL_MS = 120_000;
 const PENDING_JOIN_TTL_MS = 60_000;
-const MAX_NAME_LENGTH = 36;
-const MAX_DISPLAY_NAME_LENGTH = 24;
 const MAX_HASH_LENGTH = 128;
 const MAX_SIGNAL_PAYLOAD_LENGTH = 64_000;
 
@@ -15,7 +22,7 @@ const hostedRoom = table(
   { name: 'hosted_room', public: true },
   {
     roomId: t.string().primaryKey(),
-    hostIdentity: t.identity(),
+    hostIdentity: t.identity().index('btree'),
     hostPeerId: t.string().index('btree'),
     name: t.string(),
     rulesetId: t.string(),
@@ -35,6 +42,7 @@ const hostedRoom = table(
     // SDK 2.1 omits empty-string defaults. A space backfills existing rooms
     // with a blank value and cannot match a valid peer ID.
     departedHostPeerId: t.string().default(' '),
+    hostDisplayName: t.string().default(' '),
     gameId: t.string().default(' '),
     gameVersion: t.u32().default(0),
   }
@@ -45,7 +53,7 @@ const hostedRoomPeer = table(
   {
     membershipId: t.string().primaryKey(),
     roomId: t.string().index('btree'),
-    peerIdentity: t.identity(),
+    peerIdentity: t.identity().index('btree'),
     peerId: t.string().index('btree'),
     displayName: t.string(),
     state: t.string().index('btree'),
@@ -72,6 +80,28 @@ const hostedRoomSignal = table(
   }
 );
 
+const hostedRoomChat = table(
+  { name: 'hosted_room_chat', public: true, event: true },
+  {
+    messageId: t.string(),
+    roomId: t.string(),
+    fromPeerId: t.string(),
+    displayName: t.string(),
+    text: t.string(),
+    sentAt: t.timestamp(),
+  },
+);
+
+const chatRateLimit = table(
+  { name: 'chat_rate_limit' },
+  {
+    senderKey: t.string().primaryKey(),
+    tokensMilli: t.u32(),
+    updatedAtMs: t.u64(),
+    mutedUntilMs: t.u64(),
+  },
+);
+
 // SDK 2.1 binds schedules on the table. The explicit callback type breaks the
 // table/schema/reducer inference cycle without changing the installed SDK.
 type ScheduledFunction = ReturnType<NonNullable<Parameters<typeof table>[0]['scheduled']>>;
@@ -85,9 +115,19 @@ const spacetimedb = schema({
   hostedRoom,
   hostedRoomPeer,
   hostedRoomSignal,
+  hostedRoomChat,
+  chatRateLimit,
   hostedRoomSweep,
 });
 export default spacetimedb;
+
+export const hostedRoomChatHostFilter = spacetimedb.clientVisibilityFilter.sql(
+  'SELECT c.* FROM hosted_room_chat c JOIN hosted_room r ON c.room_id = r.room_id WHERE r.host_identity = :sender',
+);
+
+export const hostedRoomChatMemberFilter = spacetimedb.clientVisibilityFilter.sql(
+  "SELECT c.* FROM hosted_room_chat c JOIN hosted_room_peer p ON c.room_id = p.room_id WHERE p.peer_identity = :sender AND p.state = 'accepted'",
+);
 
 export const init = spacetimedb.init((ctx) => {
   ensureDirectorySweep(ctx);
@@ -108,6 +148,7 @@ export const createHostedRoom = spacetimedb.reducer(
   {
     roomId: t.string(),
     hostPeerId: t.string(),
+    hostDisplayName: t.string(),
     name: t.string(),
     gameId: t.string(),
     gameVersion: t.u32(),
@@ -122,7 +163,8 @@ export const createHostedRoom = spacetimedb.reducer(
     fencingToken: t.u64(),
   },
   (ctx, args) => {
-    assertRoomShape(args);
+    const cleanRoomName = assertRoomShape(args);
+    const cleanHostDisplayName = validateSafeName(args.hostDisplayName, MAX_DISPLAY_NAME_LENGTH, 'displayName');
     ensureDirectorySweep(ctx);
     const existing = ctx.db.hostedRoom.roomId.find(args.roomId);
     if (existing && (existing.hostPeerId !== args.hostPeerId || !sameIdentity(existing.hostIdentity, ctx.sender))) {
@@ -138,7 +180,8 @@ export const createHostedRoom = spacetimedb.reducer(
     const next = {
       roomId: args.roomId,
       hostPeerId: args.hostPeerId,
-      name: args.name,
+      hostDisplayName: cleanHostDisplayName,
+      name: cleanRoomName,
       gameId: args.gameId,
       gameVersion: args.gameVersion,
       rulesetId: args.rulesetId,
@@ -229,7 +272,7 @@ export const requestJoinHostedRoom = spacetimedb.reducer(
       roomId,
       peerIdentity: ctx.sender,
       peerId: assertId(peerId, 'peerId'),
-      displayName: clampText(displayName, MAX_DISPLAY_NAME_LENGTH, 'displayName'),
+      displayName: validateSafeName(displayName, MAX_DISPLAY_NAME_LENGTH, 'displayName'),
       state,
       highestAckedTick: existing?.highestAckedTick ?? 0,
       meanRttMs: existing?.meanRttMs ?? 0,
@@ -358,6 +401,7 @@ export const claimHostAuthority = spacetimedb.reducer(
       ...room,
       hostIdentity: ctx.sender,
       hostPeerId: assertId(newHostPeerId, 'newHostPeerId'),
+      hostDisplayName: membership.displayName,
       playerCount,
       epoch: room.epoch + 1n,
       fencingToken: room.fencingToken + 1n,
@@ -422,6 +466,75 @@ export const sendHostedRoomSignal = spacetimedb.reducer(
   }
 );
 
+export const sendHostedRoomChat = spacetimedb.reducer(
+  {
+    messageId: t.string(),
+    roomId: t.string(),
+    peerId: t.string(),
+    text: t.string(),
+  },
+  (ctx, args) => {
+    const room = requireSignalableRoom(ctx, args.roomId);
+    const peerId = assertId(args.peerId, 'peerId');
+    const messageId = assertId(args.messageId, 'messageId');
+
+    let displayName: string;
+    const senderIsHost = room.hostPeerId === peerId && sameIdentity(room.hostIdentity, ctx.sender);
+    if (senderIsHost) {
+      displayName = room.hostDisplayName.trim() || peerId.slice(0, MAX_DISPLAY_NAME_LENGTH);
+    } else {
+      const membership = requireMembership(ctx, args.roomId, peerId);
+      if (!sameIdentity(membership.peerIdentity, ctx.sender)) {
+        throw new SenderError('Only the peer owner may send chat from this peer id');
+      }
+      if (membership.state !== 'accepted') {
+        throw new SenderError('Only accepted room members may send chat');
+      }
+      displayName = membership.displayName;
+    }
+
+    const nowMs = Number(ctx.timestamp.toMillis());
+    const senderKey = ctx.sender.toHexString();
+    const existingLimit = ctx.db.chatRateLimit.senderKey.find(senderKey);
+    const limitResult = consumeRateLimitToken(
+      existingLimit
+        ? {
+            tokensMilli: existingLimit.tokensMilli,
+            updatedAtMs: Number(existingLimit.updatedAtMs),
+            mutedUntilMs: Number(existingLimit.mutedUntilMs),
+          }
+        : undefined,
+      nowMs,
+    );
+    if (!limitResult.allowed) {
+      throw new SenderError(`Slow down — try again in ${Math.ceil(limitResult.retryAfterMs / 1000)}s`);
+    }
+
+    const { text } = sanitizeChatText(args.text, MAX_CHAT_TEXT_LENGTH);
+
+    const nextLimit = {
+      senderKey,
+      tokensMilli: limitResult.next.tokensMilli,
+      updatedAtMs: BigInt(limitResult.next.updatedAtMs),
+      mutedUntilMs: BigInt(limitResult.next.mutedUntilMs),
+    };
+    if (existingLimit) {
+      ctx.db.chatRateLimit.senderKey.update(nextLimit);
+    } else {
+      ctx.db.chatRateLimit.insert(nextLimit);
+    }
+
+    ctx.db.hostedRoomChat.insert({
+      messageId,
+      roomId: room.roomId,
+      fromPeerId: peerId,
+      displayName,
+      text,
+      sentAt: ctx.timestamp,
+    });
+  },
+);
+
 export const pruneHostedRooms = spacetimedb.reducer(ctx => pruneDirectoryRows(ctx));
 
 export const sweepHostedRooms = spacetimedb.reducer(
@@ -470,6 +583,11 @@ function pruneDirectoryRows(ctx: ReducerContext): void {
       ctx.db.hostedRoomSignal.signalId.delete(signal.signalId);
     }
   }
+  for (const entry of ctx.db.chatRateLimit.iter()) {
+    if (nowMs - Number(entry.updatedAtMs) > CHAT_RATE_ENTRY_TTL_MS && Number(entry.mutedUntilMs) <= nowMs) {
+      ctx.db.chatRateLimit.senderKey.delete(entry.senderKey);
+    }
+  }
 }
 
 function removePeerSignals(ctx: ReducerContext, roomId: string, peerId: string): void {
@@ -487,7 +605,7 @@ function reserveFormerHostSeat(ctx: ReducerContext, room: HostedRoomRow): void {
     roomId: room.roomId,
     peerId: room.hostPeerId,
     peerIdentity: room.hostIdentity,
-    displayName: room.hostPeerId.slice(0, MAX_DISPLAY_NAME_LENGTH),
+    displayName: (room.hostDisplayName.trim() || room.hostPeerId).slice(0, MAX_DISPLAY_NAME_LENGTH),
     state: 'returning',
     highestAckedTick: 0,
     meanRttMs: 0,
@@ -537,14 +655,14 @@ function assertRoomShape(room: {
   maxPlayers: number;
   transport: string;
   status: string;
-}): void {
+}): string {
   assertId(room.roomId, 'roomId');
   assertId(room.hostPeerId, 'hostPeerId');
   assertId(room.gameId, 'gameId');
   if (room.gameVersion === 0) throw new SenderError('gameVersion must be positive');
   assertHash(room.rulesetHash, 'rulesetHash');
   assertHash(room.contentHash, 'contentHash');
-  clampText(room.name, MAX_NAME_LENGTH, 'name');
+  const cleanName = validateSafeName(room.name, MAX_ROOM_NAME_LENGTH, 'name');
   clampText(room.rulesetId, MAX_HASH_LENGTH, 'rulesetId');
   clampText(room.mapBundleId, MAX_HASH_LENGTH, 'mapBundleId');
   if (room.transport !== 'webrtc') {
@@ -557,6 +675,7 @@ function assertRoomShape(room: {
   if (room.playerCount < 1 || room.playerCount > room.maxPlayers) {
     throw new Error('playerCount must fit the room capacity');
   }
+  return cleanName;
 }
 
 function requireOwnedRoom(ctx: ReducerContext, roomId: string): HostedRoomRow {

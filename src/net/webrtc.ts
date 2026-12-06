@@ -13,6 +13,8 @@ import { PendingInputQueue } from './pendingInputs';
 import { AffineClockSync } from './clockSync';
 import { prepareSnapshot, SnapshotDecoder, SnapshotEncoder, type PreparedSnapshot } from './snapshotCodec';
 import { describeRtcConfig, getRtcConfig } from './rtcConfig';
+import { consumeRateLimitToken, validateSafeName, type RateLimitBucket } from '../../spacetimedb/src/textModeration';
+import type { QuickChatPresetId } from '../ui/chat/presets';
 
 const CONTROL_CHANNEL_LABEL = 'beat-control';
 const INPUT_CHANNEL_LABEL = 'beat-input';
@@ -29,6 +31,14 @@ type LogListener = (message: string) => void;
 type SnapshotListener = (snapshot: EngineSnapshot) => void;
 type WelcomeListener = (playerId: string, room: RoomInfo, ruleset: Ruleset | undefined, setup: GameSetup) => void;
 type StatsListener = (stats: NetDiagnostics) => void;
+export type QuickChatEvent = {
+  messageId: string;
+  fromPeerId: string;
+  displayName: string;
+  presetId: QuickChatPresetId;
+  sentAtMs: number;
+};
+type QuickChatListener = (event: QuickChatEvent) => void;
 type PeerState = {
   connection: RTCPeerConnection;
   controlChannel?: RTCDataChannel;
@@ -53,6 +63,7 @@ type PeerState = {
   maxBacklogBytes: number;
   candidateType?: string;
   rttMs?: number;
+  quickChatBucket?: RateLimitBucket;
   snapshotEncoder: SnapshotEncoder;
 };
 
@@ -86,6 +97,8 @@ export class HostSession {
   private readonly pendingIceByPeer = new Map<string, RoomSignal[]>();
   private readonly logListeners = new Set<LogListener>();
   private readonly statsListeners = new Set<StatsListener>();
+  private readonly quickChatListeners = new Set<QuickChatListener>();
+  private hostQuickChatBucket?: RateLimitBucket;
   private heartbeatHandle?: number;
   private statsHandle?: number;
   private unsubscribeSignals?: () => void;
@@ -181,6 +194,31 @@ export class HostSession {
   onStats(listener: StatsListener): () => void {
     this.statsListeners.add(listener);
     return () => this.statsListeners.delete(listener);
+  }
+
+  onQuickChat(listener: QuickChatListener): () => void {
+    this.quickChatListeners.add(listener);
+    return () => this.quickChatListeners.delete(listener);
+  }
+
+  sendQuickChat(presetId: QuickChatPresetId): { ok: true } | { ok: false; error: string } {
+    if (this.destroyed) {
+      return { ok: false, error: 'Room closed' };
+    }
+    const nowMs = Date.now();
+    const limit = consumeRateLimitToken(this.hostQuickChatBucket, nowMs);
+    if (!limit.allowed) {
+      return { ok: false, error: `Slow down — try again in ${Math.ceil(limit.retryAfterMs / 1000)}s` };
+    }
+    this.hostQuickChatBucket = limit.next;
+    this.broadcastQuickChat({
+      messageId: createId('qchat'),
+      fromPeerId: this.options.hostPeerId,
+      displayName: this.options.room.hostDisplayName?.trim().slice(0, MAX_PEER_DISPLAY_NAME_LENGTH) || 'Host',
+      presetId,
+      sentAtMs: nowMs,
+    });
+    return { ok: true };
   }
 
   destroy(options: { closeRoom?: boolean } = {}): void {
@@ -438,13 +476,59 @@ export class HostSession {
       }
       return;
     }
+    if (message.type === 'quick-chat' && channel === peer.controlChannel && peer.playerId) {
+      const nowMs = Date.now();
+      const limit = consumeRateLimitToken(peer.quickChatBucket, nowMs);
+      if (!limit.allowed) return;
+      peer.quickChatBucket = limit.next;
+      this.broadcastQuickChat({
+        messageId: createId('qchat'),
+        fromPeerId: peerId,
+        displayName: peer.displayName || 'Player',
+        presetId: message.presetId,
+        sentAtMs: nowMs,
+      });
+      return;
+    }
     if (message.type === 'input' && peer.playerId) {
       this.applyPeerInputs(peer, message);
     }
   }
 
+  private broadcastQuickChat(event: QuickChatEvent): void {
+    const encoded = encodeMessage({ type: 'quick-chat', ...event });
+    for (const peer of this.peers.values()) {
+      if (peer.controlChannel?.readyState === 'open') {
+        peer.controlChannel.send(encoded);
+        this.bytesSent += encoded.length;
+      }
+    }
+    for (const listener of this.quickChatListeners) {
+      listener(event);
+    }
+  }
+
   private handleHello(peerId: string, peer: PeerState, channel: RTCDataChannel, displayName: string): void {
-    const normalizedDisplayName = displayName.trim().slice(0, MAX_PEER_DISPLAY_NAME_LENGTH) || 'Player';
+    let validatedName: string;
+    try {
+      validatedName = validateSafeName(displayName, MAX_PEER_DISPLAY_NAME_LENGTH, 'displayName');
+    } catch (error: unknown) {
+      if (peer.playerId && peer.displayName) {
+        return;
+      }
+      const reason = readError(error);
+      const target = peer.controlChannel?.readyState === 'open' ? peer.controlChannel : channel;
+      const notice = encodeMessage({ type: 'notice', message: reason });
+      target.send(notice);
+      this.bytesSent += notice.length;
+      const closed = encodeMessage({ type: 'host-closed' });
+      target.send(closed);
+      this.bytesSent += closed.length;
+      this.log(`join rejected (${reason}): ${shortPeer(peerId)}`);
+      this.closePeer(peerId, peer, false);
+      return;
+    }
+    const normalizedDisplayName = peer.displayName ?? validatedName;
     const reclaimed = !peer.playerId ? this.unclaimedRestoredPeers.get(peerId) : undefined;
     const rejoiningPlayer = Boolean(peer.playerId || reclaimed);
     peer.displayName = normalizedDisplayName;
@@ -704,6 +788,7 @@ export class ClientSession {
   private readonly logListeners = new Set<LogListener>();
   private readonly disconnectListeners = new Set<(reason?: string) => void>();
   private readonly statsListeners = new Set<StatsListener>();
+  private readonly quickChatListeners = new Set<QuickChatListener>();
   private localPlayerId?: string;
   private disconnected = false;
   private lastHostMessageAt = 0;
@@ -882,6 +967,19 @@ export class ClientSession {
   onDisconnect(listener: (reason?: string) => void): () => void {
     this.disconnectListeners.add(listener);
     return () => this.disconnectListeners.delete(listener);
+  }
+
+  onQuickChat(listener: QuickChatListener): () => void {
+    this.quickChatListeners.add(listener);
+    return () => this.quickChatListeners.delete(listener);
+  }
+
+  sendQuickChat(presetId: QuickChatPresetId): { ok: true } | { ok: false; error: string } {
+    if (this.disconnected || this.controlChannel?.readyState !== 'open') {
+      return { ok: false, error: 'Not connected to host yet' };
+    }
+    this.controlChannel.send(encodeMessage({ type: 'quick-chat', presetId }));
+    return { ok: true };
   }
 
   destroy(): void {
@@ -1085,6 +1183,18 @@ export class ClientSession {
         if (this.inputSendHandle !== undefined) window.clearTimeout(this.inputSendHandle);
         this.inputSendHandle = undefined;
         this.scheduleInputSend();
+      }
+      return;
+    }
+    if (message.type === 'quick-chat') {
+      for (const listener of this.quickChatListeners) {
+        listener({
+          messageId: message.messageId,
+          fromPeerId: message.fromPeerId,
+          displayName: message.displayName,
+          presetId: message.presetId,
+          sentAtMs: message.sentAtMs,
+        });
       }
       return;
     }

@@ -32,7 +32,7 @@
   white-space: nowrap;
 }
 .replay-live-status { position: absolute; top: 110px; right: 14px; font-size: 11px; opacity: 0.7; pointer-events: none; }
-.is-replay #skill-bar, .is-replay #touch-controls, .is-replay #arena-log, .is-replay .control-profile-picker, .is-replay #replay-live-status { display: none; }
+.is-replay #skill-bar, .is-replay #touch-controls, .is-replay #arena-log, .is-replay .control-profile-picker, .is-replay #replay-live-status, .is-replay #chat-toggle, .is-replay #chat-ambient, .is-replay #chat-panel { display: none; }
 .game-hud-only :is(#skill-bar, .hud, #arena-log) { display: none; }
 
 :root {
@@ -1267,9 +1267,245 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   opacity: 1;
 }
 
+.chat-toggle {
+  position: relative;
+}
+
+.chat-toggle__badge {
+  display: none;
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ffe66d;
+}
+
+.chat-toggle[data-unread='true'] .chat-toggle__badge {
+  display: block;
+}
+
+.chat-ambient {
+  position: absolute;
+  z-index: 4;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 4px;
+  width: min(320px, calc(50% - 180px));
+  pointer-events: none;
+}
+
+.arena-view.is-chat-open .chat-ambient {
+  display: none;
+}
+
+.chat-ambient__line {
+  padding: 5px 8px;
+  border: 1px solid rgba(52, 51, 47, 0.9);
+  border-radius: 6px;
+  background: rgba(20, 20, 20, 0.78);
+  color: #f5f3ed;
+  font: 12px ui-monospace, "SFMono-Regular", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.chat-ambient__line strong {
+  color: #ffe66d;
+}
+
+.chat-ambient__line--quick strong {
+  color: #2fd17c;
+}
+
+.chat-panel {
+  position: absolute;
+  z-index: 8;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100% - 28px));
+  max-height: min(320px, calc(100% - 96px));
+  padding: 10px;
+  border: 1px solid #4a4840;
+  border-radius: 8px;
+  background: rgba(20, 20, 20, 0.92);
+  color: #f5f3ed;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+}
+
+.chat-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  order: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  color: #ffe66d;
+}
+
+.chat-panel__close {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid #3b3a35;
+  border-radius: 6px;
+  background: #242421;
+  color: #f5f3ed;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chat-history {
+  order: 1;
+  flex: 1 1 auto;
+  min-height: 48px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid #34332f;
+  border-radius: 6px;
+  background: rgba(16, 16, 15, 0.85);
+  font: 12px ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+.chat-line {
+  overflow-wrap: anywhere;
+  color: #f5f3ed;
+}
+
+.chat-line strong {
+  color: #ffe66d;
+}
+
+.chat-line--quick strong {
+  color: #2fd17c;
+}
+
+.chat-quick-bar {
+  order: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-quick-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid #3b3a35;
+  border-radius: 999px;
+  background: #242421;
+  color: #f5f3ed;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.chat-quick-chip:hover,
+.chat-quick-chip:focus-visible {
+  border-color: #2fd17c;
+  color: #ffe66d;
+  outline: none;
+}
+
+.chat-form {
+  order: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.chat-input {
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid #3b3a35;
+  border-radius: 6px;
+  background: #1d1d1a;
+  color: #f5f3ed;
+  font-size: 13px;
+  outline: none;
+}
+
+.chat-input:focus {
+  border-color: #2fd17c;
+  box-shadow: 0 0 0 2px rgba(47, 209, 124, 0.18);
+}
+
+.chat-send {
+  min-height: 38px;
+  padding: 0 12px;
+}
+
+.chat-status {
+  order: 4;
+  color: #ff9a82;
+  font-size: 12px;
+}
+
 @media (pointer: coarse), (max-width: 760px) {
   .touch-controls {
     display: block;
+  }
+
+  .arena-view.is-chat-open #touch-controls,
+  .arena-view.is-chat-open #skill-bar {
+    display: none;
+  }
+
+  .chat-ambient {
+    top: max(68px, calc(env(safe-area-inset-top) + 60px));
+    bottom: auto;
+    left: max(14px, env(safe-area-inset-left));
+    width: min(260px, calc(100% - 140px));
+  }
+
+  .chat-panel {
+    top: calc(var(--chat-vv-top, 0px) + max(8px, env(safe-area-inset-top)));
+    right: max(8px, env(safe-area-inset-right));
+    bottom: auto;
+    left: max(8px, env(safe-area-inset-left));
+    width: auto;
+    max-height: calc(var(--chat-vv-height, 100dvh) - max(16px, env(safe-area-inset-top)) - 8px);
+  }
+
+  /* On mobile, keep the composer input & 1-tap quick chips at the top so the native OSK never covers them. */
+  .chat-form {
+    order: 1;
+  }
+
+  .chat-status {
+    order: 2;
+  }
+
+  .chat-quick-bar {
+    order: 3;
+  }
+
+  .chat-history {
+    order: 4;
+  }
+
+  .chat-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .chat-send,
+  .chat-panel__close,
+  .chat-quick-chip {
+    min-height: 44px;
+  }
+
+  .chat-panel__close {
+    min-width: 44px;
   }
 
   .arena-log {

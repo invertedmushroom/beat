@@ -40,6 +40,8 @@ import {
 import { escapeHtml, formatMeters, aiTraceLabel, mechanicsChipHtml, traceLabel } from './ui/workbench/inspector';
 import { bindSettings, settingsHtml } from './ui/settingsView';
 import { WorkbenchFeature, workbenchHtml } from './ui/workbench/WorkbenchFeature';
+import { ChatFeature, chatOverlayHtml, chatTriggerHtml, quickChatLabel } from './ui/chat/ChatFeature';
+import { MAX_DISPLAY_NAME_LENGTH, MAX_ROOM_NAME_LENGTH, validateSafeName } from '../spacetimedb/src/textModeration';
 import { createId } from './utils/ids';
 import { shortHash } from './utils/hash';
 import { ProceduralSoundEngine } from './audio/soundEngine';
@@ -94,6 +96,7 @@ export class BeatApp {
   private feedback?: LiveFeedback;
   private readonly renderer: CanvasRenderer;
   private readonly replays: ReplayFeature;
+  private readonly chat: ChatFeature;
   private readonly pwa: PwaSession;
   private readonly input: InputController;
   private readonly pointerWorld: PointerWorldAdapter;
@@ -153,6 +156,8 @@ export class BeatApp {
   private unsubscribeRooms?: () => void;
   private unsubscribeInput?: () => void;
   private unsubscribeSnapshot?: () => void;
+  private unsubscribeRoomChat?: () => void;
+  private unsubscribeQuickChat?: () => void;
   private currentRooms: RoomInfo[] = [];
   private lastSnapshot?: EngineSnapshot;
   private snapshotSmoother?: SnapshotSmoother;
@@ -198,6 +203,20 @@ export class BeatApp {
     this.renderer = new CanvasRenderer(this.canvas);
     this.input = new InputController(this.canvas, this.touchControls());
     this.replays = new ReplayFeature(this.root, (clip) => this.watchReplay(clip));
+    this.chat = new ChatFeature({
+      root: this.root,
+      arenaView: this.arenaView,
+      canvas: this.canvas,
+      isMobileLayout: () => this.capabilities.anyCoarsePointer || window.innerWidth <= 760,
+      canOpenHotkey: () => (this.mode === 'host' || this.mode === 'client') && !this.matchMenu.open && !this.endMatchDialog.open,
+      onComposerOpenChange: (open) => {
+        if (open) {
+          this.tapMoveTarget = undefined;
+          this.pendingTapFire = undefined;
+          this.input.reset(true);
+        }
+      },
+    });
     this.pointerWorld = new PointerWorldAdapter({
       target: this.canvas,
       clientToWorld: (clientX, clientY) => this.renderer.clientToWorld(clientX, clientY),
@@ -295,6 +314,7 @@ export class BeatApp {
     this.sound.destroy();
     this.input.destroy();
     this.renderer.destroy();
+    this.chat.destroy();
     this.replays.destroy();
     this.workbench.destroy();
     this.directory.destroy();
@@ -365,6 +385,9 @@ export class BeatApp {
   private async launchSelectedGame(mode: LaunchMode): Promise<void> {
     if (this.mode !== 'idle' || this.pwa.applyingUpdate) return;
     try {
+      if (mode === 'host') {
+        this.validateNamesForRoom(true);
+      }
       const game = getGameDescriptor(this.gameSelect.value);
       const setup = game.id === ARENA_CLASSIC_GAME_ID ? this.readArenaSetup()
         : { gameId: game.id, version: game.version, config: this.readPickerConfig(game) };
@@ -443,10 +466,13 @@ export class BeatApp {
   private async hostRoom(setup: GameSetup, engine: EngineClient, hostPlayerId: string, rulesetHash: string, contentHash: string): Promise<void> {
     const game = getGameDescriptor(setup.gameId, setup.version);
     const rules = this.ruleset;
+    const hostDisplayName = validateSafeName(this.displayName(), MAX_DISPLAY_NAME_LENGTH, 'displayName');
+    const roomName = validateSafeName(this.roomNameInput.value.trim() || `${hostDisplayName}'s room`, MAX_ROOM_NAME_LENGTH, 'name');
     const room: RoomInfo = {
       roomId: createId('room'),
       hostPeerId: this.peerId,
-      name: this.roomNameInput.value.trim() || `${this.displayName()}'s room`,
+      hostDisplayName,
+      name: roomName,
       gameId: setup.gameId,
       gameVersion: setup.version,
       rulesetId: rules?.id ?? game.id,
@@ -477,6 +503,7 @@ export class BeatApp {
     });
     await host.start();
     if (this.hostSession !== host) return;
+    this.attachRoomChat(room.roomId, host);
     this.startMigrationCoordinator(room, true);
     this.syncMatchMenu();
     this.setStatus(`hosting: ${room.name}`);
@@ -484,6 +511,12 @@ export class BeatApp {
   }
 
   private async joinRoom(room: RoomInfo, options: { allowReservedSlot?: boolean } = {}): Promise<void> {
+    try {
+      this.validateNamesForRoom(false);
+    } catch (error) {
+      this.setStatus(`Could not join room: ${readError(error)}`);
+      return;
+    }
     const rooms = await this.refreshRoomsNow();
     if (this.pwa.applyingUpdate) return;
     const liveRoom = rooms.find((candidate) => candidate.roomId === room.roomId);
@@ -560,6 +593,7 @@ export class BeatApp {
     try {
       await client.connect(room);
       if (this.clientSession !== client) return;
+      this.attachRoomChat(room.roomId, client);
       this.startMigrationCoordinator(room, false);
       this.setStatus(`joining: ${room.name}`);
     } catch (error: unknown) {
@@ -857,7 +891,7 @@ export class BeatApp {
     this.hostSession = new HostSession({
       directory: this.directory,
       engine: this.engine,
-      room: { ...room, hostPeerId: this.peerId },
+      room: { ...room, hostPeerId: this.peerId, hostDisplayName: this.displayName() },
       setup,
       hostPeerId: this.peerId,
       hostPlayerId: localPlayerId,
@@ -875,6 +909,7 @@ export class BeatApp {
     });
     await this.hostSession.start();
     if (this.engine === engine) {
+      this.attachRoomChat(room.roomId, this.hostSession);
       this.setStatus(`hosting (migrated): ${room.name}`);
       this.showArenaHint('You are now hosting');
     }
@@ -911,6 +946,7 @@ export class BeatApp {
 
   private openMatchMenu(): void {
     if (this.mode === 'idle' || this.matchMenu.open) return;
+    if (this.chat.isOpen()) this.chat.close(false);
     this.tapMoveTarget = undefined;
     this.pendingTapFire = undefined;
     this.input.reset();
@@ -978,6 +1014,7 @@ export class BeatApp {
     this.migrationCoordinator = undefined;
     this.unsubscribeSnapshot?.();
     this.unsubscribeSnapshot = undefined;
+    this.detachRoomChat();
     this.hostSession?.destroy();
     this.hostSession = undefined;
     this.clientSession?.destroy();
@@ -1110,6 +1147,63 @@ export class BeatApp {
 
   private displayName(): string {
     return this.displayNameInput.value.trim() || 'Player';
+  }
+
+  private validateNamesForRoom(includeRoomName: boolean): void {
+    try {
+      validateSafeName(this.displayName(), MAX_DISPLAY_NAME_LENGTH, 'displayName');
+    } catch (error) {
+      this.displayNameInput.focus();
+      throw error;
+    }
+    if (!includeRoomName) return;
+    try {
+      const roomName = this.roomNameInput.value.trim() || `${this.displayName()}'s room`;
+      validateSafeName(roomName, MAX_ROOM_NAME_LENGTH, 'name');
+    } catch (error) {
+      this.roomNameInput.focus();
+      throw error;
+    }
+  }
+
+  private attachRoomChat(roomId: string, session: HostSession | ClientSession): void {
+    this.unsubscribeRoomChat?.();
+    this.unsubscribeQuickChat?.();
+    const displayName = this.displayName();
+    const canSendText = typeof this.directory.sendChat === 'function';
+    this.chat.attachRoom({
+      roomId,
+      peerId: this.peerId,
+      displayName,
+      canSendText,
+      sendText: canSendText
+        ? (text) => this.directory.sendChat?.(roomId, this.peerId, displayName, text)
+        : undefined,
+      sendQuickChat: (presetId) => session.sendQuickChat(presetId),
+    });
+    this.unsubscribeRoomChat = this.directory.subscribeChat?.(roomId, (message) => {
+      this.chat.pushMessage({ ...message, kind: 'text' });
+    });
+    this.unsubscribeQuickChat = session.onQuickChat((event) => {
+      this.chat.pushMessage({
+        messageId: event.messageId,
+        roomId,
+        fromPeerId: event.fromPeerId,
+        displayName: event.displayName,
+        text: quickChatLabel(event.presetId),
+        sentAtMs: event.sentAtMs,
+        kind: 'quick',
+        presetId: event.presetId,
+      });
+    });
+  }
+
+  private detachRoomChat(): void {
+    this.unsubscribeRoomChat?.();
+    this.unsubscribeRoomChat = undefined;
+    this.unsubscribeQuickChat?.();
+    this.unsubscribeQuickChat = undefined;
+    this.chat.detachRoom();
   }
 
   private setStatus(status: string): void {
@@ -1936,6 +2030,7 @@ function shellHtml(): string {
               ).join('')}
             </select>
           </label>
+          ${chatTriggerHtml()}
           <button id="leave-room" class="button arena-action-button" type="button">Menu</button>
           <button class="button arena-action-button" type="button" data-wake-lock data-wake-lock-compact aria-label="Keep screen awake" aria-pressed="false">☀</button>
           <button id="export-live-replay" class="button arena-action-button" type="button" disabled>Save replay</button>
@@ -2030,6 +2125,7 @@ function shellHtml(): string {
           <div class="arena-log__title">Session</div>
           <div id="log" class="log"></div>
         </details>
+        ${chatOverlayHtml()}
       </section>
     </main>
   `;
