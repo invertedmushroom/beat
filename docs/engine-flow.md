@@ -1,11 +1,10 @@
-# Engine Flow
+# Arena Classic simulation
 
-This document describes the current engine tick loop, physics handling, collision logic, and status/resource update flow.
+Arena Classic uses a fixed physics tick to resolve combat, objectives, status effects and resources. Other games implement their own tick behavior.
 
 ## Worker entry points
 
-The authoritative simulation runs in `src/engine/worker.ts`.
-The main thread communicates with the worker through `EngineClient`.
+The worker entry point registers the built-in games. `EngineClient` sends commands from the main thread. The shared worker loop advances Rapier and calls the active simulation. [Worker loop](../src/engine/gameWorker.ts) · [Arena simulation](../src/games/arenaClassic/simulation.ts)
 
 ### Initialization
 
@@ -16,17 +15,16 @@ The main thread communicates with the worker through `EngineClient`.
 
 ## Tick loop overview
 
-Main-thread commands can mutate worker state between timer ticks. The timed tick loop itself performs the following major steps:
+When paused, the worker skips timed simulation steps. Commands such as adding a player can still publish an updated snapshot. On an active Arena tick the worker and game perform these steps.
 
-1. if paused, emit the current snapshot and return early.
-2. iterate players: handle respawn/death state, clear expired statuses, run status periodic actions, regenerate resources, and refresh NPC input.
-3. consume input events, update movement/facing, and process charge press/release or auto-release behavior.
-4. advance Rapier physics with `world.step()`.
-5. enforce active constraint corrections after the physics step.
-6. step objectives and objective scoring logic.
-7. step projectiles and melees, which is where damage, healing, effect application, and trigger emission happen.
-8. prune expired constraints, physics bodies, transient effects, and combat text.
-9. increment `tick` and emit the snapshot for the main thread.
+1. Iterate players: handle respawn/death state, clear expired statuses, run status periodic actions, regenerate resources, and refresh NPC input.
+2. Consume input events, update movement/facing, and process charge press/release or auto-release behavior.
+3. Advance Rapier physics with `world.step()`.
+4. Enforce active constraint corrections after the physics step.
+5. Step objectives and objective scoring logic.
+6. Step projectiles and melees, which is where damage, healing, effect application, and trigger emission happen.
+7. Prune expired constraints, physics bodies, transient effects, and combat text.
+8. Increment `tick` and emit the snapshot for the main thread.
 
 ## Projectiles
 

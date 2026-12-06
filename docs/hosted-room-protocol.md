@@ -39,14 +39,16 @@ type ClientToHost =
 
 ```ts
 type HostToClient =
-  | { type: 'welcome'; playerId: string; room: RoomInfo; ruleset: Ruleset; snapshotWireVersion: 4 }
+  | { type: 'welcome'; playerId: string; room: RoomInfo; setup: GameSetup; snapshotWireVersion: 4 }
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
   | { type: 'timing'; timing: EngineTickTiming }
   | { type: 'pong'; sentAtMs: number; receivedAtMs: number; serverSentAtMs?: number; timing?: EngineTickTiming };
 ```
 
-Snapshots include players, active projectiles, short-lived visual effects, and combat text. Player snapshots include HP, alive/respawn state, last input sequence, four loadout slot cooldowns, aim direction, body facing direction, last-used slot, optional status effects, and optional charge state.
+The host sends the versioned game setup in `welcome`. The client checks its ID, version and content hash against the selected room. The decoder also accepts the older Arena Classic form carrying `ruleset`. [Message definitions](../src/net/messages.ts)
+
+Snapshots include players and optional game-specific state. Arena Classic uses the shared projectile, effects and combat text fields. Its player snapshots include HP, alive/respawn state, last input sequence, four loadout slot cooldowns, aim direction, body facing direction, last-used slot, optional status effects, and optional charge state.
 
 Both peers require wire version 4 in the handshake. After processing `welcome`, the client sends `snapshot-ack` with tick `-1` to request its first reliable keyframe on `beat-keyframe`. The host sends subsequent changes on `beat-snapshot` against the last tick that client acknowledged. Each packet carries the host's 64-bit fencing token. [Packet layout and recovery](networking.md#quantized-snapshots-and-acknowledged-baselines)
 

@@ -21,10 +21,7 @@
 - **Capability detection and last-active modality tracking** exist in
   `src/input/capabilities.ts` via `detectCapabilities()` and `ModalityTracker`.
   Default profile selection is bucket-aware (`fine-only | coarse-only | hybrid`).
-- **Widget layout remains fixed at the primitive level**: one movement joystick,
-  one fire pad, four skill buttons, plus platform L/R + jump alternatives. The
-  important change is that widget *behavior* is no longer inferred from raw
-  profile-id branches spread across the app.
+- The touch UI renders a movement stick, a fire pad and four skill buttons. Floodgate Ferry reads upward stick movement as a jump. The platform profile also describes a proposed left/right/jump button layout.
 - **Runtime behavior is now declarative**: `src/input/profileRegistry.ts`
   defines per-profile override composition, joystick constraint, fire-pad role,
   pointer-world mode, mouse-aim policy, hint text, and labels.
@@ -162,7 +159,7 @@ into the global knobs.
 | `tank-touch`       | Left stick (pure vert Y-slider)  | Right stick (pure horiz X-slider)       | Split tank controls: left vertical vertical Y-axis for throttle, right horizontal X-axis L/R steering. |
 | `tank-single`      | Unrestrained left joystick       | Skills on opposite side                 | Single stick proportional driving (distance = throttle, angle = steering).                  |
 | `tank-single-tap`  | Unrestrained left joystick       | Tap/hold on canvas + skills             | Composes single-stick tank steering with tap-fire / hold-to-charge world-tap gestures.     |
-| `platform-touch`   | Discrete L/R buttons + jump      | Skills on opposite side                 | Fits `movement=platform`. Jump button on right.                                             |
+| `platform-touch` | Movement stick | Aim and fire pad | Push up to jump in Floodgate Ferry. The preset reserves separate buttons for a future layout. |
 | `orthogonal-touch` | Left stick (4-way gate lock)     | Skills on opposite side                 | Locks mechanical knob to horizontal or vertical axis purely to prevent diagonal drift.     |
 
 Hints are generated from `(rules.movement, rules.aim, profile.id)`:
@@ -257,12 +254,12 @@ Hints are generated from `(rules.movement, rules.aim, profile.id)`:
   `PointerEvent.pointerType`.
 - W3C WCAG: Concurrent Input Mechanisms; Pointer Gestures (2.5.1); Target Size
   (2.5.5 / 2.5.8).
-- Repo: [src/ui/preferences.ts](src/ui/preferences.ts),
-  [src/input/capabilities.ts](src/input/capabilities.ts),
-  [src/input/profiles.ts](src/input/profiles.ts),
-  [src/input/profileRegistry.ts](src/input/profileRegistry.ts),
-  [src/app.ts](src/app.ts),
-  [src/input/InputController.ts](src/input/InputController.ts),
-  [src/net/pointerWorldAdapter.ts](src/net/pointerWorldAdapter.ts),
-  [tests/solo-smoke.spec.ts](tests/solo-smoke.spec.ts),
-  [AGENTS.md](AGENTS.md).
+- Repo: [src/ui/preferences.ts](../src/ui/preferences.ts),
+  [src/input/capabilities.ts](../src/input/capabilities.ts),
+  [src/input/profiles.ts](../src/input/profiles.ts),
+  [src/input/profileRegistry.ts](../src/input/profileRegistry.ts),
+  [src/app.ts](../src/app.ts),
+  [src/input/InputController.ts](../src/input/InputController.ts),
+  [src/input/PointerWorldAdapter.ts](../src/input/PointerWorldAdapter.ts),
+  [tests/solo-smoke.spec.ts](../tests/solo-smoke.spec.ts),
+  [AGENTS.md](../AGENTS.md).

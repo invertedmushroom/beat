@@ -1,15 +1,13 @@
-# Beat Code-First Engine & Game Modules Plan
+# Multiplayer runtime and game modules
 
-> **Purpose:** Shared engineering roadmap for pivoting `beat` from a fixed-screen JSON rules workbench into a **code-first 2D multiplayer Rapier engine** that hosts diverse, physics-rich pure TypeScript game modules (scrolling side-scrollers with levels, co-op top-down RPGs/roguelites, physics brawlers/sports) on top of `beat`’s verified WebRTC/SpacetimeDB/replay core.
->
-> **Designed for multi-provider / parallel execution:** Milestones below have explicit file ownership, dependency ordering, stable boundaries, and fresh verification commands so work can be handed off cleanly across agents or providers.
+Milestones M1–M5 are complete. This roadmap records how Beat grew from one customizable arena into a playground for multiple games. M6 is an optional WebGL2 renderer. The current guide for adding a game and the runtime overview are maintained separately. [Adding a game](game-modules.md) · [Architecture](architecture.md)
 
 ---
 
 ## 1. Strategic Direction & Rationale
 
-### What Stays (Verified Core Platform — Do Not Rewrite)
-`beat` already has a complete, tested peer-hosted multiplayer foundation:
+### Multiplayer systems reused by both games
+
 * **Transport and codec.** Four WebRTC channels carry control, input, deltas and reliable keyframes. Live sessions use wire v4 with a 32-byte packet header and a 64-bit fencing token. The replay recorder writes v3 packets, and the reader supports saved v1–v3 recordings. [Wire format](networking.md#quantized-snapshots-and-acknowledged-baselines)
 * **Timing, Prediction & Compensation (`src/net/`, `src/engine/lagCompensation.ts`):** RFC 3550 jitter-adaptive `AffineClockSync`, continuous PI-dilated `SnapshotSmoother` with shortest-arc direction interpolation, bounded lag compensation (`<= 150 ms`, respawn-generation & static LOS guards), and bounded `RelicRollbackPredictor`.
 * **Room Directory & Host Migration (`src/rooms/`, `spacetimedb/src/index.ts`, `src/net/hostMigration.ts`):** SpacetimeDB 2.1 control plane (published to Maincloud `beat-rooms`) with monotonic `epoch`/`fencingToken`, 5 s autonomous migration sweep, deterministic candidate election, voluntary mobile handoff, Menu departure flow (`f3a406f`), and full worker checkpoint hydration.
@@ -23,16 +21,15 @@
   * No further investment in the old JSON arena bot AI (`seek`/`kite`/`wander`).
   * No player-facing custom-level JSON copy/paste UI or untrusted `customLevel` wire payloads (keep level data developer-authored in `src/games/<game>/levels/` — e.g. hand-authored JSON or Tiled/LDtk exports — and defer player UGC sharing until a game earns a real visual editor).
   * No Three.js 3D dependency for 2D games (keep 2D rendering lean: Canvas 2D sprite atlases first, with a clean seam for an optional thin WebGL2 2D quad-batch + GLSL shader backend later).
-* **New direction.** Built-in TypeScript games under `src/games/` share the transport, replay, input, and worker runtime. Each game defines how its authoritative simulation runs, how clients render its state (sprites, tilemaps, VFX), how a successor resumes it, and which movement can be predicted locally.
-* **Data vs. behavior boundary:** TypeScript owns all **verbs/behavior** (Rapier physics, sensors, door/switch mechanics, platform carry). Each game keeps any level/map data strictly **private inside its own `src/games/<game>/` folder** (noun/layout data such as geometry, spawns, waypoints, and ID links like `"opensWhen": "bridge-switch"`, or Tiled/LDtk exports). The engine itself stays game-agnostic and only carries a small typed `{ gameId, version, config }` match setup (e.g. `{ levelId }` for built-in levels, or `Ruleset` for Arena Classic).
+* Built-in TypeScript games under `src/games/` share the transport, replay, input, and worker runtime. Each game defines how its authoritative simulation runs, how clients render its state (sprites, tilemaps, VFX), how a successor resumes it, and which movement can be predicted locally.
+* Each game owns its layout data and the TypeScript behavior that interprets it. Floodgate defines geometry, spawns and switch links under `src/games/platformer/levels/`. Its match config selects a built-in level by ID. Arena Classic uses its ruleset as the match config.
 
 ---
 
 ## 2. Shared Runtime Constraints
 
-Before editing any file, respect these hard invariants:
-1. **Structural lint rules (`sgconfig.yml`):** Never import `SpacetimeRoomDirectory`, `LocalRoomDirectory`, or `HttpRoomDirectory` outside `src/rooms/directoryFactory.ts`; never scatter `import.meta.env` access.
-2. **Lazy Rapier WASM chunking:** Never statically value-import any module that imports `@dimforge/rapier2d-compat` from the main UI bundle (`index.js` must stay ~400–430 kB, with `rapier-*.js` in its own lazy chunk and zero Vite `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
+1. Register concrete games in the client registry and the worker entry point. Shared rendering and networking code delegates game-specific state to the active module. The [structural rules](../tools/structural/rules/) check these imports and field accesses.
+2. Keep Rapier WASM out of the initial UI bundle. Client predictors load their physics dependencies on demand.
 3. **Worker stays 100% asset- and DOM-free:** The simulation worker never loads images, audio, Canvas, or WebGL — only collision geometry, deterministic seeded PRNG, and gameplay math, so headless Vitest soak tests and Web Workers run cleanly.
 4. **Deterministic presentation timing (no `setTimeout` animations):** Never replicate sprite frame indices or particle coordinates over WebRTC, and never drive animation state transitions with wall-clock `setTimeout`. Replicate compact semantic state (`anim`, `animStartTick`, `flipX`) + monotonic discrete events (`id`, `tick`, `kind`, `x`, `y`, `actorId?`), and derive exact sprite frames / VFX progress deterministically from `(snapshot.tick - animStartTick)` or frame `dt` so pause and `.beat` replay scrubbing stay frame-accurate forward and backward.
 5. **Live state and match setup.** Send the validated `{ gameId, version, config }` once on join (`welcome`), retain it for checkpoint restoration, and store it once in `.beat` metadata. The room's `contentHash` is the SHA-256 of `stableJson` of that validated setup. For built-in levels, a shipped `(gameId, version, levelId)` always resolves to the same layout. Bump the game version when revising a shipped layout under the same ID. If the required version or level is unavailable, join and replay import report which one is missing. Arena Classic keeps its `Ruleset` as config, including its existing content-pack identifier. Existing `.beat` archives identify Arena Classic implicitly. Each game uses a fixed `worldBounds` envelope and publishes changing state in snapshots. Keep canonical `PlayerInput` stable (`moveX`, `moveY`, `aimDx`, `aimDy`, four action slots).
@@ -60,12 +57,12 @@ src/
 │                         # [Optional M6] Thin WebGL2 2D quad-batch + GLSL shader backend behind same GameRenderer seam
 ├── engine/               # [M3] Thin worker runtime shell: fixed-tick loop, Rapier World + EventQueue,
 │                         #      seeded PRNG (mulberry32, checkpointed), lagCompensation, checkpoint dispatch
-└── games/                # [M3+] Pure TypeScript game cartridges
+└── games/                # [M3+] TypeScript game modules
     ├── types.ts          # GameModule (worker), GameClientModule (renderer + optional lazy ClientPredictor),
     │                     #   GamePresentationEvent, ActorAnimState, GameRapierEvents
     ├── registry.ts       # Built-in game catalog (by game ID and integer version; worker vs. client split)
     ├── arenaClassic/     # [M3] Existing arena/relic mode wrapped behind GameModule (zero regression)
-    ├── platformer/       # [M4] Game #1: Scrolling Rapier side-scroller with levels, switches, moving platforms
+    ├── platformer/       # [M4] Floodgate Ferry levels, switches and moving platforms
     └── rpg/              # Optional later game: co-op scrolling dungeon/RPG
 ```
 
@@ -95,11 +92,11 @@ Host departure in Arena Classic [DONE: f3a406f]
   → [Optional M6] thin WebGL2 2D sprite & GLSL shader backend (bloom, hit-flash, lighting, distortion)
 ```
 
-Start-of-plan status:
+### Milestone results
 * **Host departure in Arena Classic (`tests/host-handoff.spec.ts`):** Complete (`f3a406f`).
 * **Milestone M1 (Scrolling Camera & Viewport Culling):** Complete and verified.
 * **Milestone M3 is complete.** The worker owns the clock, world, event queue, and seeded generator. Arena Classic owns its per-match simulation. Host, client, successor, and replay select the same validated setup. The [browser worker recovery test](../tests/worker-handoff.spec.ts) terminates the original worker and compares future random draws after a successor restores an acknowledged v4 delta.
-* **Launch and Menu are ready for M4a.** Solo and Host accept the selected game's setup. The [launch test](../tests/game-launch.spec.ts) exercises a second registered game while preserving an unfinished Arena draft. Opening Menu keeps the session alive and shows actions for the current role.
+* **Game launch and Menu.** Solo and Host accept the selected game's setup. The [launch test](../tests/game-launch.spec.ts) exercises a second registered game while preserving an unfinished Arena draft. Opening Menu keeps the session alive and shows actions for the current role.
 * **M4a is playable as Floodgate Ferry.** Choose it in the lobby for Solo or Host. The keeper latches the switch on the west ramp and a rider takes the ferry to the east beacon. One player can perform both roles. The [Rapier tests](../src/games/platformer/platformer.test.ts) cover checkpoint respawn, deck carry and v4 restoration. The [browser tests](../tests/platformer.spec.ts) exercise a Menu handoff and a renderer crash while riding, then import the successor's replay into a fresh browser and seek across the crossing. The two live cases use the same isolated SpacetimeDB setup and `BEAT_TEST_STDB_HANDOFF=1` as Arena handoff tests. Remote ferry riders are aligned at draw time via the smoother's clamped `renderTick`; generalizing carrier alignment into a `ClientPredictor` hook waits until a second moving-carrier game exists (post-M4).
 
 * **M4b is playable as a three-stage crossing.** Either rider can take the party through a lit beacon. Bellows Gallery (124 m) uses a spring pad and a one-way switch gallery. Counterweight Works (148 m) uses spring-driven presses whose contact forces can send a rider back to their last checkpoint. Platformer v2 uses a fixed 148 × 22 m coordinate range for the whole match. V1 recordings retain the original Floodgate layout and coordinate range.
@@ -145,12 +142,12 @@ M2 supplies live feedback cues through both shipped client modules. M5 adds buil
 * **Acceptance Criteria:**
   * Real Rapier2D WASM unit test verifying contact start/stop, sensor enter/exit, and contact-force threshold events fire accurately on `world.step(eventQueue)`.
   * Send a v4 keyframe to a client, acknowledge it, advance the seeded generator, and send a delta against that baseline. Record the original worker's next draws and discard the worker. Restore a fresh successor from the client's retained match setup and decoded snapshot at the delta tick. Its next draws must match.
-  * Existing Vitest suite (261+ tests), structural lint, and Vite build pass with Rapier still lazy-loaded (`index-*.js` ~420 kB, zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
+  * The unit tests, structural checks and production build pass with the browser-side Rapier dependency in a lazy-loaded chunk.
 
 ---
 
-### Milestone M4 — Game Module #1: Scrolling Rapier Side-Scroller (Levels, Co-op & Sprites) *(M4a and M4b complete)*
-* **Goal:** Prove the code-first `GameModule` + scrolling camera + full Rapier2D + sprite/animation architecture end-to-end with a genuinely fun, multiplayer-ready side-scroller that could never be built from JSON menus.
+### Milestone M4 — Floodgate Ferry (Levels, Co-op & Sprites) *(M4a and M4b complete)*
+* **Goal.** Build a scrolling co-op game that exercises character movement, stage transitions, host handoff and replay.
 * **First playable vertical slice (M4a).** Two players operate a switch and a locked door, ride a moving platform, and reach the exit. Author Level 1 as developer-owned layout data inside `src/games/platformer/levels/` (`spawns`, `solids`, `switches`, `doors` with `opensWhen`, `movingPlatforms`, and `exit`) with documented origin, axes, and units (structured cleanly so Tiled/LDtk JSON exports can feed it later). A lightweight dev-time validator (`validatePlatformerLevel`) checks unique IDs, valid switch references, and that geometry stays within `worldBounds` throughout platform travel.
 * **Level selection.** `PlatformerConfig` selects the starting level with `{ levelId: string }`, validated against the game version's built-in catalog. During play, the platformer uses the active level for simulation, rendering, and prediction. On handoff or replay seek, resolve the level identified by the restored tick. Add match options such as `teamLives` or `difficulty` when they have defined gameplay consequences.
 * **M4a handoff.** Pass hosting from Menu while the remaining player is riding the platform. Verify the door stays open, the platform continues in the correct direction, and the remaining player can finish. Scrub the successor's replay to the switch activation before handoff and the exit afterward. Exercise sudden host loss separately.
@@ -162,10 +159,10 @@ M2 supplies live feedback cues through both shipped client modules. M5 adds buil
   * `src/games/registry.ts` (register `platformer`)
 * **Core Rapier2D & Presentation Features Exercised:**
   1. **`RAPIER.KinematicCharacterController` (`world.createCharacterController(0.02)`):** The shipped rider uses slopes, autostep, snap-to-ground, coyote time and jump buffering. Wall sliding remains a gameplay follow-up.
-  2. **`EventQueue` Sensors (`setSensor(true)` + `ActiveEvents.COLLISION_EVENTS`):** Checkpoints, collectible coins/keys, locked doors/switches, bounce pads, hazards/spikes, and level exit portals.
+  2. **`EventQueue` Sensors (`setSensor(true)` + `ActiveEvents.COLLISION_EVENTS`):** Switches, checkpoints, hazards and stage exits use sensor events. Switches open doors and start ferries.
   3. **Kinematic Moving Platforms & One-Way Ledges:** Platform carry velocity inherited cleanly when standing on a moving platform.
-  4. **Deterministic Sprites & Animations (`src/assets/spriteAtlas.ts`):** Base locomotion (`idle`, `run`, `jump`, `fall`) + one-shot overlays (`dash`, `land`, `hurt`) computed deterministically from `(snapshot.tick - anim.startTick)`, parallax background layers, and particle bursts driven by `GamePresentationEvent`s (zero `setTimeout` timers; scrubs cleanly in replays).
-  5. **Multiplayer, handoff, and replay:** Match setup (`welcome`, `EngineCheckpoint`, `.beat` metadata) carries `PlatformerConfig` (`{ levelId }`) once; wire v4 snapshots carry only live state (active `levelId`, checkpoints, moving-platform phase/direction, switches, doors, collectibles, and actor `anim` state) needed to resume from a client snapshot.
+  4. **Deterministic Sprites & Animations (`src/assets/spriteAtlas.ts`):** Base locomotion (`idle`, `run`, `jump`, `fall`) + one-shot clips (`land`, `hurt`) computed deterministically from `(snapshot.tick - anim.startTick)`, parallax background layers, and particle bursts driven by `GamePresentationEvent`s (zero `setTimeout` timers; scrubs cleanly in replays).
+  5. **Multiplayer, handoff, and replay:** Match setup (`welcome`, `EngineCheckpoint`, `.beat` metadata) carries `PlatformerConfig` (`{ levelId }`) once; wire v4 snapshots carry only live state (active `levelId`, rider checkpoints and supports, switch ticks, press motion, finish tick and actor animation state) needed to resume from a client snapshot.
 * **Acceptance Criteria:**
   * Real Rapier2D WASM integration tests in `src/games/platformer/platformer.test.ts`: slope climbing, jump + landing contact event, moving platform carry, sensor checkpoint/switch/door unlock, hazard respawn at last checkpoint, `validatePlatformerLevel` bounds/reference checks across all built-in levels, and checkpoint restore parity.
   * On Level 1, exercise Menu handoff and sudden host loss. For multi-stage play, start on Level 1, advance to Level 2, and pass hosting there. The successor must resume on Level 2. Open the exported replay in a fresh browser, seek backward across the transition and then forward, and verify a landmark unique to each level.
@@ -194,7 +191,7 @@ M2 supplies live feedback cues through both shipped client modules. M5 adds buil
 
 ---
 
-### Milestone M5 — Game Picker and Arena Classic Workbench
+### Milestone M5 — Game Picker and Arena Classic Workbench *(DONE)*
 * **Goal:** Let players select and host any built-in `GameModule`, pick its built-in level or compact match options, and keep the Arena Classic workbench scoped strictly to Arena Classic.
 * **Depends On:** M3, M4.
 * **Owned Files:**
@@ -214,17 +211,3 @@ M2 supplies live feedback cues through both shipped client modules. M5 adds buil
 * **Design Notes:**
   * Custom ~15 KB WebGL2 instanced quad batcher (`src/render/webgl2/`) sharing the exact `CameraState` and `SpriteAtlas` manifests from M1/M4, with a transparent Canvas 2D HUD overlay on top for crisp text/bars/menus.
   * Automatic fallback to Canvas 2D if WebGL2 context creation fails or is lost (`webglcontextlost`).
-
----
-
-## 5. Multi-Provider Handoff Checklist
-
-When delegating a milestone (M3, M4, M2, M5, or M6) to another provider or session, pass:
-1. This file (`docs/code-first-engine-plan.md`) + the specific milestone ID (e.g., `"Implement M3 from docs/code-first-engine-plan.md"`).
-2. Require the provider to stay strictly within that milestone’s **Owned Files** (or document any necessary shared seam change).
-3. Require fresh execution and reported output of:
-   * `npm test`
-   * `npm run lint`
-   * `npm run lint:structural`
-   * `npm run test:structural`
-   * `npm run build` (verify `dist/assets/index-*.js` stays ~400–430 kB with no `[INEFFECTIVE_DYNAMIC_IMPORT]` warning).

@@ -7,7 +7,7 @@
   "display": "standalone",
   "background_color": "#141414",
   "theme_color": "#141414",
-  "description": "Browser-hosted arena rooms with Rapier2D and WebRTC.",
+  "description": "A multiplayer physics playground. Play co-op games or host a match in your browser.",
   "icons": [
     {
       "src": "icon.svg",

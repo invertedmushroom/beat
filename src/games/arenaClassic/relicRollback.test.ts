@@ -1,13 +1,13 @@
-import { createArenaClassicClientModule } from '../games/arenaClassic/render';
+import { createArenaClassicClientModule } from './render';
 import { describe, expect, it } from 'vitest';
-import { createDefaultRuleset } from '../engine/defaultRules';
-import type { EngineSnapshot, PlayerInput, PlayerSnapshot, RelicPushObjective } from '../engine/protocol';
+import { createDefaultRuleset } from '../../engine/defaultRules';
+import type { EngineSnapshot, PlayerInput, PlayerSnapshot, RelicPushObjective } from '../../engine/protocol';
 import {
   MAX_RELIC_ROLLBACK_TICKS,
   RELIC_SMOOTH_DECAY_RATE,
   RelicRollbackPredictor,
-} from '../games/arenaClassic/relicRollback';
-import { SnapshotSmoother } from './snapshotSmoothing';
+} from './relicRollback';
+import { SnapshotSmoother } from '../../net/snapshotSmoothing';
 
 function makePlayer(id: string, x: number, y: number, lastInputSequence = 1): PlayerSnapshot {
   return {

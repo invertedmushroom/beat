@@ -130,21 +130,23 @@ network formats are unchanged.
 
 - `src/net/webrtc.ts` has `HostSession` and `ClientSession`.
 - The host uses STDB/local directory signals to exchange offers/answers/ICE.
-- Once established, the host uses separate data channels: reliable control, partially reliable input, best-effort snapshot deltas, and a reliable keyframe channel for codec v2.
+- Once established, the host uses separate data channels: reliable control, partially reliable input, best-effort snapshot deltas, and a reliable keyframe channel using wire codec v4 (32-byte header with 64-bit fencing token).
 - The host remains authoritative for simulation and broadcasts snapshots to clients.
 - `src/net/clockSync.ts` estimates the affine host clock from control-channel NTP timestamps. `ClientSession` paces the input ring against worker tick deadlines.
-- `src/net/snapshotCodec.ts` owns shared quantized preparation, per-peer acknowledged baselines, bounded fragmentation, and atomic reconstruction. `snapshotBinary.ts` owns the reusable binary writer and ID-matched array patches in codec v2.
-- `src/games/arenaClassic/collisionPrediction.ts` owns the visual Rapier world used by `SnapshotSmoother` for local input replay and short remote packet gaps. Arena’s client predictor disposes its physics worlds when the client session ends.
-- See [networking.md](networking.md) for wire formats, recovery limits, and timing assumptions.
+- `src/net/snapshotCodec.ts` owns shared quantized preparation, per-peer acknowledged baselines, bounded fragmentation, and atomic reconstruction. `snapshotBinary.ts` owns the reusable binary writer, ID-matched array patches, and unquantized `gameState` payloads.
+- On network clients, `src/net/snapshotSmoothing.ts` buffers snapshots, adjusts the render clock for jitter and calls the game’s predictor when one is available. Solo, Host and Lab interpolate consecutive simulation ticks through `LocalSnapshotInterpolator` in `src/render/frameInterpolation.ts`.
+- See [networking.md](networking.md) for wire formats, recovery limits, and timing assumptions, and [game-modules.md](game-modules.md) for the module contract.
 
-## Engine runtime
-
-### Entry points
+## Simulation worker
 
 - `src/engine/gameWorker.ts` owns the match clock, Rapier world, event queue, and checkpointed RNG.
 - `EngineClient` on the main thread communicates with the worker.
 - The worker keeps all game state and publishes snapshots.
 - The worker publishes its next accumulator deadline in the absolute monotonic host clock. `EngineClient` caches that timing for pongs and emits timing updates to the host's phase detector. The host pushes phase changes over control so clients can reschedule pending inputs without waiting for another ping.
+
+## Arena Classic simulation
+
+The following systems belong to Arena Classic. Floodgate Ferry implements its rider movement and contacts in its own game module.
 
 ### Players and NPCs
 
@@ -185,22 +187,23 @@ network formats are unchanged.
 
 ## Room metadata
 
-When hosting, the room advertisement contains:
+When hosting, the room advertisement (`RoomInfo` in `src/rooms/directory.ts`) contains:
 
 - `roomId`, `hostPeerId`: runtime-generated IDs.
 - `name`: lobby room title.
-- `rulesetId`: from the selected ruleset.
-- `rulesetHash`: computed from the validated ruleset.
-- `contentHash`, `mapBundleId`: from the ruleset.
+- `gameId`, `gameVersion`: registered game module identity and version.
+- `contentHash` identifies the validated game setup. Arena Classic also advertises its rules ID, name, hash and map bundle ID. Other games fill the legacy ID fields with the game ID and use the setup hash as `rulesetHash`.
 - `playerCount`, `maxPlayers`: room capacity values.
 - `transport`: always `webrtc`.
-- `status`: `open`, `full`, or `closed`.
+- `status`: `open`, `full`, `migrating`, or `closed`.
+- `epoch?`, `fencingToken?`, `freezeTick?`, `migratingSince?`, `departedHostPeerId?`: host-migration authority state.
 - `createdAt`, `lastHeartbeat`: runtime timestamps.
 
 ## Code ownership and editing
 
-- `src/engine/rulesValidation.ts` defines the supported rule schema and validator ranges.
-- `src/engine/protocol.ts` defines the TypeScript types for rules, abilities, mechanics, and snapshots.
-- `src/app.ts` wires the UI, rules editing, room flow, and engine lifecycle.
-- `src/games/arenaClassic/simulation.ts` owns Arena Classic gameplay and the state of each match.
+- `src/games/types.ts` and `src/games/registry.ts` define the game-module contracts and versioned registry (see [game-modules.md](game-modules.md)).
+- `src/engine/rulesValidation.ts` defines the supported Arena Classic rule schema and validator ranges.
+- `src/engine/protocol.ts` defines the TypeScript types for commands, events, snapshots, and Arena Classic rules.
+- `src/app.ts` wires the UI, Arena rules editing, room flow, and engine lifecycle.
+- `src/games/arenaClassic/` and `src/games/platformer/` own simulation, prediction, rendering, and frame sampling for their games.
 - `src/rooms/spacetimeDirectory.ts` contains STDB integration and hosted-room lifecycle.

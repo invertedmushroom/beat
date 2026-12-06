@@ -4,13 +4,14 @@
 
 [![Play Beat — open in your browser](docs/images/play.svg)](https://invertedmushroom.github.io/beat/)
 
-**Build an arena. Pick your abilities. Host the match in your browser.**
+Beat is a playground for multiplayer physics games that run in the browser.
+Play **Arena Classic** to try a combat kit or tinker with its rules. In **Floodgate Ferry**,
+play solo or with a friend to open gates, ride ferries and cross three stages.
 
-Beat is a 2D arena game and rules playground for desktop and phones.
+One player's browser hosts the match and runs the Rapier2D simulation. Other players
+connect over WebRTC. You can also add a game to this repo as a TypeScript module.
 
-The host's browser runs the authoritative Rapier2D simulation in a Web Worker. Players
-connect over WebRTC; SpacetimeDB handles finding rooms and exchanging connection details.
-
+[Add a game to Beat](docs/game-modules.md) ·
 [Phone setup](docs/pwa.md#https-on-a-same-wi-fi-phone) ·
 [Netcode](docs/networking.md) · [Replay debugger](docs/replays.md)
 
@@ -18,29 +19,14 @@ connect over WebRTC; SpacetimeDB handles finding rooms and exchanging connection
 
 *Physics Playground in Lab. Spawn actors, cast physics abilities, pause the simulation and inspect what happened.*
 
-## What you can play with
+## Games
 
-- **Three match kits:** Duel, King of the Hill and Relic Push. Push or shoot the relic
-  into a goal, contest a zone, or trade eliminations. Kits support two to six players,
-  depending on the mode.
-- **Ten ability cards, four slots:** bolts, charged rail shots, melee sweeps, radial
-  knockback, dashes, snaring orbs and a tethered wrecking weight. Swap cards and combine
-  Turbo Cooldowns, Giant Projectiles and Strong Knockback.
-- **Four movement styles:** twin stick with independent aim, turn-to-aim tank controls,
-  four-way movement, and platforming with gravity, jumping and air control.
-- **Physics you can tune:** push dynamic bodies, strike the relic with weapons, enable
-  a bouncy ball, or explore drag, snare and tether effects in Physics Playground.
-- **Composable mechanics:** add status effects, resource-driven combos, bleeding and
-  conditional low-HP damage. The workbench exposes ability shapes, timings, effects
-  and trigger links; validated JSON lets you go further.
-- **A live test bench:** spawn training actors and NPCs, pause, reset and inspect
-  mechanics and AI traces while testing your loadout.
-- **Portable `.beat` replays:** record, export, import, scrub, slow down and step
-  through recorded frames. Client clips can overlay a prediction ghost and show the
-  error against the authoritative position at the same tick.
-- **An installable phone app:** touch movement and drag-to-aim skills, fullscreen,
-  screen wake lock and updates deferred during play. After the first complete download,
-  practice, the workbench and replay-file playback work offline.
+- **Arena Classic.** Choose Duel, King of the Hill or Relic Push. In the Workbench you
+  can change movement, swap the four equipped abilities and add mechanics such as
+  combos. Open the Lab to try your rules against a dummy before hosting a match.
+- **Floodgate Ferry.** Throw the switch and catch the ferry in the first stage, jump
+  the spillway in Bellows Gallery, then cross the presses in Counterweight Works.
+  The game picker lets you start on any of the three stages.
 
 ![Beat's match builder with Duel, King of the Hill and Relic Push cards and the current arena configuration](docs/images/workbench.png)
 
@@ -48,11 +34,13 @@ connect over WebRTC; SpacetimeDB handles finding rooms and exchanging connection
 
 ### Controls
 
-On desktop, move with **WASD / arrow keys**, aim with the mouse, and cast with
-**left click / Space** or **1–4**. Hold charged skills to power them up; they fire
-on release or at full charge. On phones, use the movement stick and press-drag-hold
-the skill buttons to aim. Movement and aim behavior follow the selected rules and
-control profile.
+In Arena Classic, move with **WASD** or the **arrow keys**, aim with the mouse, and
+cast with **left click**, **Space** or **1–4**. Charged abilities fire on release or,
+when configured, at full charge. On phones, the selected control profile determines
+how the movement stick and aim buttons behave.
+
+In Floodgate Ferry, move with **A/D** or **Left/Right** and jump with **W**, **Up** or
+**Space**. On touchscreens, push the movement stick up to jump.
 
 ## How rooms work
 
@@ -61,15 +49,14 @@ that host and receive authoritative snapshots. SpacetimeDB provides the room dir
 host identity, join ledger and WebRTC signaling. A TURN service relays WebRTC traffic
 when direct connectivity needs help.
 
-The netcode includes four-timestamp affine clock synchronization, tick-aware input
-pacing, quantized binary snapshots, deltas against each client's acknowledged baseline,
-and reliable keyframe recovery. Local input prediction and short remote extrapolation
-use browser-side Rapier physics against arena obstacles. The [networking guide](docs/networking.md)
-covers the prediction limits, collision scope and packet-loss recovery.
+In a SpacetimeDB room, **Menu → Leave and pass hosting** transfers the running match
+to an eligible player. If the host disconnects, the room can elect a successor.
+The [networking guide](docs/networking.md) explains how clients handle latency and
+recover from missing snapshots.
 
-The host needs to keep its page open; leaving a hosted
-room ends that room. Keep a copy of custom rules and export replay files you want to
-retain across reloads.
+Use **Save replay** to keep a recording as a `.beat` file. You can reopen it, scrub
+through the match or step through individual samples. After the first complete PWA
+download, Solo, Lab and replay playback also work offline.
 
 ## Run locally
 
@@ -157,10 +144,11 @@ versions aligned when upgrading.
 
 | Guide | What it covers |
 | --- | --- |
+| [Authoring game modules](docs/game-modules.md) | Adding a TypeScript game to Beat, from simulation and rendering to host handoff. |
 | [Architecture](docs/architecture.md) | Browser, worker, renderer, workbench and networking ownership. |
 | [Rules and room configuration](docs/room-config-guide.md) | Authoring an arena, movement, loadout and mechanics. |
 | [Rule semantics](docs/rules-implementation.md) | What each ruleset field does in the simulation. |
-| [Engine flow](docs/engine-flow.md) | Ticks, physics, combat, statuses and resources. |
+| [Engine flow](docs/engine-flow.md) | Worker ticks and Arena Classic combat, statuses and resources. |
 | [Networking](docs/networking.md) | Clock sync, input pacing, compression, prediction and recovery. |
 | [Replays](docs/replays.md) | Clip retention, file validation and aligned prediction ghosts. |
 | [PWA and phone setup](docs/pwa.md) | HTTPS, installation, offline behavior, updates and wake lock. |
@@ -171,6 +159,7 @@ versions aligned when upgrading.
 ```powershell
 npm run lint
 npm run lint:structural
+npm run test:structural
 npm run build
 npm test
 npm run test:e2e

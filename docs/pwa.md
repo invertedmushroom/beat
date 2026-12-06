@@ -15,14 +15,9 @@ relative scope/start URL, including GitHub Pages deployments under `/beat/`.
 
 ## Updates and state loss
 
-New releases finish downloading and wait. Beat does not automatically activate a waiting
-worker or reload an existing page. **Apply update** is allowed only in the idle menu;
-Solo, Lab, host, client and replay modes reject the action. Leaving a hosted room ends
-that room. Results/rematches must retain this protection while their room remains live.
+After a new release downloads, choose **Apply update** from the lobby. Finish or leave your current session first. A host with an eligible successor can choose **Menu → Leave and pass hosting** to keep the match running for the other players.
 
-Applying requires confirmation because reload discards in-memory recordings, imported
-clips, custom rules and other session UI state. Export the replay or copy rules first.
-There is no new durable replay store or storage migration in this change.
+Applying the update reloads the page. Export any replay or copy custom rules you want to keep before confirming.
 
 The waiting worker checks all open windows under its scope and refuses activation if
 any other Beat window/tab exists, even if idle or suspended. Close those windows and
