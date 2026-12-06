@@ -16,6 +16,8 @@ import type { PlayerAimMode, PlayerMovementMode } from '../engine/protocol';
 import type { CapabilityBucket, InputCapabilities } from './capabilities';
 import { coerceProfileToRules } from './profileRegistry';
 
+export type ControlModes = { movement: PlayerMovementMode; aim: PlayerAimMode };
+
 export type UiProfileId =
   | 'desktop-kbm'
   | 'mmo-touch'
@@ -142,11 +144,11 @@ const BUILTIN_PROFILES: Readonly<Record<Exclude<UiProfileId, 'custom'>, UiProfil
   },
   'platform-touch': {
     id: 'platform-touch',
-    movementWidget: 'leftRightButtons',
-    aimWidget: 'skillDragOnly',
-    showFirePad: false,
-    showMovePad: false,
-    showJumpButton: true,
+    movementWidget: 'leftStick',
+    aimWidget: 'firePad',
+    showFirePad: true,
+    showMovePad: true,
+    showJumpButton: false,
     skillBarLayout: 'cluster-right',
     widgetScale: 1,
     widgetOpacity: 0.88,
@@ -211,16 +213,11 @@ export function defaultProfileForCapabilities(capabilities: InputCapabilities): 
 }
 
 /**
- * Rules-aware adjustment: a saved profile may not match the active ruleset
- * (e.g. user picked `mmo-touch` but the rules say `movement=platform`).
- * Returns a profile id that is at least *coherent* with the rules, while
- * preserving the user's choice when it already fits.
- *
- * Pure function so it can be unit-tested without DOM.
+ * Adjusts a device default to the game's movement and aim modes.
  */
 export function adaptProfileToRules(
   profile: UiProfileId,
-  rules: { movement: PlayerMovementMode; aim: PlayerAimMode },
+  rules: ControlModes,
 ): UiProfileId {
   return coerceProfileToRules(profile, rules);
 }

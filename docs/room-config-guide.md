@@ -2,7 +2,7 @@
 
 ## Match and experiment library
 
-Press **Choose match / experiment** in the lobby. The **Library** has two categories:
+Select **Arena Classic** in the lobby, then press **Choose match / experiment**. The **Library** has two categories:
 **Matches** for complete games and **Experiments** for mechanics examples. Browsing
 categories preserves your current rules. Selecting a match replaces them with that kit.
 
@@ -68,7 +68,7 @@ play and opens Advanced JSON for correction. While a draft is invalid, configura
 cards explicitly show the last valid rules, and movement/mechanic package controls are
 disabled to preserve the draft.
 
-The Menu
+## Lobby and Workbench controls
 
 | Setting | Where | What it affects | Notes |
 | --- | --- | --- | --- |
@@ -95,12 +95,12 @@ When you press `Host`, the app builds a `RoomInfo` record. Only some of its fiel
 | `hostPeerId` | Generated for the local peer | No | Runtime peer ID. |
 | `name` | Lobby `Room` input | Yes | Falls back to `"<Name>'s room"` if the field is blank. |
 | `gameId`, `gameVersion` | Registered game descriptor | No | Identifies the version required to join. |
-| `rulesetId` | `rules.id` | Yes | Good for human-readable preset naming/versioning. |
+| `rulesetId` | Arena rules ID or game ID | Arena only | Floodgate Ferry uses its registered game ID. |
 | `rulesetHash` | Arena rules fingerprint | No | Other games use the setup hash. |
 | `contentHash` | Hash of the validated `{ gameId, version, config }` | No | Includes the selected starting level or complete Arena rules. |
-| `mapBundleId` | `rules.mapBundleId` | Yes | Host advertises it exactly as written in the rules. |
+| `mapBundleId` | Arena map bundle or game ID | Arena only | Floodgate Ferry advertises its game ID here. Its starting level is in the game config. |
 | `playerCount` | Runtime | No | Starts at `1` for the host and changes as peers join/leave. |
-| `maxPlayers` | `rules.maxPlayers` | Yes | Room capacity comes directly from the ruleset. |
+| `maxPlayers` | Game descriptor or config | Arena only | Arena Classic takes capacity from its rules. Floodgate Ferry allows two riders. |
 | `transport` | Fixed by code | No | Always `webrtc`. |
 | `status` | Runtime | Not directly | Uses `open`, `full`, or `closed`. |
 | `createdAt` | Runtime | No | Host timestamp. |

@@ -40,7 +40,8 @@ when configured, at full charge. On phones, the selected control profile determi
 how the movement stick and aim buttons behave.
 
 In Floodgate Ferry, move with **A/D** or **Left/Right** and jump with **W**, **Up** or
-**Space**. On touchscreens, push the movement stick up to jump.
+**Space**. Drag the
+movement stick sideways to walk. Push it up or tap the other pad to jump.
 
 ## How rooms work
 

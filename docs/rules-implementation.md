@@ -109,27 +109,26 @@ Each `objective.scoreZones[]` entry includes:
   - `groundProbeDistance`: vertical raycast length for grounding detection, e.g. `0.1`.
 - `player.aim.mode`: `free` or `facing`.
 
-### Local control adaptation (not part of the rules hash)
+### Local control profiles
 
-The ruleset does **not** encode a UI profile. Local ergonomics are chosen by
-the client and then coerced into a rules-compatible profile through the public
-entry-point in `src/input/profiles.ts`, which delegates compatibility metadata
-to `src/input/profileRegistry.ts`.
+The Controls picker shows the active profile. A manual selection takes effect
+immediately and is saved for that device's input capabilities across games.
+All profiles are available to try.
 
-- `platform` movement preserves `desktop-kbm`, `tap-move`, `tap-fire`, and
-  `platform-touch`; incompatible profiles fall back to `platform-touch`.
-- `tank` movement preserves `tank-touch`, `tank-single`, `tank-single-tap`,
-  `desktop-kbm`, `tap-move`, and `tap-fire`; other touch layouts fall back to
-  `tank-touch`.
-- `aim.mode = facing` coerces free-aim touch profiles such as `mmo-touch`,
-  `tap-fire`, and `tank-single-tap` to `tank-touch` so the UI matches the rule
-  semantics.
-- `orthogonal` movement preserves `orthogonal-touch`, `desktop-kbm`,
-  `tap-move`, and `tap-fire`; incompatible profiles fall back to
-  `orthogonal-touch`.
+On first use, if the device default does not fit the game's movement and aim
+modes, the registry checks these fallbacks in order.
 
-This separation keeps gameplay/network rules authoritative while letting the
-same ruleset feel ergonomic on desktop, phone, and hybrid devices.
+| Movement or aim | Fallback |
+| --- | --- |
+| Platform movement | Platform touch |
+| Tank movement or facing aim | Tank touch |
+| Orthogonal movement | Orthogonal stick |
+
+In Floodgate Ferry, the touch-only default is Platform touch. One stick moves
+the rider and jumps when pushed up. Tapping the opposite pad also jumps.
+Manually choosing Tank touch splits the axes across pads. The throttle pad
+supplies vertical input for jumping, and the steering pad moves the rider sideways.
+[Profile compatibility and fallbacks](../src/input/profileRegistry.ts)
 
 ### Obstacles
 

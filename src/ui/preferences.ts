@@ -1,9 +1,11 @@
 import {
+  adaptProfileToRules,
   BUILTIN_PROFILE_IDS,
   defaultCustomProfile,
   defaultProfileForBucket,
   getBuiltinProfile,
   type AimWidget,
+  type ControlModes,
   type Handedness,
   type HintVerbosity,
   type MovementWidget,
@@ -206,13 +208,17 @@ export function migrateV1ToV2(v1: UiPreferences): UiPreferencesV2 {
 
 /**
  * Returns the profile the user has selected for a given capability bucket,
- * or the recommended default for that bucket if none is set.
+ * or a game-appropriate device default when the player has not chosen one.
  */
 export function resolveActiveProfileId(
   preferences: UiPreferencesV2,
   bucket: CapabilityBucket,
+  modes?: ControlModes,
 ): UiProfileId {
-  return preferences.activeProfileByBucket[bucket] ?? defaultProfileForBucket(bucket);
+  const saved = preferences.activeProfileByBucket[bucket];
+  if (saved) return saved;
+  const deviceDefault = defaultProfileForBucket(bucket);
+  return modes ? adaptProfileToRules(deviceDefault, modes) : deviceDefault;
 }
 
 export function resolveProfile(preferences: UiPreferencesV2, id: UiProfileId): UiProfile {

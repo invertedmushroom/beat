@@ -11,16 +11,14 @@ import type {
   MechanicTraceSnapshot,
   NpcArchetype,
   NpcSpawn,
-  PlayerAimMode,
   PlayerInput,
-  PlayerMovementMode,
   Ruleset,
   RuntimeNpcConfig,
 } from './engine/protocol';
 import { detectCapabilities, type InputCapabilities } from './input/capabilities';
 import { InputController, type TouchControlElements } from './input/InputController';
 import { PointerWorldAdapter } from './input/PointerWorldAdapter';
-import { adaptProfileToRules, BUILTIN_PROFILE_IDS, type UiProfileId } from './input/profiles';
+import { BUILTIN_PROFILE_IDS, type UiProfileId } from './input/profiles';
 import { getControlProfileOptions, getProfileBehavior, type OverrideKey } from './input/profileRegistry';
 import { installTapFirePointerGesture } from './input/tapFirePointerGesture';
 import { HostMigrationCoordinator } from './net/hostMigration';
@@ -296,6 +294,13 @@ export class BeatApp {
       if (this.passingHost) event.preventDefault();
     });
     this.controlProfileSelect.addEventListener('change', () => this.handleControlProfileChange());
+    this.controlProfileSelect.addEventListener('click', () => {
+      // Confirming the current option closes the native picker without a change event.
+      if (CSS.supports('selector(select:open)') && !this.controlProfileSelect.matches(':open')) {
+        this.canvas.focus({ preventScroll: true });
+      }
+    });
+    this.arenaView.addEventListener('pointerdown', this.dismissFocusedProfilePicker, true);
     this.refreshRoomsButton.addEventListener('click', () => void this.refreshRoomsNow());
     for (const button of this.fullscreenButtons) {
       button.addEventListener('click', () => void this.toggleFullscreen());
@@ -351,6 +356,7 @@ export class BeatApp {
     this.canvas.removeEventListener('pointermove', this.onCanvasPointerMove);
     this.canvas.removeEventListener('pointerleave', this.onCanvasPointerLeave);
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDownForHover);
+    this.arenaView.removeEventListener('pointerdown', this.dismissFocusedProfilePicker, true);
     this.root.removeEventListener('click', this.unlockGameAudio);
     window.removeEventListener('keydown', this.unlockGameAudio);
     this.root.removeEventListener('pointerup', this.unlockGameAudio);
@@ -1690,12 +1696,9 @@ export class BeatApp {
     shell.dataset.touchHandedness = this.uiPreferences.touchHandedness;
     shell.dataset.hudDensity = this.uiPreferences.hudDensity;
     shell.dataset.controlBucket = this.capabilities.bucket;
-    const profileId = this.resolveControlProfileId();
+    const profileId = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket, this.activeControlModes());
+    this.controlProfileSelect.value = profileId;
     shell.dataset.controlProfile = profileId;
-    if (this.controlProfileSelect) {
-      const selectedRaw = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket);
-      this.controlProfileSelect.value = selectedRaw;
-    }
     this.applyControlProfile(profileId);
     const log = this.root.querySelector<HTMLDetailsElement>('#arena-log');
     if (log) {
@@ -1703,24 +1706,12 @@ export class BeatApp {
     }
   }
 
-  /**
-   * Picks the active control profile for the current capability bucket and
-   * coerces it to be coherent with the active ruleset's movement/aim modes.
-   * Surfaced via `data-control-profile` on the app shell so tests and CSS can
-   * branch on it; runtime gating lives in {@link applyControlProfile}.
-   */
-  private activeControlModes(): { movement: PlayerMovementMode; aim: PlayerAimMode } | undefined {
+  private activeControlModes(): GameDescriptor['controlModes'] {
     const rules = this.mode === 'idle' ? this.editableRuleset : this.ruleset;
     if (rules) {
       return { movement: rules.player.movement.mode, aim: rules.player.aim.mode };
     }
-    return this.matchSetup ? getGameDescriptor(this.matchSetup.gameId).controlModes : undefined;
-  }
-
-  private resolveControlProfileId(): UiProfileId {
-    const base = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket);
-    const modes = this.activeControlModes();
-    return modes ? adaptProfileToRules(base, modes) : base;
+    return this.matchSetup ? getGameDescriptor(this.matchSetup.gameId, this.matchSetup.version).controlModes : undefined;
   }
 
   /**
@@ -1823,11 +1814,15 @@ export class BeatApp {
     delete this.arenaHintEl.dataset.visible;
   }
 
-  /**
-   * Persists the user's profile choice for the current capability bucket and
-   * re-applies UI prefs so the rules-adapted profile id, data attributes, and
-   * pointer-world subscription update in lock-step.
-   */
+  private readonly dismissFocusedProfilePicker = (event: PointerEvent): void => {
+    if (event.target !== this.canvas || document.activeElement !== this.controlProfileSelect) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // Keep the release off the canvas too, so this focus gesture cannot cast or jump.
+    this.arenaView.setPointerCapture(event.pointerId);
+    this.canvas.focus({ preventScroll: true });
+  };
+
   private handleControlProfileChange(): void {
     const raw = this.controlProfileSelect.value;
     if (!isUiProfileId(raw)) {
@@ -1842,6 +1837,7 @@ export class BeatApp {
     };
     saveUiPreferencesV2(this.uiPreferencesV2);
     this.applyUiPreferences();
+    this.canvas.focus({ preventScroll: true });
   }
 
   /**
@@ -2549,7 +2545,7 @@ function shellHtml(): string {
 
       ${workbenchHtml()}
       <section id="arena-view" class="arena-view" hidden>
-        <canvas id="arena" class="arena" aria-label="Beat arena"></canvas>
+        <canvas id="arena" class="arena" aria-label="Beat arena" tabindex="-1"></canvas>
         <div class="hud">
           <div id="status-line">starting</div>
           <div id="match-line">match idle</div>

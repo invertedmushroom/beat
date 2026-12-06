@@ -218,13 +218,19 @@ Keyframes use `beat-keyframe`, a reliable ordered channel separate from control 
 
 ## Local input prediction
 
+The shared snapshot smoother buffers authoritative snapshots and calls the game’s
+optional client predictor. Floodgate Ferry replays up to six unacknowledged inputs
+through its rider simulation and interpolates remote riders from snapshots.
+Arena Classic also predicts remote collisions and relic motion, and records the
+local prediction history used for replay ghosts. [Floodgate predictor](../src/games/platformer/predictor.ts) · [Arena predictor](../src/games/arenaClassic/predictor.ts)
+
 The host attempts a snapshot for every worker tick. Per-peer tick guards coalesce
 duplicate or older ticks, and channel backpressure skips congested sends. There is
 no fixed 50 ms send gate, which previously reduced steady 30 Hz simulation updates
 to roughly 15 snapshots per second. Higher tick rates increase snapshot traffic;
 the existing channel queue and keyframe limits remain in effect.
 
-`src/engine/playerMovement.ts` supplies the worker and local input replay with the same movement modes, facing, aim fallback, and strongest-slow calculation. Input sampling follows the active ruleset's tick rate. Replay skips acknowledged sequences and advances each remaining input by one tick from the authoritative anchor.
+In Arena Classic, `src/engine/playerMovement.ts` supplies the worker and local input replay with the same movement modes, facing, aim fallback, and strongest-slow calculation. Input sampling follows the active ruleset's tick rate. Replay skips acknowledged sequences and advances each remaining input by one tick from the authoritative anchor.
 
 `replayPendingInputs()` expires slows by remaining ticks and applies charge presses before movement. Charge releases and automatic releases take effect after movement, matching worker order. Cooldowns prevent invalid charge starts. Optional `PlayerSnapshot.jumpHeld` preserves the held jump edge in platform mode. The canonical `PlayerInput` format is unchanged.
 
@@ -246,7 +252,7 @@ The predictor handles static arena collisions. Player-to-player collisions, dyna
 
 `BufferedObjects` retains at most 12 samples per live physics body and objective.
 Dynamic positions use cubic Hermite interpolation with authoritative velocity tangents
-and the actual time between the bracketing ticks, on the same two-tick delayed timeline
+and the actual time between the bracketing ticks, on the same jitter-adjusted timeline
 as remote players. Relic objectives with a body ID copy the rendered body's position
 and velocity so the objective ring and ball remain aligned. Other gameplay fields
 retain their latest authoritative values.

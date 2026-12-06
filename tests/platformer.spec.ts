@@ -128,6 +128,105 @@ for (const levelId of ['floodgate', 'bellows', 'pressworks']) {
   });
 }
 
+test.describe('Floodgate touch controls', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('defaults to Platform touch and lets the rider jump from either pad', async ({ page, context }) => {
+    await page.goto('/');
+    await start(page, 'Solo');
+    await expect(page.getByLabel('Control profile')).toHaveValue('platform-touch');
+    const onGround = () => page.waitForFunction(() => {
+      const frame = window.__BEAT_SNAPSHOT__;
+      return frame && (frame.gameState as PlatformerState).riders[0]?.lastGroundTick === frame.tick;
+    });
+    await onGround();
+
+    const stick = await page.locator('#touch-joystick').boundingBox();
+    if (!stick) throw new Error('Movement stick is missing');
+    const touch = await context.newCDPSession(page);
+    const x = stick.x + stick.width * 0.75;
+    await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x, y: stick.y + stick.height * 0.5 }],
+    });
+    await page.waitForFunction(() => (window.__BEAT_SNAPSHOT__?.players[0]?.vx ?? 0) > 0);
+    await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x, y: stick.y + stick.height * 0.16 }],
+    });
+    await page.waitForFunction(() => {
+      const rider = window.__BEAT_SNAPSHOT__?.players[0];
+      return rider && rider.vx > 0 && rider.vy < 0;
+    });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await onGround();
+
+    await page.locator('#touch-fire').tap();
+    await page.waitForFunction(() => {
+      const rider = window.__BEAT_SNAPSHOT__?.players[0];
+      return rider && rider.vy < 0 && !rider.jumpHeld;
+    });
+  });
+
+  test('applies every manual choice and remembers it across launches', async ({ page }) => {
+    await page.goto('/');
+    await start(page, 'Solo');
+    const picker = page.getByLabel('Control profile');
+    await expect(picker.locator('option:disabled')).toHaveCount(0);
+    const profileIds = await picker.locator('option').evaluateAll(options => options.map(o => (o as HTMLOptionElement).value));
+    for (const id of profileIds) {
+      await picker.selectOption(id);
+      await expect(page.locator('.app-shell')).toHaveAttribute('data-control-profile', id);
+    }
+
+    await picker.selectOption('desktop-kbm');
+    await page.reload();
+    await start(page, 'Solo');
+    await expect(picker).toHaveValue('desktop-kbm');
+    await expect(page.locator('.app-shell')).toHaveAttribute('data-control-profile', 'tank-touch');
+  });
+});
+
+test('committing a control profile returns the arrow keys to the rider', async ({ page }) => {
+  await page.goto('/');
+  await start(page, 'Solo');
+  const picker = page.getByLabel('Control profile');
+  await picker.selectOption('platform-touch');
+  await picker.focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Enter');
+  await expect(picker).toHaveValue('desktop-kbm');
+  await expect(page.locator('#arena')).toBeFocused();
+
+  // Confirming the already-selected option does not emit a change event.
+  await picker.click();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#arena')).toBeFocused();
+  await page.keyboard.down('ArrowRight');
+  try {
+    await page.waitForFunction(() => (window.__BEAT_SNAPSHOT__?.players[0]?.vx ?? 0) > 0);
+    await expect(picker).toHaveValue('desktop-kbm');
+  } finally { await page.keyboard.up('ArrowRight'); }
+});
+
+test('a canvas click used to leave the picker only restores game focus', async ({ page }) => {
+  await page.goto('/');
+  await start(page, 'Solo');
+  await page.waitForFunction(() => {
+    const frame = window.__BEAT_SNAPSHOT__;
+    return frame && (frame.gameState as PlatformerState).riders[0]?.lastGroundTick === frame.tick;
+  });
+  const canvas = page.locator('#arena');
+  await page.getByLabel('Control profile').focus();
+  const startTick = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.tick);
+  await canvas.click();
+  await expect(canvas).toBeFocused();
+  await page.waitForFunction(tick => window.__BEAT_SNAPSHOT__!.tick >= tick + 4, startTick);
+  const frame = await page.evaluate(() => window.__BEAT_SNAPSHOT__!);
+  expect((frame.gameState as PlatformerState).riders[0].lastGroundTick).toBe(frame.tick);
+  await canvas.click();
+  await page.waitForFunction(() => (window.__BEAT_SNAPSHOT__?.players[0]?.vy ?? 0) < 0);
+});
+
 test('plays Floodgate Ferry in Solo with the shipped module and atlas', async ({ page }) => {
   await page.goto('/');
   await page.locator('#display-name').fill('Rider');

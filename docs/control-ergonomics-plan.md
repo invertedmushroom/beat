@@ -21,7 +21,8 @@
 - **Capability detection and last-active modality tracking** exist in
   `src/input/capabilities.ts` via `detectCapabilities()` and `ModalityTracker`.
   Default profile selection is bucket-aware (`fine-only | coarse-only | hybrid`).
-- The touch UI renders a movement stick, a fire pad and four skill buttons. Floodgate Ferry reads upward stick movement as a jump. The platform profile also describes a proposed left/right/jump button layout.
+- Drag the movement stick sideways to
+  walk, then push it up or tap the opposite pad to jump.
 - **Runtime behavior is now declarative**: `src/input/profileRegistry.ts`
   defines per-profile override composition, joystick constraint, fire-pad role,
   pointer-world mode, mouse-aim policy, hint text, and labels.
@@ -36,9 +37,7 @@
   mobile movement, charged-skill aiming, tank mode, platform mode, and local
   preferences persistence.
 
-## 2. Where the current approach breaks
-
-- Local preferences are too shallow — mostly CSS theming knobs.
+## 2. Device and game differences
 - `@media (pointer: coarse), (max-width: 760px)` conflates **viewport width**
   with **input modality**. Per MDN, `pointer` is the *primary* pointer,
   `any-pointer` covers *any* available pointer, and `navigator.maxTouchPoints`
@@ -47,9 +46,8 @@
 - W3C explicitly discourages locking users into one input mechanism (mixed
   input is the norm: mouse + touch laptops, phones with attached keyboards,
   pen + finger, etc.).
-- Ergonomics must be **rules-aware**: an always-on aim pad is wasted real
-  estate in `aim.mode = 'facing'`; a circular movement stick is the wrong
-  default in `platform` mode.
+- The same pad can serve different actions across games. Floodgate Ferry uses
+  the action pad for jumping, while Arena Classic can use it for aiming or steering.
 - A binary "phone vs desktop" decision at launch cannot follow the user when
   they pair/unpair input devices mid-session.
 
@@ -65,8 +63,8 @@
 4. **Preset-first, custom-second.** Ship a curated set of built-in profiles.
   Expose per-widget tweaks only inside a `custom` profile to avoid
   configuration overload.
-5. **Profiles are rules-aware**: the active profile is filtered/adapted based
-   on the active ruleset's movement/aim mode.
+5. **Game-aware defaults.** Movement and aim modes guide the initial profile.
+   Players can try any profile from the in-match Controls picker.
 6. **Honor concurrent input** (WCAG): keep the touch overlay available when a
    touch event arrives, fade it when keyboard/mouse takes over — without
    discarding the user's chosen profile.
@@ -76,77 +74,16 @@
 8. **Single-pointer alternatives** for any path/multi-touch gesture (WCAG
    2.5.1).
 
-## 4. Current schema (v2)
+## 4. Local preference data
 
-```ts
-type UiProfileId =
-  | 'desktop-kbm'
-  | 'mmo-touch'
-  | 'tap-move'
-  | 'tap-fire'
-  | 'tank-touch'
-  | 'tank-single'
-  | 'tank-single-tap'
-  | 'platform-touch'
-  | 'orthogonal-touch'
-  | 'custom';
+`UiPreferencesV2` stores a preferred profile ID per device capability bucket,
+the custom layout, HUD settings and which profile hints have been shown. When
+loading v1 preferences, the client carries the existing layout settings into the
+custom preset and leaves profile selection automatic. [Preference types and migration](../src/ui/preferences.ts)
 
-type Modality = 'keyboard' | 'mouse' | 'touch' | 'pen';
-
-type InputCapabilities = {
-  primaryPointer: 'fine' | 'coarse' | 'none';
-  anyFinePointer: boolean;
-  anyCoarsePointer: boolean;
-  maxTouchPoints: number;
-  bucket: 'fine-only' | 'coarse-only' | 'hybrid' | 'none';
-};
-
-// tracked separately by ModalityTracker, not stored in InputCapabilities
-type LastActiveModality = Modality;
-
-type UiProfile = {
-  id: UiProfileId;
-  movementWidget: 'leftStick' | 'tapMove' | 'leftRightButtons' | 'keyboard';
-  aimWidget: 'firePad' | 'facingOnly' | 'skillDragOnly' | 'mouse';
-  showFirePad: boolean;
-  showMovePad: boolean;
-  showJumpButton: boolean;
-  skillBarLayout: 'bottom' | 'left' | 'right' | 'cluster-right';
-  widgetScale: number;     // replaces touchScale
-  widgetOpacity: number;   // replaces touchOpacity
-  handedness: 'left' | 'right';
-  hints: 'auto' | 'minimal' | 'verbose';
-};
-
-type ProfileBehavior = {
-  id: UiProfileId;
-  label: string;
-  overrides: readonly ('single-stick-tank' | 'tap-move' | 'tap-fire')[];
-  joystickConstraint: 'none' | 'tank-steering' | 'cardinal';
-  firePadRole: 'aim-and-fire' | 'tank-steer';
-  pointerWorldMode: 'none' | 'tap-target' | 'tap-fire';
-  disablesMouseAim: boolean;
-  hintText?: string;
-};
-
-type UiPreferencesV2 = {
-  version: 2;
-  activeProfileByBucket: Partial<Record<CapabilityBucket, UiProfileId>>;
-  customProfile?: UiProfile;
-  // legacy/global knobs that still make sense
-  hudScale: number;
-  hudDensity: 'comfortable' | 'compact';
-  traceDefaultOpen: boolean;
-};
-```
-
-`UiProfile` and `ProfileBehavior` are intentionally separate. `UiProfile`
-describes what is shown; `ProfileBehavior` describes how input sources are
-interpreted at runtime. That split is what removed most of the profile-id
-branching from `app.ts` and `InputController.ts`.
-
-Migration: load v1 → fold legacy fields into the `custom` profile defaults and
-into the global knobs.
+`UiProfile` describes a layout. `ProfileBehavior` defines how the stick, pads
+and canvas gestures produce input and which movement and aim modes they support.
+[Layout presets](../src/input/profiles.ts) · [Behavior registry](../src/input/profileRegistry.ts)
 
 ## 5. Curated profile presets
 
@@ -156,31 +93,29 @@ into the global knobs.
 | `mmo-touch`        | Left thumbstick                  | Right fire pad + drag-to-aim on charged | Today's mobile default baseline.                                               |
 | `tap-move`         | Tap empty ground = `moveTo`      | Tap actor = `engage`; skills on right   | Uses smart canvas visual position coordinate offsets. Vertical direct jump taps on spot.   |
 | `tap-fire`         | Left thumbstick                  | Quick tap to fire, drag hold to aim     | Tap-to-fire hold-to-aim mobile gesture engine. Locks last aim vector on release.            |
-| `tank-touch`       | Left stick (pure vert Y-slider)  | Right stick (pure horiz X-slider)       | Split tank controls: left vertical vertical Y-axis for throttle, right horizontal X-axis L/R steering. |
+| `tank-touch` | Vertical throttle | Horizontal steering | Each pad controls one axis. |
 | `tank-single`      | Unrestrained left joystick       | Skills on opposite side                 | Single stick proportional driving (distance = throttle, angle = steering).                  |
 | `tank-single-tap`  | Unrestrained left joystick       | Tap/hold on canvas + skills             | Composes single-stick tank steering with tap-fire / hold-to-charge world-tap gestures.     |
-| `platform-touch` | Movement stick | Aim and fire pad | Push up to jump in Floodgate Ferry. The preset reserves separate buttons for a future layout. |
+| `platform-touch` | Movement stick | Action pad | In Floodgate Ferry, push the stick up or tap the action pad to jump. |
 | `orthogonal-touch` | Left stick (4-way gate lock)     | Skills on opposite side                 | Locks mechanical knob to horizontal or vertical axis purely to prevent diagonal drift.     |
 
-Hints are generated from `(rules.movement, rules.aim, profile.id)`:
-
-- twin-stick + free → "Left thumb moves, right thumb aims"
-- tank + facing     → "Steer and fire in facing direction"
-- platform          → "Use left/right and jump"
-- tap-move          → "Tap ground to move, tap actors to engage"
-- orthogonal        → "Move purely along dominant axis (no diagonals)"
+The registry supplies a first-use hint for `tap-move`, `tap-fire` and
+`tank-single-tap`. The app remembers which profile hints it has shown locally.
 
 ## 6. Current implementation
 
 ### 6.1 Capability and preference resolution
 1. `src/input/capabilities.ts` detects the current capability bucket and tracks
    the last-active modality.
-2. `src/ui/preferences.ts` stores `UiPreferencesV2`, resolves the active
-   profile per capability bucket, and migrates from v1 safely.
+2. `src/ui/preferences.ts` uses the saved choice for that bucket. On first use
+   it adapts the device default to the game's movement and aim modes.
+3. Choosing a profile applies it immediately and returns keyboard focus to the
+   game. The choice carries across matches for that device bucket.
 
 ### 6.2 Presentation vs behavior split
-1. `src/input/profiles.ts` owns visual/layout preset data (`UiProfile`) and the
-   rules-aware compatibility table in `adaptProfileToRules()`.
+1. `src/input/profiles.ts` owns layout presets (`UiProfile`). Its public
+   `adaptProfileToRules()` function delegates compatibility checks and fallback
+   selection to the behavior registry.
 2. `src/input/profileRegistry.ts` owns runtime behavior (`ProfileBehavior`):
    override composition, pad constraints, fire-pad role, pointer-world mode,
    mouse-aim policy, labels, and hint text.
@@ -197,6 +132,10 @@ Hints are generated from `(rules.movement, rules.aim, profile.id)`:
    - preserve standard aim-and-fire semantics for the remaining profiles.
 
 ### 6.4 Remaining cleanup opportunities
+- Floodgate Ferry's Platform touch jump uses stick direction. Near the center,
+  even a two-pixel upward offset triggered a jump in mobile Chromium emulation.
+  When tuning jump input, also test rolling the stick upward during a run and
+  tapping the opposite pad.
 - Compatibility metadata now lives alongside other per-profile behavior in
   `src/input/profileRegistry.ts`, but the fallback policy is still centralized
   rather than fully declarative. If the set of profile families grows, that may
@@ -240,8 +179,6 @@ Hints are generated from `(rules.movement, rules.aim, profile.id)`:
 
 - Should `custom` remain layout-only, or should it eventually choose from the
   same behavior primitives as built-in profiles?
-- Should `adaptProfileToRules()` stay as a separate compatibility table, or be
-  folded into registry metadata once more profiles are added?
 - Future variants such as d-pad movement, pen-hover affordances, or alternate
   orthogonal/tank pads should reuse the same canonical `PlayerInput` contract.
   The open question is only how many new local override keys they justify.
