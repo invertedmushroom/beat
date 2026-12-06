@@ -1,9 +1,12 @@
+import type { GameFrameSampling } from '../games/types';
+import { createArenaClassicSetup, createGameClientModule } from '../games/registry';
+import { interpolateSnapshots, sameScene } from '../render/frameInterpolation';
 import type { EngineSnapshot } from '../engine/protocol';
 import { SnapshotDecoder } from '../net/snapshotCodec';
 import { replayTickRate, replayWorldBounds, type ReplayClip, type ReplayDiagnostics } from './archive';
 
 export type PredictionGhost = { playerId: string; x: number; y: number };
-export type ReplayView = { snapshot: EngineSnapshot; positionMs: number; durationMs: number; playing: boolean; speed: number; diagnostics?: ReplayDiagnostics; predictionGhost?: PredictionGhost };
+export type ReplayView = { snapshot: EngineSnapshot; visualTick: number; positionMs: number; durationMs: number; playing: boolean; speed: number; diagnostics?: ReplayDiagnostics; predictionGhost?: PredictionGhost };
 
 /** Visual playback only: checkpoints restore the decoder, never the live engine. */
 export class ReplayPlayer {
@@ -16,9 +19,17 @@ export class ReplayPlayer {
   private readonly recent = new Map<number, EngineSnapshot>();
   private readonly checkpoints: number[];
 
-  constructor(readonly clip: ReplayClip) {
-    this.decoder = new SnapshotDecoder(replayWorldBounds(clip.metadata));
+  private readonly sampling: GameFrameSampling;
+
+  constructor(readonly clip: ReplayClip, sampling?: GameFrameSampling) {
+    this.sampling = sampling ?? createGameClientModule(clip.metadata.setup ?? createArenaClassicSetup(clip.metadata.ruleset));
+    this.decoder = this.createDecoder();
     this.checkpoints = clip.frames.flatMap((frame, index) => frame.keyframe ? [index] : []);
+  }
+
+  private createDecoder(): SnapshotDecoder {
+    const { metadata } = this.clip;
+    return new SnapshotDecoder(replayWorldBounds(metadata), 0, undefined, metadata.setup?.gameId, metadata.setup?.version);
   }
 
   seek(positionMs: number): void {
@@ -54,7 +65,7 @@ export class ReplayPlayer {
     if (!this.recent.has(index) && (index <= this.decodedIndex || index - this.decodedIndex > 60)) {
       let checkpoint = 0;
       for (const candidate of this.checkpoints) { if (candidate > index) break; checkpoint = candidate; }
-      this.decoder = new SnapshotDecoder(replayWorldBounds(this.clip.metadata));
+      this.decoder = this.createDecoder();
       this.decodedIndex = checkpoint - 1;
       this.recent.clear();
     }
@@ -67,10 +78,15 @@ export class ReplayPlayer {
       while (this.recent.size > 2) this.recent.delete(this.recent.keys().next().value!);
     }
     const before = this.recent.get(index)!, after = this.recent.get(nextIndex)!;
-    const alpha = after.tick === before.tick ? 0 : Math.max(0, Math.min(1, (targetTick - before.tick) / (after.tick - before.tick)));
+    const continuous = after.tick > before.tick && sameScene(before, after, this.sampling);
+    const alpha = continuous ? Math.max(0, Math.min(1, (targetTick - before.tick) / (after.tick - before.tick))) : 0;
     const predictionGhost = this.ghost(before, after, index, nextIndex, alpha);
-    return { snapshot: interpolate(before, after, alpha), positionMs: this.positionMs, durationMs: this.clip.durationMs,
-      playing: this.playing, speed: this.speed, diagnostics: this.clip.frames[index].diagnostics, predictionGhost };
+    return {
+      snapshot: interpolateSnapshots(before, after, alpha, this.sampling),
+      visualTick: before.tick + alpha * (after.tick - before.tick),
+      positionMs: this.positionMs, durationMs: this.clip.durationMs, playing: this.playing, speed: this.speed,
+      diagnostics: this.clip.frames[index].diagnostics, predictionGhost,
+    };
   }
 
   private ghost(before: EngineSnapshot, after: EngineSnapshot, index: number, nextIndex: number, alpha: number): PredictionGhost | undefined {
@@ -97,39 +113,4 @@ function lowerFrame(clip: ReplayClip, positionMs: number): number {
     else high = middle - 1;
   }
   return low;
-}
-function interpolate(before: EngineSnapshot, after: EngineSnapshot, alpha: number): EngineSnapshot {
-  if (alpha === 0) return before;
-  const players = new Map(after.players.map((player) => [player.playerId, player]));
-  const projectiles = new Map(after.projectiles.map((projectile) => [projectile.projectileId, projectile]));
-  const bodies = new Map(after.physicsBodies.map((body) => [body.bodyId, body]));
-  const objectives = new Map(after.objectives.map((objective) => [objective.objectiveId, objective]));
-  const position = <T extends { x: number; y: number }>(a: T, b: T | undefined): T => b ? { ...a, x: a.x + (b.x - a.x) * alpha, y: a.y + (b.y - a.y) * alpha } : { ...a };
-  return { ...before,
-    players: before.players.map((player) => {
-      const next = players.get(player.playerId);
-      if (!next || next.alive !== player.alive || next.respawnTick !== player.respawnTick) return player;
-      const facing = direction(player.facingDx, player.facingDy, next.facingDx, next.facingDy, alpha);
-      const aim = direction(player.aimDx, player.aimDy, next.aimDx, next.aimDy, alpha);
-      return { ...position(player, next), facingDx: facing.x, facingDy: facing.y, aimDx: aim.x, aimDy: aim.y };
-    }),
-    projectiles: before.projectiles.map((projectile) => position(projectile, projectiles.get(projectile.projectileId))),
-    physicsBodies: before.physicsBodies.map((body) => position(body, bodies.get(body.bodyId))),
-    objectives: before.objectives.map((objective) => {
-      const next = objectives.get(objective.objectiveId);
-      return position(objective, next?.kind === objective.kind && next?.bodyId === objective.bodyId ? next : undefined);
-    }),
-  };
-}
-
-/** Rotate on the shortest 2D arc; an exact half-turn consistently rotates positive. */
-function direction(ax: number, ay: number, bx: number, by: number, alpha: number): { x: number; y: number } {
-  const lengthA = Math.hypot(ax, ay), lengthB = Math.hypot(bx, by);
-  if (lengthA < 0.000001) return lengthB < 0.000001 ? { x: ax, y: ay } : { x: bx / lengthB, y: by / lengthB };
-  if (lengthB < 0.000001) return { x: ax / lengthA, y: ay / lengthA };
-  ax /= lengthA; ay /= lengthA; bx /= lengthB; by /= lengthB;
-  const cross = ax * by - ay * bx, dot = ax * bx + ay * by;
-  const angle = (Math.abs(cross) < 1e-12 && dot < 0 ? Math.PI : Math.atan2(cross, dot)) * alpha;
-  const cos = Math.cos(angle), sin = Math.sin(angle);
-  return { x: ax * cos - ay * sin, y: ax * sin + ay * cos };
 }

@@ -91,7 +91,7 @@ Host departure in Arena Classic [DONE: f3a406f]
   → M3 minimum runtime seam (EventQueue, GameModule/GameRenderer split, ClientPredictor hook, PRNG, presentation events) [DONE]
   → M4 co-op campaign, live handoff, replay, and SpriteAtlas presentation [DONE]
   → M2 shared engine feel pack (audio, coalesced pointer, hit-stop, haptics) [DONE]
-  → M5 game picker with the Arena Classic workbench
+  → M5 game picker with the Arena Classic workbench [DONE: 55730c8]
   → [Optional M6] thin WebGL2 2D sprite & GLSL shader backend (bloom, hit-flash, lighting, distortion)
 ```
 
@@ -103,6 +103,7 @@ Start-of-plan status:
 * **M4a is playable as Floodgate Ferry.** Choose it in the lobby for Solo or Host. The keeper latches the switch on the west ramp and a rider takes the ferry to the east beacon. One player can perform both roles. The [Rapier tests](../src/games/platformer/platformer.test.ts) cover checkpoint respawn, deck carry and v4 restoration. The [browser tests](../tests/platformer.spec.ts) exercise a Menu handoff and a renderer crash while riding, then import the successor's replay into a fresh browser and seek across the crossing. The two live cases use the same isolated SpacetimeDB setup and `BEAT_TEST_STDB_HANDOFF=1` as Arena handoff tests. Remote ferry riders are aligned at draw time via the smoother's clamped `renderTick`; generalizing carrier alignment into a `ClientPredictor` hook waits until a second moving-carrier game exists (post-M4).
 
 * **M4b is playable as a three-stage crossing.** Either rider can take the party through a lit beacon. Bellows Gallery (124 m) uses a spring pad and a one-way switch gallery. Counterweight Works (148 m) uses spring-driven presses whose contact forces can send a rider back to their last checkpoint. Platformer v2 uses a fixed 148 × 22 m coordinate range for the whole match. V1 recordings retain the original Floodgate layout and coordinate range.
+* **Counterweight Works playtest follow-up.** From the normal v2 spawn, one rider holding Right from the first tick reaches the beacon in 706 ticks with the other rider idle. In the next layout revision, give one press a readable safe crossing window and a switch that lets a teammate hold the press open. Test from the normal spawn with two riders, then pass hosting while the switch is engaged and finish solo after the helper leaves.
 * The [multi-stage handoff test](../tests/platformer.spec.ts) passes hosting after the gallery switch opens and checks the successor's checkpoint and position. It imports the successor's replay into a fresh browser and seeks to the Floodgate and Bellows signs. Run the live cases with `BEAT_TEST_STDB_HANDOFF=1` and an isolated SpacetimeDB directory.
 
 M2 supplies live feedback cues through both shipped client modules. M5 adds built-in starting-level selection, shared Settings and a game/version/hash check on every join. M6 remains optional.

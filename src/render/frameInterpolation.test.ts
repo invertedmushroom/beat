@@ -1,3 +1,5 @@
+import { SnapshotSmoother } from '../net/snapshotSmoothing';
+import { platformerFrameSampling } from '../games/platformer/frameSampling';
 import { describe, expect, it } from 'vitest';
 import type { EngineSnapshot, PlayerSnapshot } from '../engine/protocol';
 import { LocalSnapshotInterpolator } from './frameInterpolation';
@@ -56,7 +58,7 @@ function makeSnapshot(tick: number, x: number, overrides: Partial<EngineSnapshot
 
 describe('LocalSnapshotInterpolator', () => {
   it('smoothly interpolates players, projectiles, physics bodies, presses, and visualTick across 144 Hz display frames', () => {
-    const interp = new LocalSnapshotInterpolator(30);
+    const interp = new LocalSnapshotInterpolator(30, platformerFrameSampling);
     const stepMs = 1_000 / 30;
     const frameMs = 1_000 / 144;
 
@@ -95,8 +97,25 @@ describe('LocalSnapshotInterpolator', () => {
     expect(interp.visualTick()).toBe(11);
   });
 
+  it('discards delayed entity histories when a network frame enters a new stage with reused IDs', () => {
+    const smoother = new SnapshotSmoother(30, undefined, platformerFrameSampling);
+    try {
+      smoother.pushAuthoritative(makeSnapshot(20, 1), 0);
+      smoother.pushAuthoritative(makeSnapshot(21, 2), 33);
+      smoother.render(34);
+      const next = makeSnapshot(22, -56, { gameState: { levelId: 'bellows' } });
+      smoother.pushAuthoritative(next, 66);
+      const frame = smoother.render(67)!;
+      expect(frame.players[0].x).toBe(next.players[0].x);
+      expect(frame.physicsBodies[0].x).toBe(next.physicsBodies[0].x);
+      expect(frame.projectiles[0].x).toBe(next.projectiles[0].x);
+      expect(smoother.remoteRenderTick()).toBe(22);
+      expect(smoother.visualTick()).toBe(22);
+    } finally { smoother.destroy(); }
+  });
+
   it('snaps without streaking on respawnTick change or level transition', () => {
-    const interp = new LocalSnapshotInterpolator(30);
+    const interp = new LocalSnapshotInterpolator(30, platformerFrameSampling);
     const stepMs = 1_000 / 30;
 
     interp.push(makeSnapshot(20, 10), 1_000);

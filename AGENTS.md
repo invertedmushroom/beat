@@ -1,7 +1,7 @@
 ## Analysis workflow
 - **`rtk`:** Prefix shell commands with `rtk`. Use supported subcommands for routine output and `rtk proxy <command>` for unsupported commands or complete, machine-readable output.
-- **`code-review-graph`:** Before cross-file changes or code reviews, request minimal graph context for this repository. Build or update the graph first when missing or stale; use targeted caller/callee and impact queries. Confirm findings against source. Setup: `README.md`; details: `.context/subsystems/tooling.md`.
-- **`ast-grep`:** Load `.harness/tools/ast-grep.md` for structural searches, repeated rewrites, or lint rules.
+- **`code-review-graph`:** Before cross-file changes or code reviews, request minimal graph context for this repository. Build or update the graph first when missing or stale; use targeted caller/callee and impact queries. Confirm findings against source.
+- **`ast-grep`:** Use `sgconfig.yml` for structural scans. Pair rules in `tools/structural/rules/` with cases in `tools/structural/tests/`.
 
 ### Control ergonomics architecture
 - `src/input/profiles.ts` owns widget/layout presets. `src/input/profileRegistry.ts` owns runtime behavior such as override composition, pointer-world mode, fire-pad role, and joystick constraints.

@@ -1,0 +1,32 @@
+id: no-game-state-fields
+snapshots:
+  const id = snapshot.gameState.levelId;:
+    labels:
+    - source: snapshot.gameState.levelId
+      style: primary
+      start: 11
+      end: 37
+  const level = snapshot?.gameState?.levelId;:
+    labels:
+    - source: snapshot?.gameState?.levelId
+      style: primary
+      start: 14
+      end: 42
+  "const press = snapshot.gameState?.['presses'];":
+    labels:
+    - source: snapshot.gameState?.['presses']
+      style: primary
+      start: 14
+      end: 45
+  "const press = snapshot.gameState['presses'];":
+    labels:
+    - source: snapshot.gameState['presses']
+      style: primary
+      start: 14
+      end: 43
+  const presses = snapshot.gameState?.presses;:
+    labels:
+    - source: snapshot.gameState?.presses
+      style: primary
+      start: 16
+      end: 43

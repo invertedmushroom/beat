@@ -230,7 +230,7 @@ the existing channel queue and keyframe limits remain in effect.
 
 Once WASM is ready, local replay integrates desired velocity in the isolated Rapier world with player damping, platform gravity, and static arena colliders. Before initialization, local replay uses a numerical approximation. Free-aim self-dashes use the worker's shared bounded displacement rule, including arena and obstacle limits. Casts and charge releases displace the player before Rapier integrates the selected movement velocity. Duplicate input sequences and cooldowns prevent a dash from applying twice during replay. Aim-assisted dashes depend on authoritative target selection. Incoming knockback, dynamic collisions, tethers, combat, and resource-dependent outcomes remain authoritative. Sequence-based replay approximates host input coalescing during hitches.
 
-The smoother stores at most 128 predicted future tick positions before authority arrives. A sample matches only when its tick, input sequence, and observed player life agree with the arriving snapshot. Death or respawn clears future samples. Missing or mismatched samples produce no ghost and no prediction-error measurement. This keeps ordinary movement between different simulation times out of the error metric.
+Arena’s client predictor stores at most 128 predicted future tick positions before authority arrives. A sample matches only when its tick, input sequence, and observed player life agree with the arriving snapshot. Death or respawn clears future samples. Missing or mismatched samples produce no ghost and no prediction-error measurement. This keeps ordinary movement between different simulation times out of the error metric.
 
 Predicted movement and dashes render immediately. Reconciliation adjusts a separate visual offset. Errors within two arena quantization cells (with a 1 mm minimum) add no offset. Small offsets decay exponentially at 9 per second. Above `max(0.15 m, radius / 2)`, the decay rate increases toward 24 per second. Corrections at `max(2.4 m, 5 * radius)` snap immediately. A correction offset that would place the visual player inside static geometry also clears immediately. `snapCorrections` counts those correction events, rather than large predicted movement.
 
@@ -238,13 +238,13 @@ Predicted movement and dashes render immediately. Reconciliation adjusts a separ
 
 ## Collision-constrained remote dead reckoning
 
-`src/net/collisionPrediction.ts` owns an isolated browser Rapier world with the same arena walls, rectangular obstacles, and player radius as the authoritative worker. `SnapshotSmoother` maintains a continuous render clock steered by a clamped PI playback-rate controller (`0.98–1.02`) against a jitter-adaptive buffer target (`2.0` to `4.5` ticks based on RFC 3550 snapshot arrival jitter), avoiding backward render-time jumps when packets arrive late and using shortest-arc angular interpolation for remote `facing` and `aim` directions. During a short gap it replays a remote player's authoritative position and velocity through at most three fixed physics ticks, with a fractional final step, CCD, wall sliding, and platform gravity when configured. Each render starts from the authoritative anchor so repeated renders do not accumulate prediction twice. Beyond that horizon the predicted position freezes.
+`src/games/arenaClassic/collisionPrediction.ts` owns an isolated browser Rapier world with the same arena walls, rectangular obstacles, and player radius as the authoritative worker. `SnapshotSmoother` maintains a continuous render clock steered by a clamped PI playback-rate controller (`0.98–1.02`) against a jitter-adaptive buffer target (`2.0` to `4.5` ticks based on RFC 3550 snapshot arrival jitter), avoiding backward render-time jumps when packets arrive late and using shortest-arc angular interpolation for remote `facing` and `aim` directions. During a short gap it replays a remote player's authoritative position and velocity through at most three fixed physics ticks, with a fractional final step, CCD, wall sliding, and platform gravity when configured. Each render starts from the authoritative anchor so repeated renders do not accumulate prediction twice. Beyond that horizon the predicted position freezes.
 
 The predictor handles static arena collisions. Player-to-player collisions, dynamic bodies, abilities, and combat remain authoritative and correct on the next snapshot. Until WASM initialization completes, remote extrapolation holds the authoritative position. Replacing a smoother or leaving the session frees its Rapier world, including initialization that resolves after disposal.
 
 ## Dynamic body rendering
 
-`SnapshotSmoother` retains at most 12 samples per live physics body and objective.
+`BufferedObjects` retains at most 12 samples per live physics body and objective.
 Dynamic positions use cubic Hermite interpolation with authoritative velocity tangents
 and the actual time between the bracketing ticks, on the same two-tick delayed timeline
 as remote players. Relic objectives with a body ID copy the rendered body's position
@@ -260,7 +260,7 @@ interpolation, then to a bracketing anchor if needed. During gaps beyond availab
 samples, dynamic bodies hold their newest authoritative anchor.
 
 When a live local player is active in a ruleset with `relicPush` objectives,
-`src/net/relicRollback.ts` runs an isolated client Rapier2D world containing the
+`src/games/arenaClassic/relicRollback.ts` runs an isolated client Rapier2D world containing the
 static arena, the local player body, and the dynamic relic bodies (with the
 ruleset's exact mass, radius, damping, friction, and restitution). Unacknowledged
 local inputs replay immediately against the relics (bounded to at most `10` ticks),

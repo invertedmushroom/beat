@@ -1,0 +1,14 @@
+id: no-scattered-vite-env-access
+snapshots:
+  "const prod = import.meta.env.PROD;\n":
+    labels:
+    - source: import.meta.env.PROD
+      style: primary
+      start: 13
+      end: 33
+  "const uri = import.meta.env.VITE_STDB_URI as string | undefined;\n":
+    labels:
+    - source: import.meta.env.VITE_STDB_URI
+      style: primary
+      start: 12
+      end: 41

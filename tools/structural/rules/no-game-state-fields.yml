@@ -1,0 +1,18 @@
+id: no-game-state-fields
+language: TypeScript
+severity: error
+message: Read game-specific snapshot fields inside the owning game module.
+files:
+  - src/net/**/*.ts
+  - src/render/**/*.ts
+  - src/replay/**/*.ts
+  - src/engine/**/*.ts
+ignores:
+  - "**/*.test.ts"
+rule:
+  any:
+    - pattern: $S.gameState.$FIELD
+    - pattern: $S.gameState?.$FIELD
+    - pattern: $S?.gameState?.$FIELD
+    - pattern: $S.gameState[$KEY]
+    - pattern: $S.gameState?.[$KEY]

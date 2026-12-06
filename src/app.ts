@@ -469,7 +469,7 @@ export class BeatApp {
     this.localPlayerId = playerId;
     this.applyUiPreferences();
     this.feedback = new LiveFeedback(renderer.feedback, 0);
-    this.renderer.setGameModule(renderer, ruleset);
+    this.renderer.setGameModule(renderer);
     this.installLocalInterpolator(setup);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(playerId);
@@ -581,7 +581,7 @@ export class BeatApp {
     this.mode = 'client';
     this.storeActiveClientSession(room.roomId);
     this.localPlayerId = undefined;
-    this.renderer.setRuleset(undefined);
+    this.renderer.setGameModule(undefined);
     this.renderer.setEmptyMessage(`Joining ${room.name}...`);
     this.showArena();
     const client = new ClientSession({
@@ -606,7 +606,7 @@ export class BeatApp {
       this.applyUiPreferences();
       this.localInterpolator = undefined;
       this.snapshotSmoother?.destroy();
-      this.snapshotSmoother = SnapshotSmoother.forGame(ruleset ?? { tickRate }, playerId, clientGame);
+      this.snapshotSmoother = new SnapshotSmoother(tickRate, playerId, clientGame);
       this.renderer.setSnapshotProvider(() => {
         const renderSnapshot = this.snapshotSmoother?.render(performance.now(), this.clientSession?.pendingInputs() ?? []);
         this.smoothingStats = this.snapshotSmoother?.stats();
@@ -616,7 +616,7 @@ export class BeatApp {
         return renderSnapshot;
       }, () => this.snapshotSmoother?.remoteRenderTick(), () => this.snapshotSmoother?.visualTick());
       this.feedback = new LiveFeedback(clientGame.feedback);
-      this.renderer.setGameModule(clientGame, ruleset);
+      this.renderer.setGameModule(clientGame);
       this.renderer.setEmptyMessage('No room active');
       this.renderer.setLocalPlayer(playerId);
       this.hashLine.textContent = `rules ${shortHash(joinedRoom.rulesetHash)} · content ${shortHash(joinedRoom.contentHash)}`;
@@ -1074,7 +1074,7 @@ export class BeatApp {
     window.__BEAT_TRACE__ = undefined;
     window.__BEAT_AI_TRACE__ = undefined;
     this.renderer.setSnapshotProvider(undefined);
-    this.renderer.setRuleset(undefined);
+    this.renderer.setGameModule(undefined);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(undefined);
     this.input.setAimOrigin(undefined);
@@ -1927,7 +1927,7 @@ export class BeatApp {
   }
 
   private installLocalInterpolator(setup: GameSetup): void {
-    const interpolator = new LocalSnapshotInterpolator(resolveSetupTickRate(setup));
+    const interpolator = new LocalSnapshotInterpolator(resolveSetupTickRate(setup), this.renderer.activeGame);
     this.localInterpolator = interpolator;
     this.renderer.setSnapshotProvider(
       () => {
@@ -1976,26 +1976,29 @@ export class BeatApp {
     this.stopActiveMode();
     this.mode = 'replay';
     this.ruleset = clip.metadata.ruleset;
-    this.replays.play(clip);
     this.matchSetup = clip.metadata.setup ?? createArenaClassicSetup(clip.metadata.ruleset);
     this.applyUiPreferences();
-    this.renderer.setGameModule(createGameClientModule(this.matchSetup), this.ruleset);
+    const clientGame = createGameClientModule(this.matchSetup);
+    this.renderer.setGameModule(clientGame);
+    this.replays.play(clip, clientGame);
     this.renderer.setLocalPlayer(clip.metadata.localPlayerId);
     this.showArena();
     this.input.stop();
     this.input.reset(false);
     this.arenaView.classList.add('is-replay');
+    let visualTick: number | undefined;
     this.hashLine.textContent = this.ruleset?.name ?? getGameDescriptor(this.matchSetup.gameId, this.matchSetup.version).name;
     this.renderer.setSnapshotProvider(() => {
       const view = this.replays.render(performance.now());
       if (!view) return undefined;
+      visualTick = view.visualTick;
       this.renderer.setPredictionGhost(view.predictionGhost);
       this.lastSnapshot = view.snapshot;
       window.__BEAT_SNAPSHOT__ = view.snapshot;
       window.__BEAT_RENDER_SNAPSHOT__ = view.snapshot;
       this.updateMatchHud(view.snapshot);
       return view.snapshot;
-    });
+    }, undefined, () => visualTick);
     this.setStatus(`Replay · ${clip.metadata.source}`);
     this.networkLine.textContent = 'Replay playback';
   }

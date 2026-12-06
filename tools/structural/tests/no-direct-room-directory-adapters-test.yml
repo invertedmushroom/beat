@@ -1,0 +1,13 @@
+id: no-direct-room-directory-adapters
+valid:
+  - |
+      const directory = createRoomDirectory(config);
+  - |
+      const roomDirectory = directoryFactory.create(config);
+invalid:
+  - |
+      const directory = new LocalRoomDirectory(endpoint);
+  - |
+      const directory = new HttpRoomDirectory(baseUrl, fetchImpl);
+  - |
+      const directory = new SpacetimeRoomDirectory(uri, database);

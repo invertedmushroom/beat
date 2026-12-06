@@ -1,3 +1,4 @@
+import { platformerFrameSampling } from './frameSampling';
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SpriteAtlas } from '../../assets/spriteAtlas';
 import { worldToViewport, type CameraState } from '../../render/camera';
@@ -228,7 +229,7 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       arrival: { sound: 'chime', haptic: 'goal' },
       exit: { sound: 'chime', haptic: 'goal', hitStopMs: 48 },
     },
-    sceneForSnapshot: snapshot => findLevel(snapshot.gameState?.levelId),
+    ...platformerFrameSampling,
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {
       const level = findLevel(snapshot?.gameState?.levelId) ?? start;

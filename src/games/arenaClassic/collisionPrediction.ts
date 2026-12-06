@@ -1,7 +1,7 @@
-import { arenaWalls } from '../games/arenaClassic/arenaWalls';
+import { arenaWalls } from './arenaWalls';
 import RAPIER from '@dimforge/rapier2d-compat';
-import { initializeRapier } from '../engine/rapier';
-import type { PlayerSnapshot, Ruleset } from '../engine/protocol';
+import { initializeRapier } from '../../engine/rapier';
+import type { PlayerSnapshot, Ruleset } from '../../engine/protocol';
 
 export const MAX_REMOTE_PREDICTION_TICKS = 3;
 

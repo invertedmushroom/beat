@@ -1,5 +1,5 @@
 ruleDirs:
-  - ast-grep/rules
+  - tools/structural/rules
 
 testConfigs:
-  - testDir: ast-grep/tests
+  - testDir: tools/structural/tests

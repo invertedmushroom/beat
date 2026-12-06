@@ -1,5 +1,4 @@
-import type { EngineSnapshot, Ruleset } from '../engine/protocol';
-import { createArenaClassicClientModule } from '../games/arenaClassic/render';
+import type { EngineSnapshot } from '../engine/protocol';
 import type { GameClientModule } from '../games/types';
 import {
   computeLookAheadTarget,
@@ -29,7 +28,6 @@ export type PickedActor = {
 export class CanvasRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private snapshot?: EngineSnapshot;
-  private ruleset?: Ruleset;
   private gameModule?: GameClientModule;
   private frame?: number;
   private localPlayerId?: string;
@@ -57,12 +55,15 @@ export class CanvasRenderer {
     window.addEventListener('resize', this.resize);
   }
 
+  get activeGame(): GameClientModule | undefined {
+    return this.gameModule;
+  }
+
   /** Attach a pluggable GameClientModule (sets active renderer, bounds, and default camera spec). */
-  setGameModule(module: GameClientModule | undefined, ruleset?: Ruleset): void {
+  setGameModule(module: GameClientModule | undefined): void {
     this.pendingHoldMs = 0;
     this.holdFrameUntil = 0;
     this.gameModule = module;
-    this.ruleset = ruleset;
     this.cameraSpec = module ? { ...module.camera } : { mode: 'fit-world' };
     this.cameraFollowPos = undefined;
     this.lastDrawAtMs = undefined;
@@ -70,11 +71,6 @@ export class CanvasRenderer {
       this.snapshot = undefined;
       this.predictionGhost = undefined;
     }
-  }
-
-  /** Convenience helper for Arena Classic: wraps Ruleset behind the Arena Classic GameClientModule. */
-  setRuleset(ruleset: Ruleset | undefined): void {
-    this.setGameModule(ruleset ? createArenaClassicClientModule(ruleset) : undefined, ruleset);
   }
 
   setLocalPlayer(playerId: string | undefined): void {
@@ -150,7 +146,7 @@ export class CanvasRenderer {
     if (!world || !snapshot || !this.gameModule) {
       return undefined;
     }
-    const pickRadius = this.gameModule.pickRadius ?? (this.ruleset ? this.ruleset.player.radius * 1.35 : 0.7);
+    const pickRadius = this.gameModule.pickRadius ?? 0.7;
     let picked: PickedActor | undefined;
     for (const player of snapshot.players) {
       const distance = Math.hypot(player.x - world.x, player.y - world.y);
@@ -226,7 +222,6 @@ export class CanvasRenderer {
 
     this.gameModule.render(this.ctx, camera, this.snapshot, {
       localPlayerId: this.localPlayerId,
-      ruleset: this.ruleset,
       aimGhost: this.aimGhost,
       predictionGhost: this.predictionGhost,
       renderTick: this.renderTickProvider?.(),
@@ -245,7 +240,7 @@ export class CanvasRenderer {
       this.cameraFollowPos = undefined;
       this.sceneId = scene?.id;
     }
-    return scene?.worldBounds ?? this.gameModule?.worldBounds ?? (this.ruleset ? this.ruleset.arena : undefined);
+    return scene?.worldBounds ?? this.gameModule?.worldBounds;
   }
 
   private cameraForCurrentViewport(): CameraState | undefined {

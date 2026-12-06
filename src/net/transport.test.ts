@@ -1,8 +1,9 @@
+import { createArenaClassicClientModule } from '../games/arenaClassic/render';
 import { describe, expect, it } from 'vitest';
 import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerSnapshot } from '../engine/protocol';
 import { AffineClockSync, INPUT_ARRIVAL_LEAD_MS, MAX_INPUT_ARRIVAL_LEAD_MS } from './clockSync';
-import { CollisionPrediction } from './collisionPrediction';
+import { CollisionPrediction } from '../games/arenaClassic/collisionPrediction';
 import {
   prepareSnapshot, SnapshotDecoder, SnapshotEncoder, SNAPSHOT_PACKET_BYTES,
   quantizePosition, dequantizePosition, quantizeVelocity, dequantizeVelocity, quantizeUnit, dequantizeUnit,
@@ -433,7 +434,7 @@ describe('collision constrained remote prediction', () => {
   it('uses collision prediction in the real smoother and discards reordered authoritative snapshots', async () => {
     const collisionRules = createDefaultRuleset();
     collisionRules.obstacles = [{ id: 'wall', x: 2, y: 0, halfWidth: 0.2, halfHeight: 4 }];
-    const smoother = new SnapshotSmoother(collisionRules);
+    const smoother = new SnapshotSmoother(collisionRules.tickRate, undefined, createArenaClassicClientModule(collisionRules));
     await smoother.ready;
     try {
       const frame = snapshot(10);

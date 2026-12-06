@@ -1,0 +1,11 @@
+id: no-scattered-vite-env-access
+valid:
+  - |
+      const prod = config.prod;
+  - |
+      const uri = options.stdbUri ?? defaultUri;
+invalid:
+  - |
+      const prod = import.meta.env.PROD;
+  - |
+      const uri = import.meta.env.VITE_STDB_URI as string | undefined;

@@ -134,7 +134,7 @@ network formats are unchanged.
 - The host remains authoritative for simulation and broadcasts snapshots to clients.
 - `src/net/clockSync.ts` estimates the affine host clock from control-channel NTP timestamps. `ClientSession` paces the input ring against worker tick deadlines.
 - `src/net/snapshotCodec.ts` owns shared quantized preparation, per-peer acknowledged baselines, bounded fragmentation, and atomic reconstruction. `snapshotBinary.ts` owns the reusable binary writer and ID-matched array patches in codec v2.
-- `src/net/collisionPrediction.ts` owns the visual Rapier world used by `SnapshotSmoother` for local input replay and short remote packet gaps. The smoother disposes that world with the client session.
+- `src/games/arenaClassic/collisionPrediction.ts` owns the visual Rapier world used by `SnapshotSmoother` for local input replay and short remote packet gaps. Arena’s client predictor disposes its physics worlds when the client session ends.
 - See [networking.md](networking.md) for wire formats, recovery limits, and timing assumptions.
 
 ## Engine runtime
@@ -178,8 +178,8 @@ network formats are unchanged.
 ## Replays
 
 - `src/replay/archive.ts` owns an independent snapshot baseline chain, bounded retention, and validated `.beat` import/export. Each delta refers to the preceding recorded frame. Checkpoints make retained clips independently decodable after eviction. Client diagnostics can include a prediction position quantized to four bytes.
-- `src/net/snapshotSmoothing.ts` retains at most 128 future prediction samples. It matches an arriving authoritative tick by input sequence and observed player life before publishing the recorded prediction or measuring correction error. Correction offsets decay separately from predicted movement.
-- `src/replay/player.ts` owns seeking, playback time, and interpolation. It restores snapshot decoders from checkpoints and publishes visual snapshots with an optional aligned prediction ghost. `CanvasRenderer` owns drawing and clearing the ghost overlay.
+- `src/games/arenaClassic/predictor.ts` retains at most 128 future player predictions. It matches an arriving authoritative tick by input sequence and observed player life before publishing the recorded prediction or measuring correction error. Correction offsets decay separately from predicted movement.
+- `src/replay/player.ts` owns seeking and playback time. It shares motion interpolation with local play in `src/render/frameInterpolation.ts`. The active client module identifies scene changes, object resets and continuous game-state fields. It restores snapshot decoders from checkpoints and publishes visual snapshots with an optional aligned prediction ghost. `CanvasRenderer` owns drawing and clearing the ghost overlay.
 - `src/ui/ReplayFeature.ts` owns the recording, retained clip, file reads, download URLs, and playback controls. `src/app.ts` wires playback to the existing renderer in `replay` mode. Playback starts no engine or network session.
 - See [replays.md](replays.md) for retention, file format, and debugging scope.
 

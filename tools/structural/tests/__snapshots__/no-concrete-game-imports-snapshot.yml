@@ -1,0 +1,66 @@
+id: no-concrete-game-imports
+snapshots:
+  const game = await import('../games/platformer/predictor');:
+    labels:
+    - source: ../games/platformer/predictor
+      style: primary
+      start: 27
+      end: 56
+    - source: import
+      style: secondary
+      start: 19
+      end: 25
+    - source: import('../games/platformer/predictor')
+      style: secondary
+      start: 19
+      end: 58
+    - source: ('../games/platformer/predictor')
+      style: secondary
+      start: 25
+      end: 58
+    - source: "'../games/platformer/predictor'"
+      style: secondary
+      start: 26
+      end: 57
+  "export { alignRemoteRiderX } from '../games/platformer/render';":
+    labels:
+    - source: ../games/platformer/render
+      style: primary
+      start: 35
+      end: 61
+    - source: export { alignRemoteRiderX } from '../games/platformer/render';
+      style: secondary
+      start: 0
+      end: 63
+    - source: "'../games/platformer/render'"
+      style: secondary
+      start: 34
+      end: 62
+  "import { arenaClassicDescriptor } from '../games/arenaClassic/descriptor';":
+    labels:
+    - source: ../games/arenaClassic/descriptor
+      style: primary
+      start: 40
+      end: 72
+    - source: import { arenaClassicDescriptor } from '../games/arenaClassic/descriptor';
+      style: secondary
+      start: 0
+      end: 74
+    - source: "'../games/arenaClassic/descriptor'"
+      style: secondary
+      start: 39
+      end: 73
+  "import { replayPendingInputs } from '../games/arenaClassic/inputPrediction';":
+    labels:
+    - source: ../games/arenaClassic/inputPrediction
+      style: primary
+      start: 37
+      end: 74
+    - source: import { replayPendingInputs } from '../games/arenaClassic/inputPrediction';
+      style: secondary
+      start: 0
+      end: 76
+    - source: "'../games/arenaClassic/inputPrediction'"
+      style: secondary
+      start: 36
+      end: 75

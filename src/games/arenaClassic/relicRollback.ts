@@ -1,9 +1,9 @@
-import { arenaWalls } from '../games/arenaClassic/arenaWalls';
+import { arenaWalls } from './arenaWalls';
 import RAPIER from '@dimforge/rapier2d-compat';
-import { canStartCharge } from '../engine/charge';
-import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../engine/playerMovement';
-import type { ObjectiveSnapshot, PlayerInput, PlayerSnapshot, RelicPushObjective, Ruleset } from '../engine/protocol';
-import { initializeRapier } from '../engine/rapier';
+import { canStartCharge } from '../../engine/charge';
+import { displacePlayer, isArenaPositionBlocked, movementMultiplier, nextPlayerMovement, playerAim } from '../../engine/playerMovement';
+import type { ObjectiveSnapshot, PlayerInput, PlayerSnapshot, RelicPushObjective, Ruleset } from '../../engine/protocol';
+import { initializeRapier } from '../../engine/rapier';
 
 export const MAX_RELIC_ROLLBACK_TICKS = 10;
 export const RELIC_HISTORY_CAPACITY = 64;

@@ -1,8 +1,8 @@
-import type { EngineSnapshot, ObjectiveSnapshot, PlayerSnapshot } from '../engine/protocol';
+import type { GameFrameSampling } from '../games/types';
+import type { EngineSnapshot, PlayerSnapshot } from '../engine/protocol';
 
-export interface InterpolatedFrame {
-  readonly snapshot: EngineSnapshot;
-  readonly visualTick: number;
+export function sameScene(a: EngineSnapshot, b: EngineSnapshot, game?: GameFrameSampling): boolean {
+  return a.gameId === b.gameId && game?.sceneForSnapshot?.(a)?.id === game?.sceneForSnapshot?.(b)?.id;
 }
 
 /**
@@ -18,22 +18,11 @@ export class LocalSnapshotInterpolator {
   private currReceivedAtMs?: number;
   private lastVisualTick?: number;
 
-  constructor(private readonly tickRate: number) {}
+  constructor(private readonly tickRate: number, private readonly game?: GameFrameSampling) {}
 
   push(snapshot: EngineSnapshot, nowMs = performance.now()): void {
-    const prevLevel = readLevelId(this.curr);
-    const nextLevel = readLevelId(snapshot);
-    const continuous =
-      this.curr !== undefined &&
-      snapshot.tick === this.curr.tick + 1 &&
-      snapshot.gameId === this.curr.gameId &&
-      prevLevel === nextLevel;
-
-    if (continuous) {
-      this.prev = this.curr;
-    } else {
-      this.prev = undefined;
-    }
+    this.prev = this.curr && snapshot.tick === this.curr.tick + 1 && sameScene(this.curr, snapshot, this.game)
+      ? this.curr : undefined;
     this.curr = snapshot;
     this.currReceivedAtMs = nowMs;
   }
@@ -59,153 +48,83 @@ export class LocalSnapshotInterpolator {
     const alpha = clamp((nowMs - this.currReceivedAtMs) / intervalMs, 0, 1);
     this.lastVisualTick = this.prev.tick + alpha * (this.curr.tick - this.prev.tick);
     if (alpha >= 1) return this.curr;
-    return interpolateSnapshots(this.prev, this.curr, alpha);
+    return interpolateSnapshots(this.curr, this.prev, 1 - alpha, this.game);
   }
 }
 
-/** Interpolate gameState.presses `{ [id]: { y, vy } }` between two snapshots when present. */
-export function interpolateGameStatePresses(
-  prevState: Record<string, unknown> | undefined,
-  currState: Record<string, unknown> | undefined,
-  alpha: number,
-): Record<string, unknown> | undefined {
-  if (!currState || !prevState || alpha >= 1) return currState;
-  const prevPresses = prevState.presses;
-  const currPresses = currState.presses;
-  if (!isRecord(prevPresses) || !isRecord(currPresses)) return currState;
+/** Keep the base tick, roster and events. Only continuous fields move toward the other frame. */
+export function interpolateSnapshots(base: EngineSnapshot, other: EngineSnapshot, t: number, game?: GameFrameSampling): EngineSnapshot {
+  if (t === 0) return base;
+  const baseIsOlder = base.tick <= other.tick;
+  return {
+    ...base,
+    players: blendById(base.players, other.players, p => p.playerId, (p, q) => interpolatePlayer(p, q, t, baseIsOlder)),
+    projectiles: blendById(base.projectiles, other.projectiles, p => p.projectileId, (p, q) => ({
+      ...p, x: lerp(p.x, q.x, t), y: lerp(p.y, q.y, t),
+    })),
+    ...interpolateObjects(base, other, t, game),
+    ...interpolatePresentation(base, other, t, game),
+  };
+}
 
-  let changed = false;
-  const nextPresses: Record<string, unknown> = {};
-  for (const [id, currMotion] of Object.entries(currPresses)) {
-    const prevMotion = prevPresses[id];
-    if (
-      isRecord(currMotion) &&
-      isRecord(prevMotion) &&
-      typeof currMotion.y === 'number' &&
-      typeof prevMotion.y === 'number' &&
-      typeof currMotion.vy === 'number' &&
-      typeof prevMotion.vy === 'number'
-    ) {
-      nextPresses[id] = {
-        ...currMotion,
-        y: lerp(prevMotion.y, currMotion.y, alpha),
-        vy: lerp(prevMotion.vy, currMotion.vy, alpha),
-      };
-      changed = true;
-    } else {
-      nextPresses[id] = currMotion;
+export function interpolateObjects(base: EngineSnapshot, other: EngineSnapshot, t: number, game?: GameFrameSampling) {
+  const resetBodies = new Set<string>();
+  const objectives = blendById(base.objectives, other.objectives, o => o.objectiveId, (a, b) => {
+    const [older, newer] = base.tick <= other.tick ? [a, b] : [b, a];
+    if (older.kind !== newer.kind || older.bodyId !== newer.bodyId || game?.objectiveReset?.(older, newer, Math.abs(base.tick - other.tick))) {
+      if (a.bodyId) resetBodies.add(a.bodyId);
+      return a;
     }
-  }
-  return changed ? { ...currState, presses: nextPresses } : currState;
+    return interpolateMotion(a, b, t);
+  });
+  const physicsBodies = blendById(base.physicsBodies, other.physicsBodies, b => b.bodyId,
+    (a, b) => resetBodies.has(a.bodyId) ? a : interpolateMotion(a, b, t));
+  return { physicsBodies, objectives };
 }
 
-export function interpolateSnapshots(prev: EngineSnapshot, curr: EngineSnapshot, alpha: number): EngineSnapshot {
-  const prevPlayers = new Map(prev.players.map((p) => [p.playerId, p]));
-  const prevProjectiles = new Map(prev.projectiles.map((p) => [p.projectileId, p]));
-  const prevBodies = new Map(prev.physicsBodies.map((b) => [b.bodyId, b]));
-  const prevObjectives = new Map(prev.objectives.map((o) => [o.objectiveId, o]));
-  const prevConstraints = new Map(prev.constraints.map((c) => [c.constraintId, c]));
-  const prevEffects = new Map(prev.effects.map((e) => [e.effectId, e]));
-  const prevTexts = new Map(prev.combatTexts.map((t) => [t.textId, t]));
-
-  const players = curr.players.map((currPlayer) => interpolatePlayer(prevPlayers.get(currPlayer.playerId), currPlayer, alpha));
-  const projectiles = curr.projectiles.map((currProj) => {
-    const prevProj = prevProjectiles.get(currProj.projectileId);
-    if (!prevProj) return currProj;
-    return { ...currProj, x: lerp(prevProj.x, currProj.x, alpha), y: lerp(prevProj.y, currProj.y, alpha) };
-  });
-  const physicsBodies = curr.physicsBodies.map((currBody) => {
-    const prevBody = prevBodies.get(currBody.bodyId);
-    if (!prevBody) return currBody;
-    return {
-      ...currBody,
-      x: lerp(prevBody.x, currBody.x, alpha),
-      y: lerp(prevBody.y, currBody.y, alpha),
-      vx: lerp(prevBody.vx, currBody.vx, alpha),
-      vy: lerp(prevBody.vy, currBody.vy, alpha),
-    };
-  });
-  const objectives = curr.objectives.map((currObj) => interpolateObjective(prevObjectives.get(currObj.objectiveId), currObj, alpha));
-  const constraints = curr.constraints.map((currCon) => {
-    const prevCon = prevConstraints.get(currCon.constraintId);
-    if (!prevCon) return currCon;
-    return {
-      ...currCon,
-      anchorX: lerp(prevCon.anchorX, currCon.anchorX, alpha),
-      anchorY: lerp(prevCon.anchorY, currCon.anchorY, alpha),
-    };
-  });
-  const effects = curr.effects.map((currFx) => {
-    const prevFx = prevEffects.get(currFx.effectId);
-    if (!prevFx) return currFx;
-    return { ...currFx, ageTicks: lerp(prevFx.ageTicks, currFx.ageTicks, alpha) };
-  });
-  const combatTexts = curr.combatTexts.map((currTxt) => {
-    const prevTxt = prevTexts.get(currTxt.textId);
-    if (!prevTxt) return currTxt;
-    return { ...currTxt, ageTicks: lerp(prevTxt.ageTicks, currTxt.ageTicks, alpha) };
-  });
-  const gameState = interpolateGameStatePresses(prev.gameState, curr.gameState, alpha);
-
+export function interpolatePresentation(base: EngineSnapshot, other: EngineSnapshot, t: number, game?: GameFrameSampling) {
   return {
-    ...curr,
-    players,
-    projectiles,
-    physicsBodies,
-    objectives,
-    constraints,
-    effects,
-    combatTexts,
-    ...(gameState !== undefined ? { gameState } : {}),
+    constraints: blendById(base.constraints, other.constraints, c => c.constraintId, (a, b) => ({
+      ...a, anchorX: lerp(a.anchorX, b.anchorX, t), anchorY: lerp(a.anchorY, b.anchorY, t),
+    })),
+    effects: blendById(base.effects, other.effects, e => e.effectId, (a, b) => ({ ...a, ageTicks: lerp(a.ageTicks, b.ageTicks, t) })),
+    combatTexts: blendById(base.combatTexts, other.combatTexts, c => c.textId, (a, b) => ({ ...a, ageTicks: lerp(a.ageTicks, b.ageTicks, t) })),
+    gameState: game?.interpolateState?.(base.gameState, other.gameState, t) ?? base.gameState,
   };
 }
 
-function interpolatePlayer(prev: PlayerSnapshot | undefined, curr: PlayerSnapshot, alpha: number): PlayerSnapshot {
-  // Snap without streaking on spawn, death/respawn, hazard reset, or level transition.
-  if (!prev || prev.respawnTick !== curr.respawnTick || prev.alive !== curr.alive) {
-    return curr;
-  }
-  const facing = lerpDirection(prev.facingDx, prev.facingDy, curr.facingDx, curr.facingDy, alpha);
-  const aim = lerpDirection(prev.aimDx, prev.aimDy, curr.aimDx, curr.aimDy, alpha);
-  return {
-    ...curr,
-    x: lerp(prev.x, curr.x, alpha),
-    y: lerp(prev.y, curr.y, alpha),
-    vx: lerp(prev.vx, curr.vx, alpha),
-    vy: lerp(prev.vy, curr.vy, alpha),
-    facingDx: facing.x,
-    facingDy: facing.y,
-    aimDx: aim.x,
-    aimDy: aim.y,
-  };
+function blendById<T>(base: T[], other: T[], id: (entry: T) => string, blend: (base: T, other: T) => T): T[] {
+  if (!base.length || !other.length) return base;
+  const byId = new Map(other.map(entry => [id(entry), entry]));
+  return base.map(entry => {
+    const match = byId.get(id(entry));
+    return match === undefined ? entry : blend(entry, match);
+  });
 }
 
-function interpolateObjective(prev: ObjectiveSnapshot | undefined, curr: ObjectiveSnapshot, alpha: number): ObjectiveSnapshot {
-  if (!prev || curr.kind !== 'relicPush' || prev.bodyId !== curr.bodyId || curr.scoreCooldownTicks > prev.scoreCooldownTicks) {
-    return curr;
-  }
-  return {
-    ...curr,
-    x: lerp(prev.x, curr.x, alpha),
-    y: lerp(prev.y, curr.y, alpha),
-    vx: lerp(prev.vx, curr.vx, alpha),
-    vy: lerp(prev.vy, curr.vy, alpha),
-  };
+function interpolatePlayer(base: PlayerSnapshot, other: PlayerSnapshot, t: number, baseIsOlder: boolean): PlayerSnapshot {
+  if (base.respawnTick !== other.respawnTick || base.alive !== other.alive) return base;
+  // Always traverse a half-turn in the same chronological direction, including when sampling from the newest tick.
+  const [a, b, weight] = baseIsOlder ? [base, other, t] as const : [other, base, 1 - t] as const;
+  const facing = interpolateDirection(a.facingDx, a.facingDy, b.facingDx, b.facingDy, weight);
+  const aim = interpolateDirection(a.aimDx, a.aimDy, b.aimDx, b.aimDy, weight);
+  return { ...interpolateMotion(base, other, t), facingDx: facing.x, facingDy: facing.y, aimDx: aim.x, aimDy: aim.y };
 }
 
-function lerpDirection(ax: number, ay: number, bx: number, by: number, t: number): { x: number; y: number } {
-  const x = lerp(ax, bx, t);
-  const y = lerp(ay, by, t);
-  const len = Math.hypot(x, y);
-  return len > 1e-4 ? { x: x / len, y: y / len } : { x: bx, y: by };
+function interpolateMotion<T extends { x: number; y: number; vx: number; vy: number }>(a: T, b: T, t: number): T {
+  return { ...a, x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), vx: lerp(a.vx, b.vx, t), vy: lerp(a.vy, b.vy, t) };
 }
 
-function readLevelId(snapshot: EngineSnapshot | undefined): unknown {
-  return snapshot?.gameState?.levelId;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+/** Rotate on the shortest 2D arc; an exact half-turn consistently rotates positive. */
+export function interpolateDirection(ax: number, ay: number, bx: number, by: number, alpha: number): { x: number; y: number } {
+  const lengthA = Math.hypot(ax, ay), lengthB = Math.hypot(bx, by);
+  if (lengthA < 0.000001) return lengthB < 0.000001 ? { x: ax, y: ay } : { x: bx / lengthB, y: by / lengthB };
+  if (lengthB < 0.000001) return { x: ax / lengthA, y: ay / lengthA };
+  ax /= lengthA; ay /= lengthA; bx /= lengthB; by /= lengthB;
+  const cross = ax * by - ay * bx, dot = ax * bx + ay * by;
+  const angle = (Math.abs(cross) < 1e-12 && dot < 0 ? Math.PI : Math.atan2(cross, dot)) * alpha;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return { x: ax * cos - ay * sin, y: ax * sin + ay * cos };
 }
 
 function lerp(a: number, b: number, t: number): number {

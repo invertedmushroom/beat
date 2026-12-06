@@ -1,0 +1,10 @@
+id: no-game-state-fields
+valid:
+  - const copy = structuredClone(snapshot.gameState);
+  - game.interpolateState?.(base.gameState, other.gameState, t);
+invalid:
+  - const id = snapshot.gameState.levelId;
+  - const presses = snapshot.gameState?.presses;
+  - const level = snapshot?.gameState?.levelId;
+  - const press = snapshot.gameState['presses'];
+  - const press = snapshot.gameState?.['presses'];

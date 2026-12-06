@@ -1,0 +1,20 @@
+id: no-direct-room-directory-adapters
+snapshots:
+  "const directory = new HttpRoomDirectory(baseUrl, fetchImpl);\n":
+    labels:
+    - source: new HttpRoomDirectory(baseUrl, fetchImpl)
+      style: primary
+      start: 18
+      end: 59
+  "const directory = new LocalRoomDirectory(endpoint);\n":
+    labels:
+    - source: new LocalRoomDirectory(endpoint)
+      style: primary
+      start: 18
+      end: 50
+  "const directory = new SpacetimeRoomDirectory(uri, database);\n":
+    labels:
+    - source: new SpacetimeRoomDirectory(uri, database)
+      style: primary
+      start: 18
+      end: 59

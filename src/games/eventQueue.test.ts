@@ -278,7 +278,7 @@ describe('Milestone M3: Rapier EventQueue, PRNG handoff, and GameModule seam', (
 
   it('retains the authoritative local position when the custom predictor is loading or only predicts remote players', async () => {
     const rules = createDefaultRuleset();
-    const smoother = new SnapshotSmoother(rules, 'p1', { createPredictor: async () => ({ destroy: vi.fn() }) });
+    const smoother = new SnapshotSmoother(rules.tickRate, 'p1', { createClientPredictor: async () => ({ destroy: vi.fn() }) });
     const pending = { sequence: 2, sampledAtMs: 1, moveX: 1, moveY: 0, aimDx: 1, aimDy: 0, castSlots: [], slotPresses: [], slotReleases: [] };
     try {
       smoother.pushAuthoritative(makeSnapshot(0, rules.id), 0);
@@ -309,7 +309,7 @@ describe('Milestone M3: Rapier EventQueue, PRNG handoff, and GameModule seam', (
     const destroy = vi.fn();
     const predictor: ClientPredictor = { predictLocalPlayer, predictRemotePlayer, destroy };
 
-    const smoother = new SnapshotSmoother(rules, 'p1', { createPredictor: async () => predictor });
+    const smoother = new SnapshotSmoother(rules.tickRate, 'p1', { createClientPredictor: async () => predictor });
     await smoother.ready;
     smoother.pushAuthoritative(makeSnapshot(1, rules.id, { players: [makePlayer('p1', 0, 0), makePlayer('p2', 2, 0)] }), 0);
     smoother.pushAuthoritative(makeSnapshot(2, rules.id, { players: [makePlayer('p1', 0.2, 0), makePlayer('p2', 2.2, 0)] }), 33);

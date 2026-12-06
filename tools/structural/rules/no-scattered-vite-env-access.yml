@@ -1,0 +1,12 @@
+id: no-scattered-vite-env-access
+language: TypeScript
+severity: warning
+message: Read Vite env in the boundary modules and pass derived config through normal APIs.
+files:
+  - src/**/*.ts
+ignores:
+  - src/pwa.ts
+  - src/rooms/directoryFactory.ts
+  - src/net/rtcConfig.ts
+rule:
+  pattern: import.meta.env.$KEY

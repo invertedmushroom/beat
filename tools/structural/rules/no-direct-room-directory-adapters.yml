@@ -1,0 +1,14 @@
+id: no-direct-room-directory-adapters
+language: TypeScript
+severity: warning
+message: Instantiate room directories through createRoomDirectory() so driver selection stays centralized.
+files:
+  - src/**/*.ts
+ignores:
+  - src/rooms/directoryFactory.ts
+  - src/rooms/localDirectory.test.ts
+rule:
+  any:
+    - pattern: new LocalRoomDirectory($$$)
+    - pattern: new HttpRoomDirectory($$$)
+    - pattern: new SpacetimeRoomDirectory($$$)

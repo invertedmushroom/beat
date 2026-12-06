@@ -1,6 +1,6 @@
 import type RAPIER from '@dimforge/rapier2d-compat';
 import type { SeededRng } from '../engine/prng';
-import type { EngineCheckpoint, EngineSnapshot, PlayerAimMode, PlayerInput, PlayerMovementMode, PlayerSnapshot, PlayerSpawn, Ruleset } from '../engine/protocol';
+import type { EngineCheckpoint, EngineSnapshot, PlayerAimMode, PlayerInput, PlayerMovementMode, PlayerSnapshot, PlayerSpawn, ObjectiveSnapshot } from '../engine/protocol';
 import type { CameraState, GameCameraSpec, Vec2, WorldBounds } from '../render/camera';
 
 export type { CameraState, GameCameraSpec, SeededRng, WorldBounds };
@@ -113,7 +113,6 @@ export interface GameModule<TConfig = unknown> extends GameDescriptor<TConfig> {
 
 export interface GameRenderOptions {
   readonly localPlayerId?: string;
-  readonly ruleset?: Ruleset;
   readonly aimGhost?: Vec2;
   readonly predictionGhost?: { readonly playerId: string; readonly x: number; readonly y: number };
   /** Effective remote interpolation tick on smoothed network clients; omitted in solo/host/replay. */
@@ -122,8 +121,32 @@ export interface GameRenderOptions {
   readonly visualTick?: number;
 }
 
+export type PredictionDiagnostics = {
+  errorEwma: number;
+  errorMax: number;
+  snapCorrections: number;
+  objectRollbacks: number;
+  objectSnapCorrections: number;
+  aligned?: { tick: number; x: number; y: number };
+};
+
+export interface ObjectPredictionFrame {
+  authoritative: EngineSnapshot;
+  players: readonly PlayerSnapshot[];
+  localPlayerId?: string;
+  pendingInputs: readonly PlayerInput[];
+  dtSeconds: number;
+  renderTick: number;
+}
+
 /** Optional per-game client movement/physics predictor consumed by SnapshotSmoother. */
 export interface ClientPredictor {
+  readonly ready?: Promise<void>;
+  readonly aimFollowsFacing?: boolean;
+  observeSnapshot?(snapshot: EngineSnapshot, previous: EngineSnapshot | undefined, localPlayerId?: string): void;
+  resetLocalPlayer?(): void;
+  sampleObjects?(frame: ObjectPredictionFrame): Pick<EngineSnapshot, 'physicsBodies' | 'objectives'>;
+  diagnostics?(): PredictionDiagnostics;
   predictLocalPlayer?(
     authoritative: PlayerSnapshot,
     pendingInputs: readonly PlayerInput[],
@@ -143,15 +166,22 @@ export interface FeedbackCue {
   readonly hitStopMs?: number;
 }
 
-/** Client-side game presentation module (must NEVER statically import Rapier WASM). */
-export interface GameClientModule {
+/** Pure presentation rules shared by live frames and archive playback. */
+export interface GameFrameSampling {
+  sceneForSnapshot?(snapshot: EngineSnapshot): { id: string; worldBounds: WorldBounds } | undefined;
+  /** Blend toward the other sample while preserving discrete fields and membership from base. */
+  interpolateState?(base: EngineSnapshot['gameState'], other: EngineSnapshot['gameState'], towardOther: number): EngineSnapshot['gameState'];
+  objectiveReset?(older: ObjectiveSnapshot, newer: ObjectiveSnapshot, elapsedTicks: number): boolean;
+}
+
+/** Client-side presentation. Load physics worlds lazily. */
+export interface GameClientModule extends GameFrameSampling {
   readonly id: string;
   readonly version: number;
   readonly camera: GameCameraSpec;
   readonly worldBounds: WorldBounds;
   readonly pickRadius?: number;
   readonly feedback?: Readonly<Record<string, FeedbackCue>>;
-  sceneForSnapshot?(snapshot: EngineSnapshot): { id: string; worldBounds: WorldBounds } | undefined;
   render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot | undefined, options: GameRenderOptions): void;
-  createClientPredictor?(): Promise<ClientPredictor>;
+  createClientPredictor?(): ClientPredictor | Promise<ClientPredictor>;
 }

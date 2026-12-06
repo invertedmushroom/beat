@@ -1,0 +1,31 @@
+id: no-concrete-game-imports
+language: TypeScript
+severity: error
+message: Resolve game behavior through the registry or the active game module.
+files:
+  - src/net/**/*.ts
+  - src/render/**/*.ts
+  - src/replay/**/*.ts
+  - src/engine/**/*.ts
+ignores:
+  - "**/*.test.ts"
+rule:
+  kind: string_fragment
+  regex: '(^|/)games/[^/]+/'
+  inside:
+    kind: string
+    any:
+      - inside: { kind: import_statement }
+      - inside: { kind: export_statement }
+      - inside:
+          kind: arguments
+          inside:
+            kind: call_expression
+            has: { kind: import }
+  not:
+    # The worker and codec recognize the original unversioned Arena format.
+    inside:
+      stopBy: end
+      kind: import_statement
+      regex: >-
+        ^import \{ ARENA_CLASSIC_GAME_ID(, ARENA_CLASSIC_VERSION)? \} from '../games/arenaClassic/descriptor';$

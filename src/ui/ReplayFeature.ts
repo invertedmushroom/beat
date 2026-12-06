@@ -1,3 +1,4 @@
+import type { GameFrameSampling } from '../games/types';
 import type { GameSetup } from '../games/types';
 import type { EngineSnapshot } from '../engine/protocol';
 import type { AlignedPrediction, SnapshotSmoothingStats } from '../net/snapshotSmoothing';
@@ -117,9 +118,9 @@ export class ReplayFeature {
     this.syncButtons();
   }
 
-  play(clip: ReplayClip): void {
+  play(clip: ReplayClip, sampling: GameFrameSampling): void {
     this.retained = clip;
-    this.player = new ReplayPlayer(clip);
+    this.player = new ReplayPlayer(clip, sampling);
     this.notice = undefined;
     this.controls.hidden = false;
     this.timeline.max = String(Math.ceil(clip.durationMs));

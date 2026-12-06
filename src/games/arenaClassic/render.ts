@@ -1,14 +1,19 @@
+import { ArenaClientPredictor } from './predictor';
+import { arenaFrameSampling } from './frameSampling';
 import type { EngineSnapshot, Ruleset } from '../../engine/protocol';
 import { isCircleVisible, isRectVisible, worldToViewport, type CameraState } from '../../render/camera';
 import type { GameClientModule, GameRenderOptions } from '../types';
 import { ARENA_CLASSIC_GAME_ID, ARENA_CLASSIC_VERSION } from './descriptor';
 
 export function createArenaClassicClientModule(ruleset: Ruleset): GameClientModule {
+  const sampling = arenaFrameSampling(ruleset);
   return {
     id: ARENA_CLASSIC_GAME_ID,
     version: ARENA_CLASSIC_VERSION,
     camera: { mode: 'fit-world' },
     worldBounds: { width: ruleset.arena.width, height: ruleset.arena.height },
+    ...sampling,
+    createClientPredictor: () => new ArenaClientPredictor(ruleset, sampling),
     feedback: {
       impact: { sound: 'impact' },
       death: { sound: 'noise', haptic: 'heavy', hitStopMs: 48 },
@@ -16,7 +21,7 @@ export function createArenaClassicClientModule(ruleset: Ruleset): GameClientModu
     },
     pickRadius: ruleset.player.radius * 1.35,
     render(ctx, camera, snapshot, options) {
-      renderArenaClassicWorld(ctx, camera, snapshot, { ...options, ruleset: options.ruleset ?? ruleset });
+      renderArenaClassicWorld(ctx, camera, snapshot, options, ruleset);
     },
   };
 }
@@ -26,10 +31,8 @@ export function renderArenaClassicWorld(
   camera: CameraState,
   snapshot: EngineSnapshot | undefined,
   options: GameRenderOptions,
+  ruleset: Ruleset,
 ): void {
-  const ruleset = options.ruleset;
-  if (!ruleset) return;
-
   const width = camera.viewportWidth;
   const height = camera.viewportHeight;
 

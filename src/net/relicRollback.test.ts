@@ -1,3 +1,4 @@
+import { createArenaClassicClientModule } from '../games/arenaClassic/render';
 import { describe, expect, it } from 'vitest';
 import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerInput, PlayerSnapshot, RelicPushObjective } from '../engine/protocol';
@@ -5,7 +6,7 @@ import {
   MAX_RELIC_ROLLBACK_TICKS,
   RELIC_SMOOTH_DECAY_RATE,
   RelicRollbackPredictor,
-} from './relicRollback';
+} from '../games/arenaClassic/relicRollback';
 import { SnapshotSmoother } from './snapshotSmoothing';
 
 function makePlayer(id: string, x: number, y: number, lastInputSequence = 1): PlayerSnapshot {
@@ -77,7 +78,7 @@ describe('bounded relic push prediction and rollback (real Rapier2D WASM)', () =
     const rules = createDefaultRuleset();
     rules.obstacles = [];
     const relicDef = rules.objectives.find((o): o is RelicPushObjective => o.kind === 'relicPush')!;
-    const smoother = new SnapshotSmoother(rules, 'local');
+    const smoother = new SnapshotSmoother(rules.tickRate, 'local', createArenaClassicClientModule(rules));
     await smoother.ready;
     try {
       const playerX = -(rules.player.radius + relicDef.body.radius + 0.05);

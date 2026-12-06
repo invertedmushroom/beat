@@ -1,3 +1,4 @@
+import { platformerFrameSampling } from './frameSampling';
 import RAPIER from '@dimforge/rapier2d-compat';
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { initializeRapier } from '../../engine/rapier';
@@ -99,6 +100,37 @@ it('replicates wide positions and restores a moving spring on its original cycle
   }
   expect(createGameClientModule(setup).sceneForSnapshot?.(frame)?.worldBounds).toEqual(pressworks.worldBounds);
   expect(resolveSetupWorldBounds({ ...setup, version: 1 })).toEqual(floodgate.worldBounds);
+});
+
+it('samples a recorded Counterweight press between ticks and preserves the current stage on a backward seek', () => {
+  const m = match(undefined, pressworks.id);
+  m.add('rider', -69, 2);
+  const a = m.advance(31), b = m.advance(4);
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: pressworks.id } };
+  const recorder = new ReplayRecorder({ version: 1, setup, source: 'host', recordedAt: 0 });
+  recorder.record(a);
+  recorder.record(b);
+  const next = match(undefined, bellows.id);
+  next.add('rider', bellows.spawns[0].x, bellows.spawns[0].y);
+  const c = next.advance(b.tick + 2);
+  recorder.record(c);
+  const player = new ReplayPlayer(parseReplay(serializeReplay(recorder.clip()!).buffer));
+  const motion = (s: EngineSnapshot) => (s.gameState as PlatformerState).presses!['forge-press'];
+  const frameAtTick = (tick: number) => {
+    player.seek((tick - a.tick) * 1000 / platformer.tickRate);
+    return player.frame(0);
+  };
+  expect(frameAtTick(c.tick).snapshot.gameState?.levelId).toBe(bellows.id);
+  const boundary = frameAtTick(c.tick - 0.5);
+  expect(boundary.snapshot.gameState?.levelId).toBe(pressworks.id);
+  expect(boundary.visualTick).toBe(b.tick);
+  expect(boundary.snapshot.players[0].x).toBeCloseTo(b.players[0].x, 2);
+  const between = frameAtTick(a.tick + 1.5);
+  expect(between.snapshot.tick).toBe(a.tick);
+  expect(between.visualTick).toBeCloseTo(a.tick + 1.5);
+  for (const field of ['y', 'vy'] as const) {
+    expect(motion(between.snapshot)[field]).toBeCloseTo(motion(a)[field] + (motion(b)[field] - motion(a)[field]) * 0.375, 4);
+  }
 });
 
 it('respawns a rider struck by a loaded spring press at the last checkpoint', () => {
@@ -236,7 +268,7 @@ it('aligns interpolated remote ferry riders to the drawn deck and clamps on join
   m.add('rider', -2.35, 2.2);
   // Advance until the ferry is actively crossing east with rider aboard.
   let snap = m.advance(104);
-  const smoother = new SnapshotSmoother({ tickRate: platformer.tickRate }, 'keeper');
+  const smoother = new SnapshotSmoother(platformer.tickRate, 'keeper', platformerFrameSampling);
   try {
     let nowMs = 1_000;
     const stepMs = 1_000 / platformer.tickRate;
@@ -338,7 +370,7 @@ it('glides local rider, ferry deck, and client prediction smoothly across 144 Hz
   const frameDt = 1 / 144;
 
   // 1. Solo/Host LocalSnapshotInterpolator keeps rider locked to ferryX(visualTick) at every 144 Hz frame.
-  const interp = new LocalSnapshotInterpolator(platformer.tickRate);
+  const interp = new LocalSnapshotInterpolator(platformer.tickRate, platformerFrameSampling);
   interp.push(tickA, 1_000);
   interp.push(tickB, 1_000 + stepMs);
   const start = (tickB.gameState as PlatformerState).switches.sluice;

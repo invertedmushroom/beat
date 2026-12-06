@@ -1,3 +1,6 @@
+import { interpolateSnapshots } from '../render/frameInterpolation';
+import { replayPendingInputs } from '../games/arenaClassic/inputPrediction';
+import { createArenaClassicClientModule } from '../games/arenaClassic/render';
 import { describe, expect, it } from 'vitest';
 import { createDefaultRuleset } from '../engine/defaultRules';
 import type { EngineSnapshot, PlayerInput } from '../engine/protocol';
@@ -9,11 +12,10 @@ import {
   MAX_REMOTE_BUFFER_TICKS,
   MIN_CLOCK_DILATION,
   REMOTE_BUFFER_TICKS,
-  replayPendingInputs,
   SnapshotSmoother,
 } from './snapshotSmoothing';
 import { nextPlayerMovement, playerAim } from '../engine/playerMovement';
-import { CollisionPrediction } from './collisionPrediction';
+import { CollisionPrediction } from '../games/arenaClassic/collisionPrediction';
 import RAPIER from '@dimforge/rapier2d-compat';
 
 describe('responsive netcode helpers', () => {
@@ -100,7 +102,7 @@ describe('responsive netcode helpers', () => {
 
   it('renders normal prediction immediately and snaps only a large aligned correction', () => {
     const ruleset = createDefaultRuleset();
-    const smoother = new SnapshotSmoother(ruleset, 'local');
+    const smoother = arenaSmoother(ruleset, 'local');
     smoother.pushAuthoritative(snapshotAt(10, [playerAt('local', 0, 0)]), 0);
 
     const rendered = smoother.render(
@@ -121,7 +123,7 @@ describe('responsive netcode helpers', () => {
 
   it('records prediction before authority arrives and matches tick, input sequence, and life state', () => {
     const rules = createDefaultRuleset();
-    const smoother = new SnapshotSmoother(rules, 'local');
+    const smoother = arenaSmoother(rules, 'local');
     try {
       smoother.pushAuthoritative(snapshotAt(10, [playerAt('local', 0, 0)]), 0);
       smoother.render(0, [input(2, { moveX: 1 }), input(3, { moveX: 1 })]);
@@ -142,7 +144,7 @@ describe('responsive netcode helpers', () => {
   it('decays small correction offsets independently of render rate and ignores quantization noise', () => {
     const rules = createDefaultRuleset();
     const run = (frames: number, error: number): number => {
-      const smoother = new SnapshotSmoother(rules, 'local');
+      const smoother = arenaSmoother(rules, 'local');
       try {
         smoother.pushAuthoritative(snapshotAt(10, [playerAt('local', 0, 0)]), 0);
         const predicted = smoother.render(0, [input(2, { moveX: 1 })])!.players[0].x;
@@ -191,7 +193,7 @@ describe('responsive netcode helpers', () => {
   });
 
   it('discards future predictions when an observed death resets the life state', () => {
-    const smoother = new SnapshotSmoother(createDefaultRuleset(), 'local');
+    const smoother = arenaSmoother(createDefaultRuleset(), 'local');
     try {
       smoother.pushAuthoritative(snapshotAt(10, [playerAt('local', 0, 0)]), 0);
       smoother.render(0, [input(2), input(3)]);
@@ -288,7 +290,7 @@ describe('responsive netcode helpers', () => {
 
   it('interpolates remote players and extrapolates briefly when the stream stalls', async () => {
     const ruleset = createDefaultRuleset();
-    const smoother = new SnapshotSmoother(ruleset, 'local');
+    const smoother = arenaSmoother(ruleset, 'local');
     await smoother.ready;
     smoother.pushAuthoritative(snapshotAt(1, [playerAt('remote', 0, 0, 3)]), 0);
     smoother.pushAuthoritative(snapshotAt(2, [playerAt('remote', 1, 0, 3)]), 33);
@@ -303,7 +305,7 @@ describe('responsive netcode helpers', () => {
   });
 
   it('uses velocity tangents over the actual snapshot gap and keeps relic/body views aligned', async () => {
-    const smoother = new SnapshotSmoother(createDefaultRuleset());
+    const smoother = arenaSmoother(createDefaultRuleset());
     await smoother.ready;
     try {
       smoother.pushAuthoritative(ballSnapshot(10, 0, 0), 1);
@@ -319,7 +321,7 @@ describe('responsive netcode helpers', () => {
   });
 
   it('snaps goal resets and prunes despawned body history before an ID is seen again', async () => {
-    const smoother = new SnapshotSmoother(createDefaultRuleset());
+    const smoother = arenaSmoother(createDefaultRuleset());
     await smoother.ready;
     try {
       smoother.pushAuthoritative(ballSnapshot(10, 8, 1), 1);
@@ -337,7 +339,7 @@ describe('responsive netcode helpers', () => {
   });
 
   it('recognizes a goal reset across lost snapshots even when its cooldown is lower', async () => {
-    const smoother = new SnapshotSmoother(createDefaultRuleset());
+    const smoother = arenaSmoother(createDefaultRuleset());
     await smoother.ready;
     try {
       const before = ballSnapshot(10, 8, 0);
@@ -352,12 +354,25 @@ describe('responsive netcode helpers', () => {
     } finally { smoother.destroy(); }
   });
 
+  it('samples a scored relic and its body from the same side of a reset in local play and replay', () => {
+    const rules = createDefaultRuleset();
+    const game = createArenaClassicClientModule(rules);
+    const before = ballSnapshot(10, 8, 0), after = ballSnapshot(60, 0, 0);
+    before.objectives[0].scoreCooldownTicks = 30;
+    after.objectives[0].scoreCooldownTicks = 20;
+    for (const [base, other] of [[before, after], [after, before]]) {
+      const shown = interpolateSnapshots(base, other, 0.5, game);
+      expect(shown.objectives[0].x).toBe(base.objectives[0].x);
+      expect(shown.physicsBodies[0].x).toBe(base.physicsBodies[0].x);
+    }
+  });
+
   it('keeps a non-resetting relic on the delayed timeline when it scores', async () => {
     const rules = createDefaultRuleset();
     const relic = rules.objectives[0];
     if (relic.kind !== 'relicPush') throw new Error('Expected a relic objective');
     relic.resetOnScore = false;
-    const smoother = new SnapshotSmoother(rules);
+    const smoother = arenaSmoother(rules);
     await smoother.ready;
     try {
       smoother.pushAuthoritative(ballSnapshot(10, 8, 0), 1);
@@ -371,7 +386,7 @@ describe('responsive netcode helpers', () => {
   });
 
   it('preserves interpolation while a goal cooldown counts down normally', async () => {
-    const smoother = new SnapshotSmoother(createDefaultRuleset());
+    const smoother = arenaSmoother(createDefaultRuleset());
     await smoother.ready;
     try {
       const older = ballSnapshot(10, 8, 0);
@@ -394,7 +409,7 @@ describe('responsive netcode helpers', () => {
   it('rejects Hermite overshoot into static walls and smooths bodyless relic snapshots', async () => {
     const rules = createDefaultRuleset();
     rules.obstacles = [];
-    const smoother = new SnapshotSmoother(rules);
+    const smoother = arenaSmoother(rules);
     await smoother.ready;
     try {
       const edge = rules.arena.width / 2 - 0.5 - 0.01;
@@ -413,7 +428,7 @@ describe('responsive netcode helpers', () => {
   it('keeps a steady render clock at nominal speed and retains the original checkpoint', () => {
     const rules = createDefaultRuleset();
     const tickMs = 1000 / rules.tickRate;
-    const smoother = new SnapshotSmoother(rules, 'local');
+    const smoother = arenaSmoother(rules, 'local');
     try {
       for (let tick = 1; tick <= 20; tick++) {
         const authoritative = snapshotAt(tick, [playerAt('remote', tick * 0.25, 0, 7.5)]);
@@ -429,7 +444,7 @@ describe('responsive netcode helpers', () => {
   it('keeps remote playback monotonic under arrival jitter via clamped PI dilation and adaptive buffer depth', () => {
     const rules = createDefaultRuleset();
     const tickMs = 1_000 / rules.tickRate;
-    const smoother = new SnapshotSmoother(rules, 'local');
+    const smoother = arenaSmoother(rules, 'local');
     try {
       // Seed 4 steady ticks so interpolation history is populated.
       for (let tick = 1; tick <= 4; tick++) {
@@ -476,7 +491,7 @@ describe('responsive netcode helpers', () => {
   it('interpolates remote facing and aim along the shortest arc across +/-pi and 180-degree flips', () => {
     const rules = createDefaultRuleset();
     rules.player.aim.mode = 'free';
-    const smoother = new SnapshotSmoother(rules, 'local');
+    const smoother = arenaSmoother(rules, 'local');
     try {
       const fromRad = (170 * Math.PI) / 180;
       const toRad = (-170 * Math.PI) / 180;
@@ -582,4 +597,8 @@ function input(
     slotReleases: overrides.slotReleases ?? [],
     sampledAtMs: sequence * 10,
   };
+}
+
+function arenaSmoother(rules: ReturnType<typeof createDefaultRuleset>, playerId?: string): SnapshotSmoother {
+  return new SnapshotSmoother(rules.tickRate, playerId, createArenaClassicClientModule(rules));
 }
