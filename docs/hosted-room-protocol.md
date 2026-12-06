@@ -7,6 +7,7 @@ type ClientToHost =
   | { type: 'hello'; displayName: string; snapshotWireVersion: 4 }
   | { type: 'ping'; sentAtMs: number }
   | { type: 'snapshot-ack'; tick: number }
+  | { type: 'quick-chat'; presetId: 'gg' | 'wait' | 'switch' | 'on-me' | 'ready' | 'nice' }
   | { type: 'leave' }
   | {
       type: 'input';
@@ -43,6 +44,7 @@ type HostToClient =
   | { type: 'notice'; message: string }
   | { type: 'host-closed' }
   | { type: 'timing'; timing: EngineTickTiming }
+  | { type: 'quick-chat'; messageId: string; fromPeerId: string; displayName: string; presetId: 'gg' | 'wait' | 'switch' | 'on-me' | 'ready' | 'nice'; sentAtMs: number }
   | { type: 'pong'; sentAtMs: number; receivedAtMs: number; serverSentAtMs?: number; timing?: EngineTickTiming };
 ```
 
@@ -54,7 +56,7 @@ Both peers require wire version 4 in the handshake. After processing `welcome`, 
 
 Reliable control also carries the four-timestamp clock exchange. Between exchanges, `timing` notices report changes to the worker's tick phase.
 
-If a peer reaches the host when room capacity is already reached, the host sends a `notice` (`room is full`) followed by `host-closed` and closes that peer session.
+If a peer reaches the host when room capacity is already reached, the host sends a `notice` (`room is full`) followed by `host-closed` and closes that peer session. On `hello`, the host also validates `displayName` with the same name policy used by the directory, rejecting disallowed names before admission and locking the accepted name for subsequent `quick-chat` relays (rate-limited per peer on the host).
 
 ## Authority
 

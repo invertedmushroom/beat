@@ -19,6 +19,8 @@ Beat uses a peer-hosted WebRTC architecture:
 - `listRooms()`
 - `subscribeRooms(listener)`
 - `requestJoinRoom?(roomId, peerId, displayName)`
+- `sendChat?(roomId, peerId, displayName, text)`
+- `subscribeChat?(roomId, listener)`
 - `sendSignal(signal)`
 - `subscribeSignals(peerId, listener)`
 - `destroy()`
@@ -49,7 +51,7 @@ The host:
 3. listens for `RoomSignal` events addressed to the host peer ID.
 4. accepts `offer` signals, creates an RTCPeerConnection, and returns an `answer`.
 5. accepts data channels opened by each client:
-   - a control channel for `hello`, `welcome`, `ping`, `pong`, and session-level notices
+   - a control channel for `hello`, `welcome`, `ping`, `pong`, `quick-chat`, and session-level notices
    - an input channel for client-to-host input messages (unordered, limited retransmit)
    - a snapshot channel for host-to-client gameplay state (unordered, no retransmit)
    - a separate reliable, ordered keyframe channel
@@ -64,6 +66,7 @@ Control messages are JSON-serialized and include:
 - `welcome` with assigned playerId, room info, and validated game setup
 - `notice` text messages
 - `host-closed`
+- `quick-chat` preset callouts (closed allowlist, host-stamped display name, per-peer rate-limited)
 - `pong` responses to client latency checks
 
 ### Client side
@@ -106,6 +109,7 @@ The STDB schema defines:
 - `hosted_room` for room listing metadata
 - `hosted_room_peer` for join requests and accepted peers
 - `hosted_room_signal` for offer/answer/ICE transport
+- `hosted_room_chat` (public event table with row-level security) for room-scoped free-text chat, paired with a private `chat_rate_limit` table
 
 ### Signal flow
 

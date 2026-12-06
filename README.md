@@ -52,6 +52,9 @@ when direct connectivity needs help.
 
 In a SpacetimeDB room, **Menu → Leave and pass hosting** transfers the running match
 to an eligible player. If the host disconnects, the room can elect a successor.
+Live rooms also include room-scoped chat: free-text messages go through SpacetimeDB
+(moderated, rate-limited, and restricted to room members via row-level security), while
+one-tap quick-chat callouts ride the WebRTC control channel.
 The [networking guide](docs/networking.md) explains how clients handle latency and
 recover from missing snapshots.
 

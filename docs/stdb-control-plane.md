@@ -9,8 +9,9 @@ Table names and reducer names are shown here using the module's snake_case schem
 `hosted_room`
 
 - `room_id: String`
-- `host_identity: Identity`
+- `host_identity: Identity` (indexed)
 - `host_peer_id: String`
+- `host_display_name: String`
 - `name: String`
 - `game_id: String`
 - `game_version: u32`
@@ -29,7 +30,7 @@ Table names and reducer names are shown here using the module's snake_case schem
 
 - `membership_id: String`
 - `room_id: String`
-- `peer_identity: Identity`
+- `peer_identity: Identity` (indexed)
 - `peer_id: String`
 - `display_name: String`
 - `state: String`
@@ -46,15 +47,34 @@ Table names and reducer names are shown here using the module's snake_case schem
 - `payload_json: String`
 - `created_at: Timestamp`
 
+`hosted_room_chat` *(public event table, row-level security)*
+
+- `message_id: String`
+- `room_id: String`
+- `from_peer_id: String`
+- `display_name: String`
+- `text: String`
+- `sent_at: Timestamp`
+
+Two `clientVisibilityFilter` SQL rules restrict reads of `hosted_room_chat` to the room host (`hosted_room.host_identity = :sender`) or an accepted member (`hosted_room_peer.peer_identity = :sender AND state = 'accepted'`).
+
+`chat_rate_limit` *(private table)*
+
+- `sender_key: String`
+- `tokens_milli: u32`
+- `updated_at_ms: u64`
+- `muted_until_ms: u64`
+
 ## Reducers
 
 - `create_hosted_room(...)`
-- `heartbeat_hosted_room(room_id, player_count, status)`
-- `close_hosted_room(room_id)`
+- `heartbeat_hosted_room(room_id, player_count, status, fencing_token, current_tick)`
+- `close_hosted_room(room_id, fencing_token)`
 - `request_join_hosted_room(room_id, peer_id, display_name)`
-- `accept_join_hosted_room(room_id, peer_id)`
+- `accept_join_hosted_room(room_id, peer_id, fencing_token)`
 - `leave_hosted_room(room_id, peer_id)`
 - `send_hosted_room_signal(signal_id, room_id, from_peer_id, to_peer_id, signal_kind, payload_json)`
+- `send_hosted_room_chat(message_id, room_id, peer_id, text)`
 - `prune_hosted_rooms()`
 
 ## Direct Browser Adapter
@@ -66,6 +86,7 @@ Table names and reducer names are shown here using the module's snake_case schem
 - calls `requestJoinHostedRoom` before a client sends an offer when the backend supports join recording
 - calls `acceptJoinHostedRoom` when the host answers
 - subscribes to `hosted_room_signal` rows addressed to the local peer id
+- subscribes to `hosted_room_chat` rows for the active room and sends free-text messages via `sendHostedRoomChat` (never auto-retrying on disconnect)
 - stores the STDB anonymous auth token in `localStorage`
 
 Set these build env vars for GitHub Pages:
@@ -92,6 +113,8 @@ Those env vars only configure the directory and signaling mailbox. They do not p
 ## Rules
 
 - The host identity owns room metadata.
+- `create_hosted_room` and `request_join_hosted_room` validate room and display names against the shared whole-word text moderation policy (`spacetimedb/src/textModeration.ts`) and reject disallowed names.
+- `send_hosted_room_chat` checks host or accepted-peer membership, enforces the token-bucket rate limit in `chat_rate_limit`, masks disallowed words with `***`, and publishes a transient row to `hosted_room_chat`. Run `STDB_TEST_URI=http://127.0.0.1:3000 npx vitest run spacetimedb/src/chatRls.integration.test.ts` against a local published database to verify live RLS isolation.
 - `request_join_hosted_room` rejects new join attempts when the room is already full.
 - Signal reducers verify that the sender identity owns the source peer id, or owns the host peer id for the room.
 - All three directories carry `gameId`, `gameVersion` and `contentHash` in `RoomInfo`. An HTTP service must preserve those fields in its listings and SSE updates. After connecting over WebRTC, the client validates the welcome setup and checks all three fields before accepting gameplay.
