@@ -1,0 +1,15 @@
+id: no-workbench-internals-in-app
+language: TypeScript
+severity: error
+message: Access the Arena Workbench from src/app.ts only through WorkbenchFeature (or shared inspector formatters).
+files:
+  - src/app.ts
+rule:
+  kind: string_fragment
+  regex: '^\./ui/workbench/'
+  inside:
+    kind: string
+    inside:
+      kind: import_statement
+  not:
+    regex: '^\./ui/workbench/(WorkbenchFeature|inspector)$'

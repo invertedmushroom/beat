@@ -1,10 +1,8 @@
 import { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup, createGameClientModule, getGameDescriptor, hashGameSetup, listGameDescriptors, readMatchSetup, resolveSetupTickRate } from './games/registry';
 import type { GameDescriptor, GameSetup } from './games/types';
-import { createDefaultRuleset, defaultObjectiveForKind } from './engine/defaultRules';
 import { promotionRoster } from './net/promotionRoster';
 import { EngineClient } from './engine/EngineClient';
-import { hashRuleset, rulesetFingerprint } from './engine/rulesHash';
-import { validateRuleset } from './engine/rulesValidation';
+import { hashRuleset } from './engine/rulesHash';
 import type {
   AiTraceSnapshot,
   EngineSnapshot,
@@ -39,44 +37,9 @@ import {
   type UiPreferences,
   type UiPreferencesV2,
 } from './ui/preferences';
-import {
-  applyWorkbenchCommand,
-  applyWorkbenchFieldEdit,
-  diagnosticsFromError,
-  workbenchCommandFromButton,
-  workbenchCommandPath,
-  workbenchEditFromControl,
-  workbenchFieldPath,
-  type WorkbenchDiagnostic,
-} from './ui/workbench/fields';
-import { escapeHtml, formatMeters, aiTraceLabel, mechanicsChipHtml, mechanicsFlowHtml, rulesInspectorHtml, traceLabel } from './ui/workbench/inspector';
-import { parseWorkbenchDocumentJson, stringifyRulesDocument } from './ui/workbench/jsonSync';
-import { abilityEffectsHtml, matchObjectivesHtml, mechanicsChainHtml, mechanicsPresetsHtml } from './ui/workbench/sections';
-import {
-  createWorkbenchState,
-  ensureWorkbenchSelections,
-  isWorkbenchTab,
-  updateWorkbenchDraft,
-  type WorkbenchState,
-  type WorkbenchTab,
-} from './ui/workbench/state';
+import { escapeHtml, formatMeters, aiTraceLabel, mechanicsChipHtml, traceLabel } from './ui/workbench/inspector';
 import { bindSettings, settingsHtml } from './ui/settingsView';
-import { workbenchHtml } from './ui/workbench/view';
-import {
-  MATCH_KITS,
-  MOVEMENT_CHASSIS,
-  compileKit,
-  createExperimentSelection,
-  createKitSelection,
-  withExperimentSelection,
-  withMovementPackage,
-  type KitSelection,
-} from './ui/workbench/kits';
-import { kitSelectionFromControl, selectLibraryGroup, syncKitControls } from './ui/workbench/kitsView';
-import { applyExperiment, isExperimentAddonId, isMechanicPresetId, toggleMechanicPreset } from './ui/workbench/experiments';
-import { configurationSummary } from './ui/workbench/configurationView';
-import { abilityInspectorHtml } from './ui/workbench/abilityView';
-import { syncMovementPackages } from './ui/workbench/movementView';
+import { WorkbenchFeature, workbenchHtml } from './ui/workbench/WorkbenchFeature';
 import { createId } from './utils/ids';
 import { shortHash } from './utils/hash';
 import { ProceduralSoundEngine } from './audio/soundEngine';
@@ -143,7 +106,6 @@ export class BeatApp {
   private soloButton!: HTMLButtonElement;
   private labButton!: HTMLButtonElement;
   private workbenchButton!: HTMLButtonElement;
-  private workbenchBackButton!: HTMLButtonElement;
   private leaveButton!: HTMLButtonElement;
   private matchMenu!: HTMLDialogElement;
   private passHostingButton!: HTMLButtonElement;
@@ -160,7 +122,6 @@ export class BeatApp {
   private statusLine!: HTMLDivElement;
   private menuStatusLine!: HTMLDivElement;
   private hashLine!: HTMLDivElement;
-  private rulesHashLine!: HTMLDivElement;
   private peerLine!: HTMLDivElement;
   private networkLine!: HTMLDivElement;
   private matchLine!: HTMLDivElement;
@@ -175,17 +136,7 @@ export class BeatApp {
   private labClearTraceButton!: HTMLButtonElement;
   private labPauseButton!: HTMLButtonElement;
   private menuView!: HTMLElement;
-  private workbenchView!: HTMLElement;
-  private workbenchTabsRoot!: HTMLElement;
-  private workbenchPanelsRoot!: HTMLElement;
   private arenaView!: HTMLElement;
-  private rulesJsonInput!: HTMLTextAreaElement;
-  private rulesValidationLine!: HTMLDivElement;
-  private rulesInspector!: HTMLDivElement;
-  private workbenchDiagnosticsRoot!: HTMLDivElement;
-  private resetRulesButton!: HTMLButtonElement;
-  private applyRulesButton!: HTMLButtonElement;
-  private copyRulesButton!: HTMLButtonElement;
   private skillButtons!: HTMLButtonElement[];
   private canvas!: HTMLCanvasElement;
   private controlProfileSelect!: HTMLSelectElement;
@@ -208,9 +159,7 @@ export class BeatApp {
   private networkStats?: NetDiagnostics;
   private smoothingStats?: SnapshotSmoothingStats;
   private previousSlotCooldowns?: number[];
-  private editableRuleset: Ruleset = createDefaultRuleset();
-  private editableRulesetHash = '';
-  private rulesInspectorRefreshId = 0;
+  private readonly workbench: WorkbenchFeature;
   private uiPreferences: UiPreferences = defaultUiPreferences();
   private uiPreferencesV2: UiPreferencesV2 = defaultUiPreferencesV2();
   private readonly capabilities: InputCapabilities = detectCapabilities();
@@ -221,12 +170,6 @@ export class BeatApp {
   private unsubscribePointerWorld?: () => void;
   private consecutiveStuckTicks = 0;
   private arenaHintTimer?: number;
-  private workbenchState: WorkbenchState = createWorkbenchState(this.editableRuleset);
-  private kitDraft?: { selection: KitSelection; fingerprint: string } = {
-    selection: createExperimentSelection('combo-preset'),
-    fingerprint: rulesetFingerprint(this.editableRuleset),
-  };
-  private workbenchDiagnostics: WorkbenchDiagnostic[] = [];
   private labActorIds = new Set<string>();
   private labSpawnIndex = 0;
   private labPaused = false;
@@ -237,7 +180,16 @@ export class BeatApp {
     this.root = container;
     this.root.innerHTML = shellHtml();
     this.bindDom();
-    this.pwa = new PwaSession(this.root, () => this.mode === 'idle' && this.workbenchView.hidden ? undefined : 'Return to the menu before updating. Updating a host ends its room.');
+    this.workbench = new WorkbenchFeature(this.root, {
+      onLaunch: (mode) => this.launchSelectedGame(mode),
+      onBackToMenu: () => this.showMenu(),
+      onRulesChanged: () => {
+        this.syncConfigurationSummary();
+        this.syncLabControls();
+      },
+      onLog: (message) => this.log(message),
+    });
+    this.pwa = new PwaSession(this.root, () => this.mode === 'idle' && !this.workbench.isOpen() ? undefined : 'Return to the menu before updating. Updating a host ends its room.');
     this.uiPreferences = loadUiPreferences();
     this.uiPreferencesV2 = loadUiPreferencesV2();
     // Persist v2 immediately so the v1→v2 migration sticks even if the user
@@ -275,11 +227,7 @@ export class BeatApp {
     this.hostButton.addEventListener('click', () => void this.launchSelectedGame('host'));
     this.soloButton.addEventListener('click', () => void this.launchSelectedGame('solo'));
     this.labButton.addEventListener('click', () => void this.launchSelectedGame('lab'));
-    this.workbenchButton.addEventListener('click', () => {
-      this.selectWorkbenchTab('kits');
-      this.showWorkbench();
-    });
-    this.workbenchBackButton.addEventListener('click', () => this.showMenu());
+    this.workbenchButton.addEventListener('click', () => this.showWorkbench('kits'));
     this.leaveButton.addEventListener('click', () => this.openMatchMenu());
     this.resumeMatchButton.addEventListener('click', () => this.matchMenu.close());
     this.exitSessionButton.addEventListener('click', () => this.leaveSessionFromMenu());
@@ -310,28 +258,12 @@ export class BeatApp {
     this.labResetButton.addEventListener('click', () => this.resetLabActors());
     this.labClearTraceButton.addEventListener('click', () => this.clearLabTrace());
     this.labPauseButton.addEventListener('click', () => this.toggleLabPause());
-    this.resetRulesButton.addEventListener('click', () => void this.resetRules());
-    this.applyRulesButton.addEventListener('click', () => void this.applyRulesJson());
-    this.copyRulesButton.addEventListener('click', () => void this.copyRulesJson());
-    this.rulesJsonInput.addEventListener('input', () => {
-      this.kitDraft = undefined;
-      this.syncWorkbenchControls();
-      void this.refreshRulesInspector();
-    });
-    this.workbenchTabsRoot.addEventListener('click', (event) => this.handleWorkbenchTabClick(event));
-    this.workbenchTabsRoot.addEventListener('keydown', (event) => this.handleWorkbenchTabKeydown(event));
-    this.workbenchDiagnosticsRoot.addEventListener('click', (event) => this.handleWorkbenchDiagnosticClick(event));
-    this.workbenchView.addEventListener('input', (event) => void this.handleWorkbenchInput(event));
-    this.workbenchView.addEventListener('change', (event) => void this.handleWorkbenchInput(event));
-    this.workbenchView.addEventListener('click', (event) => void this.handleWorkbenchCommand(event));
     document.addEventListener('fullscreenchange', this.handleFullscreenChange);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('pageshow', this.handlePageShow);
     window.addEventListener('focus', this.handleWindowFocus);
     window.addEventListener('beforeunload', this.beforeUnloadHandler);
-    this.rulesJsonInput.value = stringifyRulesDocument(this.editableRuleset);
-    this.syncWorkbenchControls();
-    void this.refreshRulesInspector();
+    this.syncConfigurationSummary();
     this.syncFullscreenButton();
     this.showMenu();
     this.setStatus(`idle: ${this.directoryRuntime.label}`);
@@ -364,14 +296,12 @@ export class BeatApp {
     this.input.destroy();
     this.renderer.destroy();
     this.replays.destroy();
+    this.workbench.destroy();
     this.directory.destroy();
   }
 
   private bindDom(): void {
     this.menuView = requireNode<HTMLElement>('#menu-view');
-    this.workbenchView = requireNode<HTMLElement>('#workbench-view');
-    this.workbenchTabsRoot = requireNode<HTMLElement>('#workbench-tabs');
-    this.workbenchPanelsRoot = requireNode<HTMLElement>('#workbench-panels');
     this.arenaView = requireNode<HTMLElement>('#arena-view');
     this.displayNameInput = requireNode<HTMLInputElement>('#display-name');
     this.roomNameInput = requireNode<HTMLInputElement>('#room-name');
@@ -380,7 +310,6 @@ export class BeatApp {
     this.soloButton = requireNode<HTMLButtonElement>('#solo-room');
     this.labButton = requireNode<HTMLButtonElement>('#lab-room');
     this.workbenchButton = requireNode<HTMLButtonElement>('#open-workbench');
-    this.workbenchBackButton = requireNode<HTMLButtonElement>('#workbench-back-menu');
     this.leaveButton = requireNode<HTMLButtonElement>('#leave-room');
     this.matchMenu = requireNode<HTMLDialogElement>('#match-menu');
     this.passHostingButton = requireNode<HTMLButtonElement>('#pass-hosting');
@@ -395,7 +324,6 @@ export class BeatApp {
     this.statusLine = requireNode<HTMLDivElement>('#status-line');
     this.menuStatusLine = requireNode<HTMLDivElement>('#menu-status-line');
     this.hashLine = requireNode<HTMLDivElement>('#hash-line');
-    this.rulesHashLine = requireNode<HTMLDivElement>('#rules-hash-line');
     this.peerLine = requireNode<HTMLDivElement>('#peer-line');
     this.networkLine = requireNode<HTMLDivElement>('#network-line');
     this.matchLine = requireNode<HTMLDivElement>('#match-line');
@@ -409,14 +337,7 @@ export class BeatApp {
     this.labResetButton = requireNode<HTMLButtonElement>('#lab-reset');
     this.labClearTraceButton = requireNode<HTMLButtonElement>('#lab-clear-trace');
     this.labPauseButton = requireNode<HTMLButtonElement>('#lab-pause');
-    this.rulesJsonInput = requireNode<HTMLTextAreaElement>('#rules-json');
-    this.rulesValidationLine = requireNode<HTMLDivElement>('#rules-validation-line');
-    this.rulesInspector = requireNode<HTMLDivElement>('#rules-inspector');
-    this.workbenchDiagnosticsRoot = requireNode<HTMLDivElement>('#workbench-diagnostics');
     this.fullscreenButtons = Array.from(this.root.querySelectorAll<HTMLButtonElement>('.fullscreen-toggle-button'));
-    this.resetRulesButton = requireNode<HTMLButtonElement>('#reset-rules');
-    this.applyRulesButton = requireNode<HTMLButtonElement>('#apply-rules');
-    this.copyRulesButton = requireNode<HTMLButtonElement>('#copy-rules');
     this.skillButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.skill-slot'));
     if (this.skillButtons.length !== 4) {
       throw new Error('missing skill slots');
@@ -1092,7 +1013,7 @@ export class BeatApp {
     this.mode = 'idle';
     this.arenaView.classList.remove('is-replay');
     if (wasReplay) this.input.start();
-    this.setRulesLocked(false);
+    this.workbench.setLocked(false);
     this.applyUiPreferences();
     this.clearActiveClientSession();
     this.showMenu();
@@ -1240,446 +1161,10 @@ export class BeatApp {
     }
   }
 
-  private currentRuleset(): Ruleset {
-    const parsed = parseWorkbenchDocumentJson(this.rulesJsonInput.value);
-    this.editableRuleset = parsed.ruleset;
-    this.rulesJsonInput.value = stringifyRulesDocument(this.editableRuleset);
-    if (parsed.editor) {
-      this.workbenchState = createWorkbenchState(this.editableRuleset, parsed.editor);
-    } else {
-      updateWorkbenchDraft(this.workbenchState, this.editableRuleset);
-    }
-    void this.refreshRulesInspector();
-    return this.editableRuleset;
-  }
-
-  private handleWorkbenchTabClick(event: Event): void {
-    const button = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-workbench-tab]');
-    if (!button) {
-      return;
-    }
-    if (button.dataset.workbenchTab && isWorkbenchTab(button.dataset.workbenchTab)) {
-      this.selectWorkbenchTab(button.dataset.workbenchTab);
-    }
-  }
-
-  private selectWorkbenchTab(tab: WorkbenchTab): void {
-    this.workbenchState.selectedTab = tab;
-    this.syncWorkbenchControls();
-    this.workbenchView.scrollTop = 0;
-  }
-
-  private handleWorkbenchTabKeydown(event: KeyboardEvent): void {
-    const tabs = Array.from(this.workbenchTabsRoot.querySelectorAll<HTMLButtonElement>('[data-workbench-tab]'));
-    const current = tabs.findIndex((tab) => tab === document.activeElement);
-    if (current < 0) {
-      return;
-    }
-    let nextIndex: number;
-    if (event.key === 'ArrowRight') {
-      nextIndex = (current + 1) % tabs.length;
-    } else if (event.key === 'ArrowLeft') {
-      nextIndex = (current - 1 + tabs.length) % tabs.length;
-    } else if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (event.key === 'End') {
-      nextIndex = tabs.length - 1;
-    } else if (event.key === 'Enter' || event.key === ' ') {
-      const tab = tabs[current]?.dataset.workbenchTab;
-      if (tab && isWorkbenchTab(tab)) {
-        event.preventDefault();
-        this.selectWorkbenchTab(tab);
-      }
-      return;
-    } else {
-      return;
-    }
-    event.preventDefault();
-    const tab = tabs[nextIndex];
-    const tabId = tab?.dataset.workbenchTab;
-    if (tab && tabId && isWorkbenchTab(tabId)) {
-      tab.focus();
-      this.selectWorkbenchTab(tabId);
-    }
-  }
-
-  private handleWorkbenchDiagnosticClick(event: Event): void {
-    const button = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-diagnostic-path]');
-    const path = button?.dataset.diagnosticPath;
-    if (!path) {
-      return;
-    }
-    const control = this.findWorkbenchControlForPath(path);
-    if (control) {
-      const panel = control.closest<HTMLElement>('[data-workbench-panel]');
-      const tab = panel?.dataset.workbenchPanel;
-      if (tab && isWorkbenchTab(tab)) {
-        this.selectWorkbenchTab(tab);
-      }
-      requestAnimationFrame(() => control.focus());
-    }
-  }
-
-  private async handleWorkbenchInput(event: Event): Promise<void> {
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement)) {
-      return;
-    }
-    if (target.id === 'rules-json') {
-      return;
-    }
-    if (target.hasAttribute('data-movement-package')) {
-      if (event.type === 'change') await this.changeMovementPackage(target.value);
-      return;
-    }
-    if (target.dataset.mechanicPreset && target instanceof HTMLInputElement) {
-      if (event.type !== 'change') return;
-      await this.handleMechanicPresetToggle(target.dataset.mechanicPreset, target.checked);
-      return;
-    }
-    if (target.matches('[data-kit-slot], [data-kit-mutator], [data-kit-bouncy]')) {
-      if (event.type !== 'change' || !this.kitDraft || target instanceof HTMLTextAreaElement) return;
-      const selection = kitSelectionFromControl(this.kitDraft.selection, target);
-      if (selection) await this.applyKitSelection(selection);
-      return;
-    }
-    if (target.dataset.abilitySelect === 'true') {
-      this.workbenchState.selectedAbilityId = target.value;
-      this.syncWorkbenchControls();
-      return;
-    }
-    if (target.dataset.triggerSelect === 'true') {
-      this.workbenchState.selectedTriggerId = target.value;
-      this.syncWorkbenchControls();
-      return;
-    }
-    if (target.dataset.npcSelect === 'true') {
-      this.workbenchState.selectedNpcId = target.value;
-      this.syncWorkbenchControls();
-      return;
-    }
-    if (target.dataset.teamSelect === 'true') {
-      this.workbenchState.selectedTeamId = target.value;
-      this.syncWorkbenchControls();
-      return;
-    }
-    if (target.dataset.objectiveSelect === 'true') {
-      this.workbenchState.selectedObjectiveId = target.value;
-      this.syncWorkbenchControls();
-      return;
-    }
-    if (target.dataset.objectiveKind === 'true') {
-      const nextKind = target.value as 'relicPush' | 'deathmatch' | 'kingZone';
-      const current = this.editableRuleset.objectives[0];
-      if (!current || current.kind === nextKind) {
-        return;
-      }
-      const next = structuredClone(this.editableRuleset) as Ruleset;
-      next.objectives = [defaultObjectiveForKind(nextKind, current.id, next)];
-      this.workbenchState.selectedObjectiveId = next.objectives[0].id;
-      this.workbenchState.selectedScoreZoneId = '';
-      await this.commitWorkbenchRules(next, 'objectives');
-      return;
-    }
-    if (target.dataset.scoreZoneSelect === 'true') {
-      this.workbenchState.selectedScoreZoneId = target.value;
-      this.syncWorkbenchControls();
-      return;
-    }
-
-    const next = structuredClone(this.editableRuleset) as Ruleset;
-    const edit = workbenchEditFromControl(target);
-    if (!edit) {
-      return;
-    }
-    if (!applyWorkbenchFieldEdit(next, this.workbenchState, edit)) {
-      return;
-    }
-    // A blur/change after an accepted input must not rebuild the next focused field.
-    if (rulesetFingerprint(next) === rulesetFingerprint(this.editableRuleset)) return;
-    await this.commitWorkbenchRules(next, workbenchFieldPath(edit, this.workbenchState));
-  }
-
   private syncConfigurationSummary(): void {
     const summary = this.menuView.querySelector<HTMLElement>('#menu-current-rules');
     if (!summary || this.gameSelect.value !== ARENA_CLASSIC_GAME_ID) return;
-    const rules = this.editableRuleset;
-    const invalid = this.rulesValidationLine.classList.contains('is-error');
-    const abilities = rules.loadout.abilityIds.map((id) => rules.abilities.find((entry) => entry.id === id)?.name).join(' / ');
-    summary.innerHTML = `<strong>${escapeHtml(rules.name)}</strong><span>${escapeHtml(configurationSummary(rules))}</span><small>${escapeHtml(abilities)}</small>${invalid ? '<p class="draft-warning">Invalid JSON draft. This is the last valid configuration.</p>' : ''}`;
-  }
-
-  private async handleMechanicPresetToggle(presetId: string, enabled: boolean): Promise<void> {
-    if (this.rulesValidationLine.classList.contains('is-error')) return;
-    if (!isMechanicPresetId(presetId)) return;
-    if (this.kitDraft) {
-      const nextSelection = structuredClone(this.kitDraft.selection);
-      if (presetId === 'combos') {
-        nextSelection.combos = enabled;
-      } else if (isExperimentAddonId(presetId)) {
-        const addons = (nextSelection.addons ?? []).filter((id) => id !== presetId);
-        if (enabled) addons.push(presetId);
-        nextSelection.addons = addons;
-      }
-      await this.applyKitSelection(nextSelection);
-      return;
-    }
-    const next = toggleMechanicPreset(this.editableRuleset, presetId, enabled);
-    await this.commitWorkbenchRules(next, 'mechanics');
-  }
-
-  private async handleWorkbenchCommand(event: Event): Promise<void> {
-    const inspectorButton = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-ability-lab], [data-inspect-trigger]');
-    if (inspectorButton && !inspectorButton.disabled) {
-      if (inspectorButton.hasAttribute('data-ability-lab')) await this.launchSelectedGame('lab');
-      else {
-        this.workbenchState.selectedTriggerId = inspectorButton.dataset.inspectTrigger ?? '';
-        this.selectWorkbenchTab('mechanics');
-      }
-      return;
-    }
-    const kitButton = (event.target as Element | null)?.closest<HTMLButtonElement>('button[data-kit-match], button[data-kit-customize], button[data-kit-start], button[data-library-group], button[data-experiment]');
-    if (kitButton && !kitButton.disabled) {
-      await this.handleLibraryCommand(kitButton);
-      return;
-    }
-    const button = (event.target as Element | null)?.closest<HTMLButtonElement>(
-      'button[data-trigger-command], button[data-effect-command], button[data-condition-command], button[data-action-command], button[data-score-zone-command]',
-    );
-    if (!button || button.disabled) {
-      return;
-    }
-    const command = workbenchCommandFromButton(button);
-    if (!command) {
-      return;
-    }
-    const next = structuredClone(this.editableRuleset) as Ruleset;
-    if (!applyWorkbenchCommand(next, this.workbenchState, command)) {
-      return;
-    }
-    await this.commitWorkbenchRules(next, workbenchCommandPath(command, this.workbenchState));
-  }
-
-  private async handleLibraryCommand(button: HTMLButtonElement): Promise<void> {
-    if (button.dataset.libraryGroup) {
-      selectLibraryGroup(this.workbenchView, button.dataset.libraryGroup);
-      return;
-    }
-    if (button.dataset.experiment) {
-      const selection = withExperimentSelection(this.kitDraft?.selection, button.dataset.experiment);
-      if (selection) {
-        await this.applyKitSelection(selection);
-      } else {
-        await this.insertExperiment(button.dataset.experiment);
-      }
-      return;
-    }
-    await this.handleKitCommand(button);
-  }
-
-  private async handleKitCommand(button: HTMLButtonElement): Promise<void> {
-    const match = MATCH_KITS.find((entry) => entry.id === button.dataset.kitMatch);
-    if (match) await this.applyKitSelection(createKitSelection(match.id));
-    if (button.dataset.kitCustomize) this.customizeKit(button.dataset.kitCustomize, button.dataset.kitAbilitySlot);
-    if (button.dataset.kitStart === 'solo' || button.dataset.kitStart === 'host') await this.launchSelectedGame(button.dataset.kitStart);
-  }
-
-  private customizeKit(tab: string, abilitySlot: string | undefined): void {
-    if (!isWorkbenchTab(tab)) return;
-    const slot = Number(abilitySlot);
-    if (Number.isInteger(slot) && slot >= 0 && slot < 4) this.workbenchState.selectedAbilityId = this.editableRuleset.loadout.abilityIds[slot];
-    this.selectWorkbenchTab(tab);
-  }
-
-  private async applyKitSelection(selection: KitSelection): Promise<void> {
-    const ruleset = compileKit(selection);
-    this.kitDraft = { selection, fingerprint: rulesetFingerprint(ruleset) };
-    await this.commitWorkbenchRules(ruleset);
-  }
-
-  private async changeMovementPackage(id: string): Promise<void> {
-    if (this.rulesValidationLine.classList.contains('is-error')) return;
-    const chassis = MOVEMENT_CHASSIS.find((entry) => entry.id === id);
-    if (!chassis) return;
-    if (this.kitDraft) {
-      await this.applyKitSelection({ ...structuredClone(this.kitDraft.selection), chassis: chassis.id });
-    } else {
-      await this.commitWorkbenchRules(withMovementPackage(this.editableRuleset, chassis.id), 'player');
-    }
-  }
-
-  private async commitWorkbenchRules(nextRuleset: Ruleset, path?: string): Promise<void> {
-    try {
-      this.editableRuleset = validateRuleset(nextRuleset);
-      updateWorkbenchDraft(this.workbenchState, this.editableRuleset);
-      this.rulesJsonInput.value = stringifyRulesDocument(this.editableRuleset);
-      this.workbenchDiagnostics = [];
-      await this.refreshRulesInspector();
-      this.syncWorkbenchControls();
-    } catch (error) {
-      this.workbenchDiagnostics = diagnosticsFromError(error).map((diagnostic) => ({
-        ...diagnostic,
-        path: shouldPreferEditPath(diagnostic.path) ? path ?? diagnostic.path : diagnostic.path,
-      }));
-      this.renderWorkbenchDiagnostics();
-      this.log(`workbench rejected: ${readError(error)}`);
-      this.syncWorkbenchControls();
-    }
-  }
-
-  private syncWorkbenchControls(): void {
-    if (!this.workbenchView) {
-      return;
-    }
-    const ruleset = this.editableRuleset;
-    syncMovementPackages(this.workbenchView, ruleset);
-    this.syncConfigurationSummary();
-    ensureWorkbenchSelections(this.workbenchState, ruleset);
-
-    for (const button of this.workbenchTabsRoot.querySelectorAll<HTMLButtonElement>('[data-workbench-tab]')) {
-      const active = button.dataset.workbenchTab === this.workbenchState.selectedTab;
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-selected', String(active));
-      button.tabIndex = active ? 0 : -1;
-    }
-    for (const panel of this.workbenchPanelsRoot.querySelectorAll<HTMLElement>('[data-workbench-panel]')) {
-      panel.hidden = panel.dataset.workbenchPanel !== this.workbenchState.selectedTab;
-    }
-    this.workbenchPanelsRoot.closest('.workbench-layout')?.classList.toggle('is-ability-view', this.workbenchState.selectedTab === 'abilities');
-    if (this.kitDraft && this.kitDraft.fingerprint !== rulesetFingerprint(ruleset)) this.kitDraft = undefined;
-    const kits = this.workbenchView.querySelector<HTMLElement>('#workbench-panel-kits');
-    if (kits) syncKitControls(kits, this.kitDraft?.selection, ruleset);
-    if (this.rulesValidationLine.classList.contains('is-error')) {
-      const status = this.workbenchView.querySelector<HTMLElement>('#kit-status');
-      if (status) status.textContent = 'JSON draft is invalid. Showing the last valid configuration. Fix Advanced JSON before playing.';
-    }
-
-    setControlValue(this.workbenchView, '#workbench-rule-name', ruleset.name);
-    setControlValue(this.workbenchView, '#workbench-duration', String(Math.round(ruleset.match.durationTicks / ruleset.tickRate)));
-    setControlValue(this.workbenchView, '#workbench-score-limit', String(ruleset.match.scoreLimit));
-    setControlChecked(this.workbenchView, '#workbench-friendly-fire', ruleset.match.friendlyFire);
-    setControlValue(this.workbenchView, '#workbench-respawn-mode', ruleset.match.respawnMode === 'timed' ? 'Timed' : ruleset.match.respawnMode);
-    const matchObjectives = this.workbenchView.querySelector<HTMLElement>('#workbench-match-objectives');
-    if (matchObjectives) {
-      matchObjectives.innerHTML = matchObjectivesHtml(ruleset, this.workbenchState);
-    }
-
-    setControlValue(this.workbenchView, '#workbench-movement-mode', ruleset.player.movement.mode);
-    setControlValue(this.workbenchView, '#workbench-aim-mode', ruleset.player.aim.mode);
-    setControlValue(this.workbenchView, '#workbench-player-speed', String(ruleset.player.speed));
-    setControlValue(this.workbenchView, '#workbench-player-damping', String(ruleset.player.damping));
-    setControlValue(this.workbenchView, '#workbench-player-hp', String(ruleset.player.maxHp));
-    setControlValue(this.workbenchView, '#workbench-tank-turn', String(ruleset.player.movement.turnSpeedDegrees));
-    setControlValue(this.workbenchView, '#workbench-tank-reverse', String(ruleset.player.movement.reverseMultiplier));
-    setControlValue(this.workbenchView, '#workbench-platform-gravity', String(ruleset.player.movement.platform.gravity));
-    setControlValue(this.workbenchView, '#workbench-platform-jump', String(ruleset.player.movement.platform.jumpVelocity));
-    setControlValue(this.workbenchView, '#workbench-platform-air', String(ruleset.player.movement.platform.airControl));
-    setControlValue(this.workbenchView, '#workbench-platform-fall', String(ruleset.player.movement.platform.maxFallSpeed));
-    setControlValue(this.workbenchView, '#workbench-platform-probe', String(ruleset.player.movement.platform.groundProbeDistance));
-
-    const abilityOptions = ruleset.abilities.map((ability) => ({ value: ability.id, label: ability.name }));
-    setSelectOptions(this.workbenchView, '#workbench-ability-select', abilityOptions, this.workbenchState.selectedAbilityId);
-    const ability = ruleset.abilities.find((candidate) => candidate.id === this.workbenchState.selectedAbilityId);
-    if (ability) {
-      setControlValue(this.workbenchView, '#workbench-ability-damage', String(ability.damage));
-      setControlValue(this.workbenchView, '#workbench-ability-cooldown', String(ability.cooldownTicks));
-      setControlValue(this.workbenchView, '#workbench-ability-range', String(ability.range));
-      setControlValue(this.workbenchView, '#workbench-ability-radius', String(ability.radius));
-      setControlValue(this.workbenchView, '#workbench-ability-targeting', ability.targeting);
-      setControlValue(this.workbenchView, '#workbench-ability-color', ability.color);
-    }
-    const abilityEffects = this.workbenchView.querySelector<HTMLElement>('#workbench-ability-effects');
-    if (abilityEffects) {
-      abilityEffects.innerHTML = abilityEffectsHtml(ruleset, this.workbenchState.selectedAbilityId);
-    }
-    const abilityInspector = this.workbenchView.querySelector<HTMLElement>('#workbench-ability-inspector');
-    if (abilityInspector) abilityInspector.innerHTML = abilityInspectorHtml(ruleset, this.workbenchState.selectedAbilityId);
-
-    const mechanicsPresets = this.workbenchView.querySelector<HTMLElement>('#workbench-mechanics-presets');
-    if (mechanicsPresets) {
-      mechanicsPresets.innerHTML = mechanicsPresetsHtml(ruleset);
-    }
-    const triggerOptions = ruleset.mechanics.triggers.map((trigger) => ({ value: trigger.id, label: trigger.name ?? trigger.id }));
-    setSelectOptions(this.workbenchView, '#workbench-trigger-select', triggerOptions, this.workbenchState.selectedTriggerId);
-    const trigger = ruleset.mechanics.triggers.find((candidate) => candidate.id === this.workbenchState.selectedTriggerId);
-    const triggerFields = this.workbenchView.querySelector<HTMLElement>('#workbench-trigger-fields');
-    if (triggerFields) {
-      triggerFields.hidden = !trigger;
-      for (const control of triggerFields.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')) {
-        control.disabled = !trigger;
-      }
-    }
-    const removeTriggerButton = this.workbenchView.querySelector<HTMLButtonElement>('#workbench-remove-trigger');
-    if (removeTriggerButton) {
-      removeTriggerButton.disabled = !trigger;
-    }
-    if (trigger) {
-      setControlValue(this.workbenchView, '#workbench-trigger-name', trigger.name ?? trigger.id);
-      setControlValue(this.workbenchView, '#workbench-trigger-event', trigger.event);
-    }
-    const mechanicsChain = this.workbenchView.querySelector<HTMLElement>('#workbench-mechanics-chain');
-    if (mechanicsChain) {
-      mechanicsChain.innerHTML = mechanicsChainHtml(ruleset, this.workbenchState.selectedTriggerId);
-    }
-    const mechanicsFlow = this.workbenchView.querySelector<HTMLElement>('#workbench-mechanics-flow');
-    if (mechanicsFlow) {
-      mechanicsFlow.innerHTML = mechanicsFlowHtml(ruleset);
-    }
-
-    const npcOptions = ruleset.npcs.archetypes.map((npc) => ({ value: npc.id, label: npc.name }));
-    setSelectOptions(this.workbenchView, '#workbench-npc-select', npcOptions, this.workbenchState.selectedNpcId);
-    const npc = ruleset.npcs.archetypes.find((candidate) => candidate.id === this.workbenchState.selectedNpcId);
-    if (npc) {
-      setControlValue(this.workbenchView, '#workbench-npc-behavior', npc.behavior.mode);
-      setControlValue(this.workbenchView, '#workbench-npc-aggro', String(npc.behavior.aggroRange));
-      setControlValue(this.workbenchView, '#workbench-npc-speed', String(npc.speedMultiplier));
-      setControlChecked(this.workbenchView, '#workbench-npc-session', ruleset.npcs.sessionSpawns.some((spawn) => spawn.archetypeId === npc.id));
-    }
-
-    this.syncConditionalWorkbenchFields(ruleset);
-    const invalidDraft = this.rulesValidationLine.classList.contains('is-error');
-    for (const input of this.workbenchView.querySelectorAll<HTMLInputElement>('[data-movement-package], [data-mechanic-preset]')) input.disabled = invalidDraft;
-    this.renderWorkbenchDiagnostics();
-  }
-
-  private syncConditionalWorkbenchFields(ruleset: Ruleset): void {
-    for (const field of this.workbenchView.querySelectorAll<HTMLElement>('[data-visible-when]')) {
-      const [fieldId, expected] = (field.dataset.visibleWhen ?? '').split(':');
-      const visible = fieldId === 'movementMode' ? ruleset.player.movement.mode === expected : true;
-      field.hidden = !visible;
-      for (const control of field.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')) {
-        control.disabled = !visible;
-      }
-    }
-  }
-
-  private renderWorkbenchDiagnostics(): void {
-    if (!this.workbenchDiagnosticsRoot) {
-      return;
-    }
-    if (this.workbenchDiagnostics.length === 0) {
-      this.workbenchDiagnosticsRoot.innerHTML = '<div class="workbench-diagnostics__ok">No validation issues</div>';
-      return;
-    }
-    this.workbenchDiagnosticsRoot.innerHTML = this.workbenchDiagnostics
-      .map(
-        (diagnostic) => `
-          <button class="workbench-diagnostic workbench-diagnostic--${diagnostic.severity}" type="button" data-diagnostic-path="${escapeHtml(diagnostic.path)}">
-            <strong>${escapeHtml(diagnostic.path)}</strong>
-            <span>${escapeHtml(diagnostic.message)}</span>
-          </button>
-        `,
-      )
-      .join('');
-  }
-
-  private findWorkbenchControlForPath(path: string): HTMLElement | undefined {
-    const controls = Array.from(this.workbenchView.querySelectorAll<HTMLElement>('[data-workbench-path]'));
-    return (
-      controls.find((control) => control.dataset.workbenchPath === path) ??
-      controls.find((control) => path.startsWith(control.dataset.workbenchPath ?? '')) ??
-      controls.find((control) => (control.dataset.workbenchPath ?? '').startsWith(path))
-    );
+    this.workbench.syncLobbySummary(summary);
   }
 
   private applyUiPreferences(): void {
@@ -1707,7 +1192,7 @@ export class BeatApp {
   }
 
   private activeControlModes(): GameDescriptor['controlModes'] {
-    const rules = this.mode === 'idle' ? this.editableRuleset : this.ruleset;
+    const rules = this.mode === 'idle' ? this.workbench.ruleset() : this.ruleset;
     if (rules) {
       return { movement: rules.player.movement.mode, aim: rules.player.aim.mode };
     }
@@ -2075,7 +1560,7 @@ export class BeatApp {
     this.labControlsRoot.hidden = !labActive;
     this.labPauseButton.textContent = this.labPaused ? 'Resume' : 'Pause';
     this.labPauseButton.setAttribute('aria-pressed', String(this.labPaused));
-    const archetypes = this.ruleset?.npcs.archetypes ?? this.editableRuleset.npcs.archetypes;
+    const archetypes = this.ruleset?.npcs.archetypes ?? this.workbench.ruleset().npcs.archetypes;
     this.labSpawnSelect.replaceChildren(
       ...archetypes.map((archetype) => {
         const option = document.createElement('option');
@@ -2092,139 +1577,40 @@ export class BeatApp {
   }
 
   private readArenaSetup(): GameSetup<Ruleset> | undefined {
-    try {
-      return createArenaClassicSetup(this.currentRuleset());
-    } catch (error) {
-      this.workbenchDiagnostics = diagnosticsFromError(error);
-      this.showWorkbench();
-      this.selectWorkbenchTab('advanced');
-      this.rulesJsonInput.focus();
-      this.log(`rules rejected: ${readError(error)}`);
-      return undefined;
+    const setup = this.workbench.readSetupForLaunch();
+    if (!setup) {
+      this.showWorkbench('advanced');
+      this.workbench.focusJson();
     }
-  }
-
-  private async resetRules(): Promise<void> {
-    this.editableRuleset = createDefaultRuleset();
-    this.kitDraft = {
-      selection: createExperimentSelection('combo-preset'),
-      fingerprint: rulesetFingerprint(this.editableRuleset),
-    };
-    updateWorkbenchDraft(this.workbenchState, this.editableRuleset);
-    this.workbenchDiagnostics = [];
-    this.rulesJsonInput.value = stringifyRulesDocument(this.editableRuleset);
-    await this.refreshRulesHash();
-    this.syncWorkbenchControls();
-    this.log('rules reset to default preset');
-  }
-
-  private async applyRulesJson(): Promise<void> {
-    try {
-      const parsed = parseWorkbenchDocumentJson(this.rulesJsonInput.value);
-      this.editableRuleset = parsed.ruleset;
-      this.workbenchState = createWorkbenchState(this.editableRuleset, parsed.editor);
-      this.workbenchDiagnostics = [];
-      this.rulesJsonInput.value = stringifyRulesDocument(this.editableRuleset);
-      await this.refreshRulesHash();
-      this.syncWorkbenchControls();
-      this.log(`rules applied: ${this.editableRuleset.name}`);
-    } catch (error) {
-      this.workbenchDiagnostics = diagnosticsFromError(error);
-      this.renderWorkbenchDiagnostics();
-      this.log(`rules rejected: ${readError(error)}`);
-    }
-  }
-
-  private async copyRulesJson(): Promise<void> {
-    const json = stringifyRulesDocument(parseWorkbenchDocumentJson(this.rulesJsonInput.value).ruleset);
-    this.rulesJsonInput.value = json;
-    await navigator.clipboard?.writeText(json).catch(() => undefined);
-    this.log('rules JSON ready to export');
-  }
-
-  private async refreshRulesHash(): Promise<void> {
-    await this.refreshRulesInspector();
-  }
-
-  private async refreshRulesInspector(): Promise<void> {
-    const refreshId = ++this.rulesInspectorRefreshId;
-    try {
-      const { ruleset } = parseWorkbenchDocumentJson(this.rulesJsonInput.value);
-      const hash = await hashRuleset(ruleset);
-      if (refreshId !== this.rulesInspectorRefreshId) {
-        return;
-      }
-      this.editableRuleset = ruleset;
-      updateWorkbenchDraft(this.workbenchState, ruleset);
-      this.editableRulesetHash = hash;
-      this.rulesHashLine.textContent = `${ruleset.name} · ${shortHash(hash)}`;
-      this.rulesValidationLine.textContent = `valid · ${ruleset.abilities.length} abilities · ${ruleset.objectives.length} objectives · ${ruleset.mechanics.statuses.length} statuses · ${ruleset.mechanics.triggers.length} triggers · ${ruleset.npcs.archetypes.length} NPCs`;
-      this.rulesValidationLine.classList.remove('is-error');
-      this.rulesInspector.innerHTML = rulesInspectorHtml(ruleset);
-      this.workbenchDiagnostics = [];
-      this.renderWorkbenchDiagnostics();
-      this.syncWorkbenchControls();
-      this.syncLabControls();
-    } catch (error) {
-      if (refreshId !== this.rulesInspectorRefreshId) {
-        return;
-      }
-      this.rulesValidationLine.textContent = `invalid · ${readError(error)}`;
-      this.rulesValidationLine.classList.add('is-error');
-      this.rulesInspector.innerHTML = '<div class="inspector-empty">Invalid JSON</div>';
-      this.workbenchDiagnostics = diagnosticsFromError(error);
-      this.renderWorkbenchDiagnostics();
-      this.syncWorkbenchControls();
-    }
-  }
-
-  private async insertExperiment(example: string): Promise<void> {
-    try {
-      const ruleset = parseWorkbenchDocumentJson(this.rulesJsonInput.value).ruleset;
-      const nextRuleset = applyExperiment(ruleset, example);
-      this.editableRuleset = validateRuleset(nextRuleset);
-      updateWorkbenchDraft(this.workbenchState, this.editableRuleset);
-      this.workbenchDiagnostics = [];
-      this.rulesJsonInput.value = stringifyRulesDocument(this.editableRuleset);
-      await this.refreshRulesInspector();
-      this.syncWorkbenchControls();
-      this.log(`rules example applied: ${example}`);
-    } catch (error) {
-      this.workbenchDiagnostics = diagnosticsFromError(error);
-      this.renderWorkbenchDiagnostics();
-      this.log(`rules example rejected: ${readError(error)}`);
-    }
+    return setup;
   }
 
   private showMenu(): void {
     this.menuView.hidden = false;
-    this.workbenchView.hidden = true;
+    this.workbench.hide();
     this.arenaView.hidden = true;
     this.syncLabControls();
     void this.refreshRoomsNow();
     this.syncFullscreenButton();
   }
 
-  private showWorkbench(): void {
+  private showWorkbench(tab?: Parameters<WorkbenchFeature['show']>[0]): void {
     blurActiveElement();
     this.menuView.hidden = true;
-    this.workbenchView.hidden = false;
     this.arenaView.hidden = true;
-    this.setRulesLocked(false);
-    this.syncWorkbenchControls();
-    void this.refreshRulesInspector();
+    this.workbench.show(tab);
   }
 
   private showArena(): void {
     blurActiveElement();
     this.menuView.hidden = true;
-    this.workbenchView.hidden = true;
+    this.workbench.hide();
     this.arenaView.hidden = false;
     if (this.matchSetup) this.input.start(resolveSetupTickRate(this.matchSetup));
     this.syncLabControls();
     this.syncFullscreenButton();
     requestAnimationFrame(() => this.renderer.resizeNow());
-    this.setRulesLocked(true);
+    this.workbench.setLocked(true);
     this.updateSkillBar(this.lastSnapshot);
   }
 
@@ -2266,20 +1652,6 @@ export class BeatApp {
     }
     await document.exitFullscreen().catch(() => undefined);
     this.syncFullscreenButton();
-  }
-
-  private setRulesLocked(locked: boolean): void {
-    this.rulesJsonInput.disabled = locked;
-    this.resetRulesButton.disabled = locked;
-    this.applyRulesButton.disabled = locked;
-    this.copyRulesButton.disabled = locked;
-    for (const control of this.workbenchView.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>(
-      'input, select, textarea, button',
-    )) {
-      if (control.id !== 'workbench-back-menu') {
-        control.disabled = locked;
-      }
-    }
   }
 
   private updateAimOrigin(snapshot: EngineSnapshot): void {
@@ -2679,49 +2051,6 @@ function blurActiveElement(): void {
   if (document.activeElement instanceof HTMLElement) {
     document.activeElement.blur();
   }
-}
-
-function shouldPreferEditPath(diagnosticPath: string): boolean {
-  return (
-    diagnosticPath === '$' ||
-    diagnosticPath.startsWith('ability.effect') ||
-    diagnosticPath.startsWith('mechanics.trigger') ||
-    diagnosticPath.startsWith('objective.')
-  );
-}
-
-function setControlValue(root: ParentNode, selector: string, value: string): void {
-  const control = root.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(selector);
-  if (control && control.value !== value) {
-    control.value = value;
-  }
-}
-
-function setControlChecked(root: ParentNode, selector: string, checked: boolean): void {
-  const control = root.querySelector<HTMLInputElement>(selector);
-  if (control) {
-    control.checked = checked;
-  }
-}
-
-function setSelectOptions(root: ParentNode, selector: string, options: Array<{ value: string; label: string }>, selected: string): void {
-  const select = root.querySelector<HTMLSelectElement>(selector);
-  if (select) {
-    replaceOptions(select, options, selected);
-  }
-}
-
-function replaceOptions(select: HTMLSelectElement, options: Array<{ value: string; label: string }>, selected: string): void {
-  const previous = select.value;
-  select.replaceChildren(
-    ...options.map((option) => {
-      const element = document.createElement('option');
-      element.value = option.value;
-      element.textContent = option.label;
-      return element;
-    }),
-  );
-  select.value = options.some((option) => option.value === selected) ? selected : previous;
 }
 
 function npcRuntimeConfig(archetype: NpcArchetype, team: string): RuntimeNpcConfig {

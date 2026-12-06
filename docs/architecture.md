@@ -4,12 +4,12 @@
 
 - `index.html` loads `src/main.ts`.
 - `src/main.ts` constructs the app and mounts the UI.
-- `src/app.ts` is the main application controller: it manages menu state, room modes, rule editing, engine startup, and networking.
+- `src/app.ts` is the main application controller: it manages menu state, room modes, engine startup, and networking.
 - `src/games/registry.ts` resolves versioned game descriptors and client modules. `src/games/arenaClassic/` and `src/games/platformer/` own simulation, validation, rendering and built-in content for their games.
 - `src/engine/worker.ts` registers the built-in simulations. `src/engine/gameWorker.ts` runs the selected game in a Web Worker.
 - `src/net/webrtc.ts` manages host/client WebRTC sessions and snapshot/input messaging.
 - `src/rooms/spacetimeDirectory.ts`, `src/rooms/httpDirectory.ts`, and `src/rooms/localDirectory.ts` provide room discovery and signaling backends.
-- `src/ui/workbench/` edits Arena Classic rules. `src/ui/settingsView.ts` exposes device-local preferences for every game.
+- `src/ui/workbench/` owns Arena Classic rule editing (`WorkbenchFeature.ts` for DOM control, `draftPipeline.ts` for the authoritative draft and validation pipeline, `panelSync.ts` for per-tab synchronization). `src/ui/settingsView.ts` exposes device-local preferences for every game.
 
 ## PWA delivery and device session
 
@@ -51,10 +51,10 @@
 
 ## Arena Classic rules pipeline
 
-1. User selects a match kit or edits rules through the workbench and Advanced JSON.
-2. `applyRulesJson()` parses `parseRulesetJson()` and validates via `validateRuleset()`.
-3. If valid, `hashRuleset()` computes the ruleset hash, and the app updates the inspector.
-4. Starting `Solo`, `Lab`, or `Host` works only with a validated ruleset.
+1. User selects a match kit or edits rules through `WorkbenchFeature` and Advanced JSON.
+2. `WorkbenchDraft` (`src/ui/workbench/draftPipeline.ts`) owns the single accepted `Ruleset`, validates structured edits and `parseWorkbenchDocumentJson()` through `validateRuleset()`, and tracks invalid JSON drafts separately.
+3. Validated rules update diagnostics, `#rules-json`, and the per-tab panels (`src/ui/workbench/panelSync.ts`); `BeatApp` queries `workbench.readSetupForLaunch()` directly without re-parsing valid JSON.
+4. Starting `Solo`, `Lab`, or `Host` works only with a validated ruleset (an invalid JSON draft blocks launch and focuses `#rules-json`).
 5. The Arena host advertises the rules fingerprint and map bundle ID alongside the game ID, game version and hash of the full setup.
 
 ### Library and current configuration
@@ -70,9 +70,9 @@ retain their baseline mechanics and allow the same movement, ability, mutator, a
 bouncy relic overrides.
 
 `src/ui/workbench/kitsView.ts` owns the card markup, control translation, and UI
-synchronization. `BeatApp` retains the selection with its compiled rules fingerprint
-and passes the output through `commitWorkbenchRules()`. When accepted rules differ
-from that fingerprint, the app detaches the selection and preserves the custom rules.
+synchronization. `WorkbenchDraft` retains the selection with its compiled rules fingerprint
+and commits changes through `commitRules()`. When accepted rules differ
+from that fingerprint, `WorkbenchDraft` detaches the selection and preserves the custom rules.
 Typing JSON detaches the selection immediately, including invalid drafts. Selecting
 a new match or complete experiment card explicitly replaces the draft; selecting an
 addon experiment card (`bleed-dot`, `execute`) composes onto the active kit or clones

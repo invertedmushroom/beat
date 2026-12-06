@@ -1,0 +1,58 @@
+id: no-workbench-internals-in-app
+snapshots:
+  "import { applyWorkbenchFieldEdit } from './ui/workbench/fields';":
+    labels:
+    - source: ./ui/workbench/fields
+      style: primary
+      start: 41
+      end: 62
+    - source: import { applyWorkbenchFieldEdit } from './ui/workbench/fields';
+      style: secondary
+      start: 0
+      end: 64
+    - source: "'./ui/workbench/fields'"
+      style: secondary
+      start: 40
+      end: 63
+  "import { compileKit } from './ui/workbench/kits';":
+    labels:
+    - source: ./ui/workbench/kits
+      style: primary
+      start: 28
+      end: 47
+    - source: import { compileKit } from './ui/workbench/kits';
+      style: secondary
+      start: 0
+      end: 49
+    - source: "'./ui/workbench/kits'"
+      style: secondary
+      start: 27
+      end: 48
+  "import { createWorkbenchState } from './ui/workbench/state';":
+    labels:
+    - source: ./ui/workbench/state
+      style: primary
+      start: 38
+      end: 58
+    - source: import { createWorkbenchState } from './ui/workbench/state';
+      style: secondary
+      start: 0
+      end: 60
+    - source: "'./ui/workbench/state'"
+      style: secondary
+      start: 37
+      end: 59
+  "import { parseWorkbenchDocumentJson } from './ui/workbench/jsonSync';":
+    labels:
+    - source: ./ui/workbench/jsonSync
+      style: primary
+      start: 44
+      end: 67
+    - source: import { parseWorkbenchDocumentJson } from './ui/workbench/jsonSync';
+      style: secondary
+      start: 0
+      end: 69
+    - source: "'./ui/workbench/jsonSync'"
+      style: secondary
+      start: 43
+      end: 68

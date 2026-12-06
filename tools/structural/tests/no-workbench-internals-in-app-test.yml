@@ -1,0 +1,9 @@
+id: no-workbench-internals-in-app
+valid:
+  - import { WorkbenchFeature, workbenchHtml } from './ui/workbench/WorkbenchFeature';
+  - import { escapeHtml, formatMeters } from './ui/workbench/inspector';
+invalid:
+  - import { createWorkbenchState } from './ui/workbench/state';
+  - import { compileKit } from './ui/workbench/kits';
+  - import { applyWorkbenchFieldEdit } from './ui/workbench/fields';
+  - import { parseWorkbenchDocumentJson } from './ui/workbench/jsonSync';
