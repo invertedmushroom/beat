@@ -5,7 +5,8 @@ import { worldToViewport, type CameraState } from '../../render/camera';
 import type { GameClientModule, GameRenderOptions } from '../types';
 import { platformer, type PlatformerConfig } from './descriptor';
 import { findLevel, levelById } from './levels';
-import { ferryX, type Rect, type PlatformerLevel } from './levelSchema';
+import { ferryX, type PickupSpec, type Rect, type PlatformerLevel } from './levelSchema';
+import { hasFeather, hasSwift } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
 
@@ -129,10 +130,48 @@ function wayfinding(c: Ctx, cam: CameraState, level: PlatformerLevel) {
   c.fillStyle = '#ffe5ae'; c.fillText(level.name, pos.x, pos.y - 3);
 }
 
+function drawPickups(c: Ctx, cam: CameraState, pickups: readonly PickupSpec[] | undefined, state: PlatformerState, tick: number) {
+  if (!pickups?.length) return;
+  for (const pickup of pickups) {
+    const readyAt = state.pickups?.[pickup.id] ?? 0;
+    const ready = readyAt <= tick;
+    const bob = ready ? Math.sin(tick * 0.14 + pickup.x) * 0.12 : 0;
+    const p = worldToViewport(cam, pickup.x, pickup.y + bob);
+    const r = cam.scale * 0.34;
+    const color = pickup.kind === 'swift' ? '#67e8f9' : '#9ef3ce';
+    const trim = pickup.kind === 'swift' ? '#cffafe' : '#fef08a';
+    c.save();
+    if (!ready) {
+      const progress = Math.max(0, Math.min(1, 1 - (readyAt - tick) / pickup.respawnTicks));
+      c.strokeStyle = 'rgba(200, 225, 230, 0.35)';
+      c.lineWidth = Math.max(1.5, cam.scale * 0.06);
+      c.beginPath();
+      c.arc(p.x, p.y, r * 0.9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+      c.stroke();
+      c.restore();
+      continue;
+    }
+    c.translate(p.x, p.y);
+    c.fillStyle = color;
+    c.strokeStyle = trim;
+    c.lineWidth = Math.max(1.5, cam.scale * 0.06);
+    c.beginPath();
+    c.moveTo(0, -r);
+    c.lineTo(r * 0.78, 0);
+    c.lineTo(0, r);
+    c.lineTo(-r * 0.78, 0);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
+}
+
 function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
   for (const r of level.solids) quay(c, cam, r);
   wayfinding(c, cam, level);
   drawMachinery(c, cam, level, state);
+  drawPickups(c, cam, level.pickups, state, tick);
   for (const r of level.switches) {
     const pressed = state.switches[r.id] !== undefined;
     block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, '#644b42', '#85663e');
@@ -178,12 +217,21 @@ function drawRiders(
 ) {
   const primary = snapshot.players.find(p => p.playerId === options.localPlayerId) ?? snapshot.players[0];
   for (const p of snapshot.players) {
-    const support = p.playerId !== options.localPlayerId
-      ? state.riders.find(r => r.playerId === p.playerId)?.support ?? ''
-      : '';
+    const motor = state.riders.find(r => r.playerId === p.playerId);
+    const support = p.playerId !== options.localPlayerId ? motor?.support ?? '' : '';
     const x = alignRemoteRiderX(p.x, support, level, state.switches, drawTick, options.renderTick);
     const pos = worldToViewport(cam, x, p.y);
     const anim = p.anim ?? { clip: 'idle', startTick: 0 };
+    if (motor && (hasSwift(motor, snapshot.tick) || hasFeather(motor, snapshot.tick))) {
+      c.save();
+      c.strokeStyle = hasFeather(motor, snapshot.tick) ? '#9ef3ce' : '#67e8f9';
+      c.lineWidth = Math.max(2, cam.scale * 0.07);
+      c.globalAlpha = 0.75;
+      c.beginPath();
+      c.arc(pos.x, pos.y, cam.scale * 0.72, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+    }
     c.save();
     if (p !== primary) c.filter = 'hue-rotate(155deg)';
     if (!atlas.draw(c, anim.clip, snapshot.tick - anim.startTick, pos.x, pos.y, cam.scale * 1.18, cam.scale * 1.48, !!anim.flipX)) {
@@ -223,6 +271,9 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
   return { id: platformer.id, version, camera: platformer.camera, worldBounds: start.worldBounds,
     feedback: {
       switch: { sound: 'sweep', haptic: 'light' },
+      pickup: { sound: 'chime', haptic: 'light' },
+      doubleJump: { sound: 'sweep' },
+      wallJump: { sound: 'sweep', haptic: 'light' },
       checkpoint: { sound: 'chime' },
       land: { sound: 'impact' },
       hazard: { sound: 'noise', haptic: 'heavy', hitStopMs: 40 },

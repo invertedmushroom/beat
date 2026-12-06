@@ -39,8 +39,8 @@ function match(restored?: EngineSnapshot, levelId = 'floodgate', game = platform
   const bodyCount = () => ({ bodies: world.bodies.len(), colliders: world.colliders.len(), joints: world.impulseJoints.len() });
   return { sim, bodyCount, add(id: string, x: number, y: number) {
     sim.addPlayer({ playerId: id, peerId: id, displayName: id, local: true, hue: 23, spawnPoint: { x, y } });
-  }, input(id: string, moveX: number, jump = false) {
-    sim.submitInput(id, { sequence: ++seq, moveX, moveY: 0, aimDx: 1, aimDy: 0, sampledAtMs: 0,
+  }, input(id: string, moveX: number, jump = false, moveY = 0) {
+    sim.submitInput(id, { sequence: ++seq, moveX, moveY, aimDx: 1, aimDy: 0, sampledAtMs: 0,
       castSlots: [], slotPresses: jump ? [0] : [], slotReleases: [] });
   }, advance(n: number) {
     for (let i = 0; i < n; i++) { sim.beforePhysics?.(); world.step(queue); sim.step(drainRapierEvents(world, queue)); }
@@ -400,4 +400,115 @@ it('glides local rider, ferry deck, and client prediction smoothly across 144 Hz
     expect(subXs[0]).toBeGreaterThan(tickA.players[1].x);
     expect(subXs[subXs.length - 1]).toBeLessThan(tickB.players[1].x);
   } finally { predictor.destroy(); }
+});
+
+it('steps smoothly off both ferry dock seams without snagging or getting dragged by a departing boat', () => {
+  // 1. Walk west off the west-docked ferry onto west-quay without jumping, even starting slightly below flush.
+  const west = match();
+  west.add('rider', -2.35, 2.31);
+  west.advance(3);
+  expect((west.sim.readSnapshot().gameState as PlatformerState).riders[0].support).toBe('ferry');
+  west.input('rider', -1);
+  const onWestQuay = until(west, s => s.players[0].x < -4.8, 60);
+  expect((onWestQuay.gameState as PlatformerState).riders[0].support).toBe('');
+  expect(onWestQuay.players[0].y).toBeCloseTo(2.29, 1);
+
+  // 2. Ride east to the east dock, walk off onto east-quay without jumping, and verify departing ferry does not drag rider back.
+  const east = match();
+  east.add('keeper', -17.3, 1.8);
+  east.add('rider', -2.35, 2.29);
+  until(east, s => s.players[1].x >= 7.25, 260);
+  east.input('rider', 1);
+  const onEastQuay = until(east, s => s.players[1].x > 9.6, 40);
+  expect((onEastQuay.gameState as PlatformerState).riders[1].support).toBe('');
+  // Stop walking on east-quay and let the ferry depart west; rider stays firmly on east-quay.
+  east.input('rider', 0);
+  const afterDepart = east.advance(100);
+  expect(afterDepart.players[1].x).toBeGreaterThan(9.5);
+  expect(afterDepart.players[1].respawnTick).toBe(0);
+});
+
+it('supports mid-air double jump with grounded reset and prevents triple jump without feather buff', () => {
+  const m = match();
+  m.add('rider', -12, 2.2);
+  m.advance(8);
+  // First (ground) jump.
+  m.input('rider', 0, true);
+  m.advance(10);
+  m.input('rider', 0, false);
+  const peak1 = m.advance(4);
+  const yBeforeAirJump = peak1.players[0].y;
+  // Second (air) jump.
+  m.input('rider', 0, true);
+  const afterAirJump = m.advance(6);
+  expect(afterAirJump.players[0].y).toBeLessThan(yBeforeAirJump - 0.5);
+  expect((afterAirJump.gameState as PlatformerState).riders[0].airJumpsLeft).toBe(0);
+  // Third jump attempt in same airtime must not boost upward again.
+  m.input('rider', 0, false);
+  m.advance(6);
+  const vyBeforeThird = m.sim.readSnapshot().players[0].vy;
+  m.input('rider', 0, true);
+  const afterThird = m.advance(1);
+  expect(afterThird.players[0].vy).toBeGreaterThanOrEqual(vyBeforeThird);
+  // Landing resets airJumpsLeft back to 1.
+  m.input('rider', 0, false);
+  const landed = until(m, s => (s.gameState as PlatformerState).riders[0].airJumpsLeft === 1 && s.players[0].vy === 0, 80);
+  expect(landed.players[0].y).toBeCloseTo(2.29, 1);
+});
+
+it('wall-slides down solid vertical walls and kicks away on wall-jump', () => {
+  // Use bellows' solid vertical wall on bank-top (x=40, w=7.2, left face=36.4, top=1.35..3.35) or closed gate in floodgate (x=-7.4).
+  const m = match();
+  m.add('rider', -8.3, 2.2);
+  m.advance(6);
+  // Jump up next to the closed sluice gate (left face = -7.675) while holding right against it.
+  m.input('rider', 1, true);
+  m.advance(12);
+  m.input('rider', 1, false);
+  // Fall while pressing right into the vertical gate -> fall speed clamps to wall-slide <= 3.3 m/s.
+  const sliding = until(m, s => s.players[0].vy > 0.5 && (s.gameState as PlatformerState).riders[0].wallDir === 1, 25);
+  const afterSlide = m.advance(6);
+  expect(afterSlide.players[0].vy).toBeLessThanOrEqual(3.3);
+  expect(sliding.players[0].x).toBeLessThan(-7.6);
+  // Press jump while sliding on the right wall -> kicks left (negative vx) and upward (negative vy).
+  m.input('rider', 1, true);
+  const kicked = m.advance(2);
+  expect(kicked.players[0].vx).toBeLessThan(-4);
+  expect(kicked.players[0].vy).toBeLessThan(-5);
+  expect(kicked.events?.some(e => e.kind === 'wallJump')).toBe(true);
+});
+
+it('drops through one-way ledges when pressing down', () => {
+  const m = match(undefined, bellows.id);
+  // Spawn right on top of the 'gallery' one-way ledge (x = -26, y = -0.6, height = 0.28 -> top = -0.74).
+  m.add('rider', -26, -1.45);
+  const settled = m.advance(8);
+  expect(settled.players[0].y).toBeCloseTo(-1.45, 1);
+  // Press down (moveY = 1) to drop cleanly through the one-way ledge.
+  m.input('rider', 0, false, 1);
+  const dropped = until(m, s => s.players[0].y > 0.5, 30);
+  expect(dropped.players[0].y).toBeGreaterThan(0.5);
+});
+
+it('applies temporary swift and feather pickups, tracks respawn cooldown, and survives checkpoint restore', () => {
+  // 1. Feather pickup in bellows grants an extra air jump and survives checkpoint restore.
+  const b = match(undefined, bellows.id);
+  b.add('rider', -20, -2.2);
+  const picked = b.advance(2);
+  const bState = picked.gameState as PlatformerState;
+  expect(picked.events?.some(e => e.kind === 'pickup')).toBe(true);
+  expect(bState.pickups?.['gallery-feather']).toBeGreaterThan(picked.tick);
+  expect(bState.riders[0].featherUntil).toBeGreaterThan(picked.tick);
+  expect(bState.riders[0].airJumpsLeft).toBe(2);
+  const restored = match(picked, bellows.id);
+  expect(restored.sim.readSnapshot().gameState).toEqual(picked.gameState);
+
+  // 2. Swift pickup in pressworks increases horizontal run speed above baseline RUN_SPEED (6.4 m/s).
+  const p = match(undefined, pressworks.id);
+  p.add('rider', -20, 0.5);
+  const boosted = p.advance(2);
+  expect((boosted.gameState as PlatformerState).riders[0].boostUntil).toBeGreaterThan(boosted.tick);
+  p.input('rider', 1);
+  const running = p.advance(4);
+  expect(running.players[0].vx).toBeGreaterThan(8.0);
 });

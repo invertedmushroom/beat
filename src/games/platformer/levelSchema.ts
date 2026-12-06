@@ -6,11 +6,14 @@ export type Rect = Vec2 & { id: string; width: number; height: number; angle?: n
 export type Ferry = Rect & { toX: number; travelTicks: number; dockTicks: number; startsWhen: string };
 // A vertically guided press follows its motor anchor on a Rapier spring.
 export type SpringPress = Rect & { stroke: number; cycleTicks: number; impactForce: number };
+export type PickupKind = 'swift' | 'feather';
+export type PickupSpec = Rect & { kind: PickupKind; durationTicks: number; respawnTicks: number };
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
   solids: Rect[]; switches: Rect[]; doors: (Rect & { opensWhen: string })[];
   movingPlatforms: Ferry[]; checkpoints: Rect[]; hazards: Rect[]; exit: Rect;
   oneWay: Rect[]; bouncePads: Rect[]; presses: SpringPress[];
+  pickups?: PickupSpec[];
   goal: { locked: string; open: string };
   sky: [zenith: string, horizon: string, glow: string];
 };
@@ -28,7 +31,7 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (!level.spawns.length || ![level.worldBounds.width, level.worldBounds.height].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid level bounds or spawns');
   const ids = new Set<string>();
   const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
-    ...level.oneWay, ...level.bouncePads, ...level.presses, level.exit];
+    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
     if (!fits(rect, level.worldBounds)) throw new Error('Geometry outside level: ' + rect.id);
@@ -40,6 +43,7 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   validateRoutes(level);
   if (level.oneWay.some(ledge => (ledge.angle ?? 0) !== 0)) throw new Error('One-way ledges must be horizontal');
   validatePresses(level);
+  validatePickups(level);
 }
 
 function validatePresses(level: PlatformerLevel) {
@@ -47,6 +51,16 @@ function validatePresses(level: PlatformerLevel) {
     if (!(press.stroke > 0 && Number.isFinite(press.impactForce) && press.impactForce > 0 && Number.isSafeInteger(press.cycleTicks) && press.cycleTicks > 0)
       || (press.angle ?? 0) !== 0
       || !fits({ ...press, y: press.y + press.stroke }, level.worldBounds)) throw new Error('Invalid spring press: ' + press.id);
+  }
+}
+
+function validatePickups(level: PlatformerLevel) {
+  for (const pickup of level.pickups ?? []) {
+    if ((pickup.kind !== 'swift' && pickup.kind !== 'feather')
+      || !Number.isSafeInteger(pickup.durationTicks) || pickup.durationTicks <= 0
+      || !Number.isSafeInteger(pickup.respawnTicks) || pickup.respawnTicks <= 0) {
+      throw new Error('Invalid pickup: ' + pickup.id);
+    }
   }
 }
 

@@ -24,5 +24,6 @@ export const pressworks: PlatformerLevel = {
     { id: 'east-bay', x: 49, y: 2.15, width: 1, height: 1.5 },
   ],
   movingPlatforms: [], hazards: [],
+  pickups: [{ id: 'foundry-swift', kind: 'swift', x: -20, y: 0.5, width: 0.9, height: 0.9, durationTicks: 210, respawnTicks: 180 }],
   exit: { id: 'foundry-beacon', x: 69, y: 2, width: 1.6, height: 2 },
 };

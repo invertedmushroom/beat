@@ -19,6 +19,7 @@ export const bellows: PlatformerLevel = {
   switches: [{ id: 'vent', x: -23, y: -1.55, width: 1.4, height: 1.4 }],
   doors: [{ id: 'vent-gate', x: -12, y: 0.65, width: 0.65, height: 4.7, opensWhen: 'vent' }],
   movingPlatforms: [], presses: [],
+  pickups: [{ id: 'gallery-feather', kind: 'feather', x: -20, y: -2.2, width: 0.9, height: 0.9, durationTicks: 240, respawnTicks: 180 }],
   checkpoints: [
     { id: 'pump', x: -36, y: 2.15, width: 1, height: 1.5 },
     { id: 'spillway', x: 5, y: 2.15, width: 1, height: 1.5 },

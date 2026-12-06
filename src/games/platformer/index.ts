@@ -21,6 +21,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
   let finishedTick = state.finishedTick;
   const events = new RecentPresentationEvents(restored?.events);
   let switches = { ...state.switches };
+  let pickups: Record<string, number> = { ...(state.pickups ?? {}) };
   let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses);
   if (restored) restorePlayers(scene, restored, state);
 
@@ -28,6 +29,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     const party = [...scene.riders.values()];
     scene.dispose();
     switches = {};
+    pickups = {};
     events.clear();
     scene = new PlatformerWorld(ctx, next, tick, switches);
     for (const { player, motor } of party) {
@@ -40,6 +42,11 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     }
   }
 
+  function activePickupsState(): { pickups?: Record<string, number> } {
+    const entries = Object.entries(pickups).filter(([, readyAt]) => readyAt > tick);
+    return entries.length ? { pickups: Object.fromEntries(entries) } : {};
+  }
+
   return {
     addPlayer: p => scene.add(p),
     removePlayer: id => scene.remove(id),
@@ -48,13 +55,21 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     step(physics) {
       tick++;
       const level = scene.level;
+      for (const cue of scene.drainCues()) {
+        events.emit(tick, cue.kind, cue.x, cue.y, cue.playerId);
+      }
       let crossed = false;
-      scene.contacts(physics, (rider, { kind, rect }) => {
+      scene.contacts(physics, (rider, { kind, rect, pickup }) => {
         switch (kind) {
           case 'switch':
             if (switches[rect.id] !== undefined) return;
             switches[rect.id] = tick;
             scene.updateDoors(switches);
+            break;
+          case 'pickup':
+            if (!pickup || (pickups[pickup.id] ?? 0) > tick) return;
+            pickups[pickup.id] = tick + pickup.respawnTicks;
+            scene.applyPickup(rider, pickup, tick);
             break;
           case 'checkpoint':
             if (rider.motor.checkpoint === rect.id) return;
@@ -86,7 +101,14 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     readSnapshot(): EngineSnapshot {
       const riders = [...scene.riders.values()];
       return { tick, nowMs: tick * 1000 / ctx.tickRate, gameId: platformer.id, rulesetId: platformer.id,
-        gameState: { levelId: scene.level.id, ...scene.pressState(), switches: { ...switches }, finishedTick, riders: riders.map(r => ({ ...r.motor })) } satisfies PlatformerState,
+        gameState: {
+          levelId: scene.level.id,
+          ...scene.pressState(),
+          ...activePickupsState(),
+          switches: { ...switches },
+          finishedTick,
+          riders: riders.map(r => ({ ...r.motor })),
+        } satisfies PlatformerState,
         events: events.at(tick), players: riders.map(r => structuredClone(r.player)),
         match: { elapsedTicks: tick, remainingTicks: 0, durationTicks: 0, scoreLimit: 1, finished: finishedTick !== null, teams: [] },
         objectives: [], projectiles: [], physicsBodies: [], constraints: [], effects: [], combatTexts: [], mechanicTraces: [], aiTraces: [],

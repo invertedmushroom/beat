@@ -2,15 +2,26 @@ import type RAPIER from '@dimforge/rapier2d-compat';
 import type { PlayerInput, PlayerSnapshot, PlayerSpawn } from '../../engine/protocol';
 import type { GameInitContext, GameRapierEvents } from '../types';
 import type { PlatformerConfig } from './descriptor';
-import { ferryX, type PlatformerLevel, type Rect } from './levelSchema';
+import { ferryX, type PickupSpec, type PlatformerLevel, type Rect } from './levelSchema';
 import { GuidedPress, type PressStates } from './springPress';
 import type { RiderState } from './state';
 
 type Context = Pick<GameInitContext<PlatformerConfig>, 'world' | 'rapier' | 'tickRate'>;
 export const RUN_SPEED = 6.4;
+export const SWIFT_SPEED_MULTIPLIER = 1.38;
 const JUMP_SPEED = 10.2;
+const FEATHER_JUMP_MULTIPLIER = 1.14;
+const AIR_JUMP_SPEED = 9.4;
+const WALL_JUMP_Y_SPEED = 9.8;
+const WALL_JUMP_X_SPEED = RUN_SPEED * 1.15;
+const WALL_SLIDE_MAX_FALL = 3.2;
+const BASE_AIR_JUMPS = 1;
+const CAPSULE_HALF_HEIGHT = 0.69;
+const KCC_OFFSET = 0.02;
+
 type Rider = { body: RAPIER.RigidBody; collider: RAPIER.Collider; player: PlayerSnapshot; motor: RiderState };
-type Trigger = { kind: 'switch' | 'checkpoint' | 'hazard' | 'exit'; rect: Rect };
+type Trigger = { kind: 'switch' | 'checkpoint' | 'hazard' | 'exit' | 'pickup'; rect: Rect; pickup?: PickupSpec };
+export type MovementCue = { kind: 'doubleJump' | 'wallJump'; x: number; y: number; playerId: string };
 
 export class PlatformerWorld {
   readonly riders = new Map<string, Rider>();
@@ -24,10 +35,11 @@ export class PlatformerWorld {
   private readonly pads = new Set<number>();
   private readonly presses: GuidedPress[];
   private readonly controller: RAPIER.KinematicCharacterController;
+  private readonly pendingCues: MovementCue[] = [];
 
   constructor(private readonly ctx: Context, readonly level: PlatformerLevel, tick: number, switches: Record<string, number>, motions?: PressStates) {
     const { world, rapier } = ctx;
-    this.controller = world.createCharacterController(0.02);
+    this.controller = world.createCharacterController(KCC_OFFSET);
     this.controller.setUp({ x: 0, y: -1 });
     this.controller.enableAutostep(0.28, 0.18, false);
     this.controller.enableSnapToGround(0.18);
@@ -46,6 +58,7 @@ export class PlatformerWorld {
     for (const rect of level.switches) this.sensor('switch', rect);
     for (const rect of level.checkpoints) this.sensor('checkpoint', rect);
     for (const rect of level.hazards) this.sensor('hazard', rect);
+    for (const pickup of level.pickups ?? []) this.sensor('pickup', pickup, pickup);
     this.sensor('exit', level.exit);
     this.presses = level.presses.map(spec => new GuidedPress(ctx, spec, tick, motions?.[spec.id]));
     // Populate Rapier's query pipeline without advancing dynamic presses before the first KCC movement.
@@ -67,6 +80,10 @@ export class PlatformerWorld {
     this.ctx.world.removeCharacterController(this.controller);
   }
 
+  drainCues(): MovementCue[] {
+    return this.pendingCues.splice(0);
+  }
+
   pressState(): { presses?: PressStates } {
     if (!this.presses.length) return {};
     return { presses: Object.fromEntries(this.presses.map(p => [p.spec.id, p.read()])) };
@@ -78,15 +95,25 @@ export class PlatformerWorld {
     this.fixedGeometry.push(collider);
     return collider;
   }
-  private sensor(kind: Trigger['kind'], rect: Rect) {
+  private sensor(kind: Trigger['kind'], rect: Rect, pickup?: PickupSpec) {
     const collider = this.fixed(rect);
     collider.setSensor(true);
     collider.setActiveEvents(this.ctx.rapier.ActiveEvents.COLLISION_EVENTS);
     collider.setActiveCollisionTypes(this.ctx.rapier.ActiveCollisionTypes.ALL);
-    this.triggers.set(collider.handle, { kind, rect });
+    this.triggers.set(collider.handle, { kind, rect, pickup });
   }
   updateDoors(switches: Record<string, number>) {
     for (const door of this.level.doors) this.doors.get(door.id)!.setEnabled(switches[door.opensWhen] === undefined);
+  }
+
+  applyPickup(rider: Rider, pickup: PickupSpec, tick: number) {
+    if (pickup.kind === 'swift') {
+      rider.motor.boostUntil = Math.max(rider.motor.boostUntil ?? 0, tick + pickup.durationTicks);
+    } else if (pickup.kind === 'feather') {
+      rider.motor.featherUntil = Math.max(rider.motor.featherUntil ?? 0, tick + pickup.durationTicks);
+      const maxJumps = maxAirJumps(rider.motor, tick);
+      rider.motor.airJumpsLeft = Math.min(maxJumps, (rider.motor.airJumpsLeft ?? BASE_AIR_JUMPS) + 1);
+    }
   }
 
   resetPrediction(player: PlayerSnapshot, motor: RiderState, tick: number, switches: Record<string, number>, motions?: PressStates) {
@@ -136,9 +163,20 @@ export class PlatformerWorld {
     const r = this.riders.get(id);
     if (!r || input.sequence <= r.player.lastInputSequence) return;
     const up = input.moveY < -0.5;
-    if ((up && !r.player.jumpHeld) || input.slotPresses.includes(0)) r.motor.jumpUntil = tick + 4;
+    const down = input.moveY > 0.5;
+    const jumpPressed = (up && !r.player.jumpHeld) || input.slotPresses.includes(0);
+    const freshDown = down && !r.motor.downHeld;
+    const onOneWay = this.standingOnOneWay(r);
+    if ((down && jumpPressed) || (freshDown && onOneWay)) {
+      r.motor.dropThroughUntil = tick + 8;
+      r.motor.jumpUntil = -10;
+      if (onOneWay) r.player.vy = Math.max(r.player.vy, 1.8);
+    } else if (jumpPressed) {
+      r.motor.jumpUntil = tick + 4;
+    }
     r.player.lastInputSequence = input.sequence;
     r.player.jumpHeld = up;
+    r.motor.downHeld = down || undefined;
     r.motor.move = Math.max(-1, Math.min(1, input.moveX));
   }
 
@@ -157,38 +195,202 @@ export class PlatformerWorld {
   private move(rider: Rider, tick: number, carry: number) {
     const { motor, player, collider, body } = rider;
     const dt = 1 / this.ctx.tickRate;
-    const vy = verticalSpeed(player, motor, tick, dt);
     const pos = body.translation();
-    const stride = motor.move * RUN_SPEED * dt;
+    const { vy, wallJumped, doubleJumped } = resolveVerticalSpeed(player, motor, tick, dt);
+    if (wallJumped) {
+      this.pendingCues.push({ kind: 'wallJump', x: pos.x, y: pos.y, playerId: player.playerId });
+    } else if (doubleJumped) {
+      this.pendingCues.push({ kind: 'doubleJump', x: pos.x, y: pos.y + 0.55, playerId: player.playerId });
+    }
+
+    const speed = RUN_SPEED * (hasSwift(motor, tick) ? SWIFT_SPEED_MULTIPLIER : 1);
+    const vxDesired = (motor.wallJumpLockUntil ?? -10) > tick && motor.wallJumpVx !== undefined
+      ? motor.wallJumpVx
+      : motor.move * speed;
+    const stride = vxDesired * dt;
+    const dropThrough = (motor.dropThroughUntil ?? -10) >= tick;
     const deck = this.riddenDeck(rider, vy, pos.x + stride);
-    // On a horizontal deck, resolve walking in deck coordinates. Sweep the
-    // combined displacement against the rest of the world exactly once.
-    this.controller.computeColliderMovement(collider, { x: stride + carry, y: deck ? 0 : vy * dt },
+    const desiredX = stride + carry;
+
+    // On a horizontal deck, resolve walking in deck coordinates with the deck collider
+    // excluded (avoiding Rapier double-carry). Keep a 2 mm clearance above KCC_OFFSET so
+    // stepping off onto a flush quay never starts inside Rapier's offset skin.
+    const deckRestY = deck ? deck.y - deck.height / 2 - CAPSULE_HALF_HEIGHT - KCC_OFFSET - 0.002 : 0;
+    const desiredY = deck ? Math.min(0, deckRestY - pos.y) : vy * dt;
+    this.controller.computeColliderMovement(collider, { x: desiredX, y: desiredY },
       this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, other =>
-        this.canCollide(other, pos.y + 0.69, vy, deck?.id));
-    const delta = this.controller.computedMovement();
-    const grounded = !!deck || (this.controller.computedGrounded() && vy >= 0);
+        this.canCollide(other, pos.y + CAPSULE_HALF_HEIGHT, vy, deck?.id, dropThrough));
+    let delta = this.controller.computedMovement();
+    let computedGrounded = this.controller.computedGrounded();
+    let hitSupport = this.support();
+    let hitPad = this.pads.size > 0 && this.onPad();
+    let hitWall = this.wallContact();
+    let steppedOntoQuay = false;
+    if (Math.abs(stride) > 0.001 && Math.abs(delta.x - desiredX) > 0.005) {
+      if (deck) {
+        const lifted = this.tryDeckStepUp(body, collider, pos, desiredX, vy, deck.id, dropThrough);
+        if (lifted && Math.abs(lifted.x) > Math.abs(delta.x) + 0.005) {
+          delta = lifted;
+          steppedOntoQuay = true;
+          hitSupport = '';
+          hitPad = this.pads.size > 0 && this.onPad();
+        }
+      } else if (hitWall === 0 && this.floorContact()) {
+        const unstuck = this.tryFloorSkinUnstick(body, collider, pos, desiredX, vy, dropThrough);
+        if (unstuck && Math.abs(unstuck.x) > Math.abs(delta.x) + 0.005) {
+          delta = unstuck;
+          computedGrounded = this.controller.computedGrounded();
+          hitSupport = this.support();
+          hitPad = this.pads.size > 0 && this.onPad();
+          hitWall = this.wallContact();
+        }
+      }
+    }
+
+    const nextX = pos.x + delta.x;
+    const nextFerryX = deck ? this.ferries.get(deck.id)!.translation().x + carry : 0;
+    const walkingOffEdge = deck !== undefined && Math.abs(stride) > 0.001
+      && (nextX - nextFerryX) * stride > 0
+      && Math.abs(nextX - nextFerryX) > deck.width / 2 - 0.18
+      && this.hasSolidUnder(nextX, pos.y + delta.y + CAPSULE_HALF_HEIGHT);
+    const keepDeck = deck !== undefined && !steppedOntoQuay && !walkingOffEdge;
+    const grounded = keepDeck || steppedOntoQuay || (computedGrounded && vy >= 0);
     const landed = grounded && tick - motor.lastGroundTick > 4;
     motor.support = '';
     player.vy = delta.y / dt;
-    if (grounded) this.land(rider, tick, deck?.id);
+    if (grounded) {
+      this.land(rider, tick, keepDeck ? deck.id : hitSupport, hitPad);
+    } else {
+      if (hitWall !== 0) {
+        motor.wallDir = hitWall;
+        motor.wallTouchUntil = tick + 3;
+      } else if ((motor.wallTouchUntil ?? -10) < tick) {
+        motor.wallDir = undefined;
+      }
+    }
+
     player.vx = delta.x / dt;
     body.setNextKinematicTranslation({ x: Math.max(-this.level.worldBounds.width / 2 + 0.36,
-      Math.min(this.level.worldBounds.width / 2 - 0.36, pos.x + delta.x)), y: pos.y + delta.y });
+      Math.min(this.level.worldBounds.width / 2 - 0.36, nextX)), y: pos.y + delta.y });
+    cleanExpiredTimers(motor, tick);
     animate(player, motor.move, grounded && player.vy === 0, landed, tick);
   }
 
-  private land({ player, motor }: Rider, tick: number, deck?: string) {
-    motor.support = deck ?? this.support();
-    const bounce = this.pads.size > 0 && this.onPad();
+  private land({ player, motor }: Rider, tick: number, support: string, bounce: boolean) {
+    motor.support = support;
     player.vy = bounce ? -16 : 0;
     motor.lastGroundTick = bounce ? -10 : tick;
+    motor.airJumpsLeft = maxAirJumps(motor, tick);
+    motor.wallDir = undefined;
+    motor.wallTouchUntil = undefined;
+    motor.wallJumpLockUntil = undefined;
+    motor.wallJumpVx = undefined;
   }
 
-  private canCollide(other: RAPIER.Collider, feet: number, vy: number, deck?: string) {
+  private canCollide(other: RAPIER.Collider, feet: number, vy: number, deck: string | undefined, dropThrough: boolean) {
     if (this.byCollider.has(other.handle) || (deck && this.supports.get(other.handle) === deck)) return false;
     const top = this.ledgeTops.get(other.handle);
-    return top === undefined || (vy >= 0 && feet <= top + 0.04);
+    return top === undefined || (!dropThrough && vy >= 0 && feet <= top + 0.04);
+  }
+
+  private tryDeckStepUp(
+    body: RAPIER.RigidBody,
+    collider: RAPIER.Collider,
+    pos: { x: number; y: number },
+    desiredX: number,
+    vy: number,
+    deckId: string,
+    dropThrough: boolean,
+  ): { x: number; y: number } | undefined {
+    const feetY = pos.y + CAPSULE_HALF_HEIGHT;
+    const probeX = pos.x + desiredX + Math.sign(desiredX) * 0.34;
+    let bestTop: number | undefined;
+    for (const solid of this.level.solids) {
+      if ((solid.angle ?? 0) !== 0) continue;
+      const left = solid.x - solid.width / 2;
+      const right = solid.x + solid.width / 2;
+      if (probeX < left - 0.05 || probeX > right + 0.05) continue;
+      const top = solid.y - solid.height / 2;
+      const stepHeight = feetY - top;
+      if (stepHeight >= -0.05 && stepHeight <= 0.28) {
+        if (bestTop === undefined || top < bestTop) bestTop = top;
+      }
+    }
+    if (bestTop === undefined) return undefined;
+    const targetY = bestTop - CAPSULE_HALF_HEIGHT - KCC_OFFSET - 0.002;
+    const liftY = Math.min(-0.02, targetY - pos.y - 0.01);
+    const filter = (other: RAPIER.Collider) => this.canCollide(other, feetY, vy, deckId, dropThrough);
+    // 1. Lift straight up first so the capsule bottom clears the quay lip before sweeping horizontally.
+    this.controller.computeColliderMovement(collider, { x: 0, y: liftY },
+      this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, filter);
+    const up = this.controller.computedMovement();
+    if (-up.y < 0.01) return undefined;
+    // 2. Sweep horizontally from the lifted elevation, syncing the collider transform
+    // immediately so Rapier queries from the lifted pose, then restore before returning.
+    body.setTranslation({ x: pos.x, y: pos.y + up.y }, false);
+    this.ctx.world.propagateModifiedBodyPositionsToColliders();
+    try {
+      this.controller.computeColliderMovement(collider, { x: desiredX, y: 0 },
+        this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, filter);
+      const across = this.controller.computedMovement();
+      return { x: across.x, y: Math.max(up.y + across.y, targetY - pos.y) };
+    } finally {
+      body.setTranslation(pos, false);
+      this.ctx.world.propagateModifiedBodyPositionsToColliders();
+    }
+  }
+
+  private tryFloorSkinUnstick(
+    body: RAPIER.RigidBody,
+    collider: RAPIER.Collider,
+    pos: { x: number; y: number },
+    desiredX: number,
+    vy: number,
+    dropThrough: boolean,
+  ): { x: number; y: number } | undefined {
+    const feetY = pos.y + CAPSULE_HALF_HEIGHT;
+    const filter = (other: RAPIER.Collider) => this.canCollide(other, feetY, vy, undefined, dropThrough);
+    this.controller.computeColliderMovement(collider, { x: 0, y: -0.02 },
+      this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, filter);
+    const up = this.controller.computedMovement();
+    if (-up.y < 0.004) return undefined;
+    body.setTranslation({ x: pos.x, y: pos.y + up.y }, false);
+    this.ctx.world.propagateModifiedBodyPositionsToColliders();
+    try {
+      this.controller.computeColliderMovement(collider, { x: desiredX, y: 0.015 },
+        this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, filter);
+      const across = this.controller.computedMovement();
+      return { x: across.x, y: up.y + across.y };
+    } finally {
+      body.setTranslation(pos, false);
+      this.ctx.world.propagateModifiedBodyPositionsToColliders();
+    }
+  }
+
+  private floorContact(): boolean {
+    for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
+      const hit = this.controller.computedCollision(i);
+      if (hit?.collider && hit.normal1.y < -0.7) return true;
+    }
+    return false;
+  }
+
+  private hasSolidUnder(x: number, feetY: number): boolean {
+    return this.level.solids.some(solid => {
+      if ((solid.angle ?? 0) !== 0) return false;
+      const top = solid.y - solid.height / 2;
+      return Math.abs(x - solid.x) <= solid.width / 2 + 0.12 && Math.abs(feetY - top) <= 0.18;
+    });
+  }
+
+  private standingOnOneWay(rider: Rider): boolean {
+    if (!this.level.oneWay.length) return false;
+    const pos = rider.body.translation();
+    const feet = pos.y + CAPSULE_HALF_HEIGHT;
+    return this.level.oneWay.some(ledge => {
+      const top = ledge.y - ledge.height / 2;
+      return Math.abs(pos.x - ledge.x) <= ledge.width / 2 + 0.32 && Math.abs(feet - top) <= 0.08;
+    });
   }
 
   private onPad() {
@@ -197,6 +399,17 @@ export class PlatformerWorld {
       if (hit?.collider && hit.normal1.y < -0.5 && this.pads.has(hit.collider.handle)) return true;
     }
     return false;
+  }
+
+  private wallContact(): -1 | 0 | 1 {
+    for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
+      const hit = this.controller.computedCollision(i);
+      if (!hit?.collider) continue;
+      if (this.ledgeTops.has(hit.collider.handle) || this.pads.has(hit.collider.handle) || this.supports.has(hit.collider.handle)) continue;
+      if (hit.normal1.x > 0.7) return -1;
+      if (hit.normal1.x < -0.7) return 1;
+    }
+    return 0;
   }
 
   private riddenDeck(rider: Rider, vy: number, x: number) {
@@ -238,17 +451,77 @@ export class PlatformerWorld {
     r.body.setTranslation(pos, true);
     r.body.setNextKinematicTranslation(pos);
     Object.assign(r.player, { vx: 0, vy: 0, respawnTick: tick, anim: { clip: 'hurt', startTick: tick } });
-    Object.assign(r.motor, { support: '', jumpUntil: -10, lastGroundTick: -10 });
+    Object.assign(r.motor, {
+      support: '', jumpUntil: -10, lastGroundTick: -10,
+      airJumpsLeft: BASE_AIR_JUMPS, wallDir: undefined, wallTouchUntil: undefined,
+      wallJumpLockUntil: undefined, wallJumpVx: undefined, dropThroughUntil: undefined,
+      boostUntil: undefined, featherUntil: undefined,
+    });
   }
 }
 
-function verticalSpeed(player: PlayerSnapshot, motor: RiderState, tick: number, dt: number) {
-  if (motor.jumpUntil >= tick && tick - motor.lastGroundTick <= 4) {
-    motor.jumpUntil = -10;
-    motor.lastGroundTick = -10;
-    return -JUMP_SPEED + 27 * dt;
+export function hasSwift(motor: RiderState, tick: number): boolean {
+  return (motor.boostUntil ?? -1) > tick;
+}
+
+export function hasFeather(motor: RiderState, tick: number): boolean {
+  return (motor.featherUntil ?? -1) > tick;
+}
+
+function maxAirJumps(motor: RiderState, tick: number): number {
+  return BASE_AIR_JUMPS + (hasFeather(motor, tick) ? 1 : 0);
+}
+
+function resolveVerticalSpeed(player: PlayerSnapshot, motor: RiderState, tick: number, dt: number) {
+  const feather = hasFeather(motor, tick) ? FEATHER_JUMP_MULTIPLIER : 1;
+  if (motor.jumpUntil >= tick) {
+    // 1. Ground or coyote-time jump.
+    if (tick - motor.lastGroundTick <= 4) {
+      motor.jumpUntil = -10;
+      motor.lastGroundTick = -10;
+      return { vy: -JUMP_SPEED * feather + 27 * dt, wallJumped: false, doubleJumped: false };
+    }
+    // 2. Wall jump off a vertical solid wall.
+    const wallDir = motor.wallDir ?? 0;
+    if (wallDir !== 0 && (motor.wallTouchUntil ?? -10) >= tick) {
+      motor.jumpUntil = -10;
+      motor.wallDir = undefined;
+      motor.wallTouchUntil = undefined;
+      motor.wallJumpLockUntil = tick + 5;
+      motor.wallJumpVx = -wallDir * WALL_JUMP_X_SPEED;
+      player.facingDx = -wallDir;
+      return { vy: -WALL_JUMP_Y_SPEED * feather + 27 * dt, wallJumped: true, doubleJumped: false };
+    }
+    // 3. Mid-air double jump.
+    const jumpsLeft = motor.airJumpsLeft ?? BASE_AIR_JUMPS;
+    if (jumpsLeft > 0) {
+      motor.jumpUntil = -10;
+      motor.airJumpsLeft = jumpsLeft - 1;
+      motor.wallJumpLockUntil = undefined;
+      motor.wallJumpVx = undefined;
+      return { vy: -AIR_JUMP_SPEED * feather + 27 * dt, wallJumped: false, doubleJumped: true };
+    }
   }
-  return Math.min(18, player.vy + 27 * dt);
+  const wallSliding = (motor.wallDir ?? 0) !== 0 && (motor.wallTouchUntil ?? -10) >= tick
+    && player.vy >= 0 && motor.move * (motor.wallDir!) > 0.1;
+  const maxFall = wallSliding ? WALL_SLIDE_MAX_FALL : 18;
+  return { vy: Math.min(maxFall, player.vy + 27 * dt), wallJumped: false, doubleJumped: false };
+}
+
+function cleanExpiredTimers(motor: RiderState, tick: number) {
+  if (motor.wallJumpLockUntil !== undefined && motor.wallJumpLockUntil <= tick) {
+    motor.wallJumpLockUntil = undefined;
+    motor.wallJumpVx = undefined;
+  }
+  if (motor.dropThroughUntil !== undefined && motor.dropThroughUntil < tick) {
+    motor.dropThroughUntil = undefined;
+  }
+  if (motor.boostUntil !== undefined && motor.boostUntil <= tick) {
+    motor.boostUntil = undefined;
+  }
+  if (motor.featherUntil !== undefined && motor.featherUntil <= tick) {
+    motor.featherUntil = undefined;
+  }
 }
 
 function animate(p: PlayerSnapshot, move: number, grounded: boolean, landed: boolean, tick: number) {
