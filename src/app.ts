@@ -1,5 +1,5 @@
 import { ARENA_CLASSIC_GAME_ID, createArenaClassicSetup, createGameClientModule, getGameDescriptor, hashGameSetup, listGameDescriptors, readMatchSetup, resolveSetupTickRate } from './games/registry';
-import type { GameDescriptor, GameSetup } from './games/types';
+import type { GameClientModule, GameDescriptor, GameSetup } from './games/types';
 import { promotionRoster } from './net/promotionRoster';
 import { EngineClient } from './engine/EngineClient';
 import { hashRuleset } from './engine/rulesHash';
@@ -153,6 +153,7 @@ export class BeatApp {
   private localPlayerId?: string;
   private ruleset?: Ruleset;
   private matchSetup?: GameSetup;
+  private activeClientGame?: GameClientModule;
   private unsubscribeRooms?: () => void;
   private unsubscribeInput?: () => void;
   private unsubscribeSnapshot?: () => void;
@@ -419,7 +420,7 @@ export class BeatApp {
     this.localPlayerId = playerId;
     this.applyUiPreferences();
     this.feedback = new LiveFeedback(renderer.feedback, 0);
-    this.renderer.setGameModule(renderer);
+    this.setActiveGameModule(renderer);
     this.installLocalInterpolator(setup);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(playerId);
@@ -541,7 +542,7 @@ export class BeatApp {
     this.mode = 'client';
     this.storeActiveClientSession(room.roomId);
     this.localPlayerId = undefined;
-    this.renderer.setGameModule(undefined);
+    this.setActiveGameModule(undefined);
     this.renderer.setEmptyMessage(`Joining ${room.name}...`);
     this.showArena();
     const client = new ClientSession({
@@ -577,7 +578,7 @@ export class BeatApp {
         return renderSnapshot;
       }, () => this.snapshotSmoother?.remoteRenderTick(), () => this.snapshotSmoother?.visualTick());
       this.feedback = new LiveFeedback(clientGame.feedback);
-      this.renderer.setGameModule(clientGame);
+      this.setActiveGameModule(clientGame);
       this.renderer.setEmptyMessage('No room active');
       this.renderer.setLocalPlayer(playerId);
       this.hashLine.textContent = `rules ${shortHash(joinedRoom.rulesetHash)} · content ${shortHash(joinedRoom.contentHash)}`;
@@ -1040,7 +1041,7 @@ export class BeatApp {
     window.__BEAT_TRACE__ = undefined;
     window.__BEAT_AI_TRACE__ = undefined;
     this.renderer.setSnapshotProvider(undefined);
-    this.renderer.setGameModule(undefined);
+    this.setActiveGameModule(undefined);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(undefined);
     this.input.setAimOrigin(undefined);
@@ -1556,7 +1557,7 @@ export class BeatApp {
     this.matchSetup = clip.metadata.setup ?? createArenaClassicSetup(clip.metadata.ruleset);
     this.applyUiPreferences();
     const clientGame = createGameClientModule(this.matchSetup);
-    this.renderer.setGameModule(clientGame);
+    this.setActiveGameModule(clientGame);
     this.replays.play(clip, clientGame);
     this.renderer.setLocalPlayer(clip.metadata.localPlayerId);
     this.showArena();
@@ -1759,34 +1760,47 @@ export class BeatApp {
     this.input.setAimOrigin(local ? this.renderer.worldToClient(local.x, local.y) : undefined);
   }
 
+  private setActiveGameModule(gameModule: GameClientModule | undefined): void {
+    this.activeClientGame = gameModule;
+    this.renderer.setGameModule(gameModule);
+    this.arenaView.classList.toggle('has-skill-slots', Boolean(gameModule?.skillSlots?.some(Boolean)));
+    this.updateSkillBar(this.lastSnapshot);
+  }
+
   private updateSkillBar(snapshot: EngineSnapshot | undefined): void {
     const ruleset = this.ruleset;
+    const gameSlots = this.activeClientGame?.skillSlots;
     const local = this.localPlayerId ? snapshot?.players.find((player) => player.playerId === this.localPlayerId) : undefined;
     const nextCooldowns: number[] = [];
     for (const [index, button] of this.skillButtons.entries()) {
       const abilityId = ruleset?.loadout.abilityIds[index];
       const ability = abilityId ? ruleset?.abilities.find((candidate) => candidate.id === abilityId) : undefined;
+      const slotMeta = ability
+        ? { name: ability.name, color: ability.color, cooldownTicks: ability.cooldownTicks }
+        : gameSlots?.[index];
       const cooldown = local?.slotCooldownTicks[index] ?? 0;
       const wasCooling = (this.previousSlotCooldowns?.[index] ?? 0) > 0;
       const charging = local?.charging?.slot === index;
       const chargeRatio = charging ? local.charging?.ratio ?? 0 : 0;
-      const ratio = ability && ability.cooldownTicks > 0 ? Math.max(0, Math.min(1, cooldown / ability.cooldownTicks)) : 0;
+      const maxCooldown = slotMeta?.cooldownTicks ?? 0;
+      const ratio = maxCooldown > 0 ? Math.max(0, Math.min(1, cooldown / maxCooldown)) : 0;
       nextCooldowns[index] = cooldown;
-      button.style.setProperty('--skill-color', ability?.color ?? '#6a6760');
+      button.style.setProperty('--skill-color', slotMeta?.color ?? '#6a6760');
       button.style.setProperty('--cooldown-ratio', String(ratio));
       button.style.setProperty('--charge-ratio', String(chargeRatio));
       button.classList.toggle('is-cooling', cooldown > 0);
       button.classList.toggle('is-charging', charging);
-      button.classList.toggle('is-unavailable', !ability || Boolean(local && !local.alive));
-      button.disabled = !ability || Boolean(local && !local.alive);
-      if (ability && local?.alive && wasCooling && cooldown === 0) {
+      button.classList.toggle('is-unused', !slotMeta && !ruleset);
+      button.classList.toggle('is-unavailable', !slotMeta || Boolean(local && !local.alive));
+      button.disabled = !slotMeta || Boolean(local && !local.alive);
+      if (slotMeta && local?.alive && wasCooling && cooldown === 0) {
         button.classList.remove('is-ready-flash');
         void button.offsetWidth;
         button.classList.add('is-ready-flash');
       }
-      button.title = ability ? `${index + 1} ${ability.name}` : `Slot ${index + 1}`;
-      button.setAttribute('aria-label', ability ? `Slot ${index + 1}: ${ability.name}` : `Slot ${index + 1}`);
-      button.querySelector('.skill-slot__name')?.replaceChildren(document.createTextNode(ability?.name ?? `Slot ${index + 1}`));
+      button.title = slotMeta ? `${index + 1} ${slotMeta.name}` : `Slot ${index + 1}`;
+      button.setAttribute('aria-label', slotMeta ? `Slot ${index + 1}: ${slotMeta.name}` : `Slot ${index + 1}`);
+      button.querySelector('.skill-slot__name')?.replaceChildren(document.createTextNode(slotMeta?.name ?? `Slot ${index + 1}`));
       button.querySelector('.skill-slot__timer')?.replaceChildren(document.createTextNode(cooldown > 0 ? String(cooldown) : ''));
     }
     this.previousSlotCooldowns = snapshot ? nextCooldowns : undefined;

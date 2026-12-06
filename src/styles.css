@@ -33,7 +33,10 @@
 }
 .replay-live-status { position: absolute; top: 110px; right: 14px; font-size: 11px; opacity: 0.7; pointer-events: none; }
 .is-replay #skill-bar, .is-replay #touch-controls, .is-replay #arena-log, .is-replay .control-profile-picker, .is-replay #replay-live-status, .is-replay #chat-toggle, .is-replay #chat-ambient, .is-replay #chat-panel { display: none; }
-.game-hud-only :is(#skill-bar, .hud, #arena-log) { display: none; }
+.game-hud-only :is(.hud, #arena-log) { display: none; }
+.game-hud-only:not(.has-skill-slots) #skill-bar { display: none; }
+.game-hud-only .skill-slot.is-unused { display: none; }
+.game-hud-only .skill-bar { grid-template-columns: none; grid-auto-flow: column; }
 
 :root {
   color: #f5f3ed;
@@ -985,6 +988,7 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   top: 50%;
   bottom: auto;
   grid-template-columns: 74px;
+  grid-auto-flow: row;
   transform: translateY(-50%);
 }
 

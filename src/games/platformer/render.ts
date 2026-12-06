@@ -5,8 +5,19 @@ import { worldToViewport, type CameraState } from '../../render/camera';
 import type { GameClientModule, GameRenderOptions } from '../types';
 import { platformer, type PlatformerConfig } from './descriptor';
 import { findLevel, levelById } from './levels';
-import { ferryX, type PickupSpec, type Rect, type PlatformerLevel } from './levelSchema';
-import { hasFeather, hasSwift } from './physics';
+import {
+  areExitSwitchesActive,
+  doorRequirements,
+  ferryX,
+  isDoorOpen,
+  isSwitchActive,
+  type AnchorSpec,
+  type CrateSpec,
+  type PickupSpec,
+  type PlatformerLevel,
+  type Rect,
+} from './levelSchema';
+import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
 
@@ -167,26 +178,165 @@ function drawPickups(c: Ctx, cam: CameraState, pickups: readonly PickupSpec[] | 
   }
 }
 
+function drawAnchors(c: Ctx, cam: CameraState, anchors: readonly AnchorSpec[] | undefined, tick: number) {
+  if (!anchors?.length) return;
+  for (const anchor of anchors) {
+    const p = worldToViewport(cam, anchor.x, anchor.y);
+    const r = (anchor.radius ?? 0.45) * cam.scale;
+    const pulse = 0.85 + 0.15 * Math.sin(tick * 0.16 + anchor.x);
+    c.save();
+    c.strokeStyle = '#ffda79';
+    c.lineWidth = Math.max(2, cam.scale * 0.09);
+    c.beginPath();
+    c.arc(p.x, p.y, r * 0.78, 0, Math.PI * 2);
+    c.stroke();
+    c.fillStyle = `rgba(255, 226, 138, ${(0.32 * pulse).toFixed(2)})`;
+    c.beginPath();
+    c.arc(p.x, p.y, r * 0.46, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+}
+
+function drawCrates(c: Ctx, cam: CameraState, specs: readonly CrateSpec[] | undefined, state: PlatformerState) {
+  if (!specs?.length || !state.crates) return;
+  for (const spec of specs) {
+    const live = state.crates[spec.id];
+    if (!live) continue;
+    const p = worldToViewport(cam, live.x, live.y);
+    const w = spec.width * cam.scale;
+    const h = spec.height * cam.scale;
+    c.save();
+    c.translate(p.x, p.y);
+    c.fillStyle = live.heldBy ? '#b9783f' : '#8f5830';
+    c.fillRect(-w / 2, -h / 2, w, h);
+    c.strokeStyle = live.heldBy ? '#ffe599' : '#d8a567';
+    c.lineWidth = Math.max(1.5, cam.scale * 0.075);
+    c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
+    c.beginPath();
+    c.moveTo(-w / 2 + 2, -h / 2 + 2);
+    c.lineTo(w / 2 - 2, h / 2 - 2);
+    c.moveTo(w / 2 - 2, -h / 2 + 2);
+    c.lineTo(-w / 2 + 2, h / 2 - 2);
+    c.stroke();
+    c.restore();
+  }
+}
+
+function drawTethers(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, state: PlatformerState) {
+  for (const p of snapshot.players) {
+    const motor = state.riders.find(r => r.playerId === p.playerId);
+    if (!motor) continue;
+    const origin = worldToViewport(cam, p.x, p.y - 0.15);
+    if (motor.tether) {
+      const tip = worldToViewport(cam, motor.tether.x, motor.tether.y);
+      c.save();
+      c.strokeStyle = motor.tether.kind === 'miss' ? 'rgba(255, 224, 150, 0.55)' : '#ffe082';
+      c.lineWidth = Math.max(2, cam.scale * 0.085);
+      c.beginPath();
+      c.moveTo(origin.x, origin.y);
+      c.lineTo(tip.x, tip.y);
+      c.stroke();
+      c.fillStyle = '#fff5cc';
+      c.beginPath();
+      c.arc(tip.x, tip.y, Math.max(3, cam.scale * 0.14), 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    } else if (motor.aimingTether) {
+      const dir = aimVector(p);
+      c.save();
+      if (motor.heldCrate) {
+        const gentleDrop = Boolean(motor.downHeld) || dir.y > 0.72;
+        if (gentleDrop) {
+          const drop = worldToViewport(cam, p.x + p.facingDx * 0.92, p.y + 0.15);
+          c.strokeStyle = '#ffe599';
+          c.setLineDash([4, 4]);
+          c.lineWidth = 2;
+          c.beginPath();
+          c.arc(drop.x, drop.y, cam.scale * 0.36, 0, Math.PI * 2);
+          c.stroke();
+        } else {
+          const sx = p.x + dir.x * 0.52;
+          const sy = p.y - 0.88;
+          const vx = dir.x * THROW_SPEED + p.vx * 0.25;
+          const vy = dir.y * THROW_SPEED - 2.2;
+          c.fillStyle = 'rgba(255, 229, 153, 0.85)';
+          for (let step = 1; step <= 8; step++) {
+            const t = step * 0.07;
+            const pt = worldToViewport(cam, sx + vx * t, sy + vy * t + 0.5 * 28 * t * t);
+            c.beginPath();
+            c.arc(pt.x, pt.y, Math.max(2, cam.scale * 0.075), 0, Math.PI * 2);
+            c.fill();
+          }
+        }
+      } else {
+        const end = worldToViewport(cam, p.x + dir.x * TETHER_RANGE, p.y - 0.15 + dir.y * TETHER_RANGE);
+        c.strokeStyle = 'rgba(255, 226, 138, 0.78)';
+        c.setLineDash([6, 5]);
+        c.lineWidth = Math.max(1.5, cam.scale * 0.055);
+        c.beginPath();
+        c.moveTo(origin.x, origin.y);
+        c.lineTo(end.x, end.y);
+        c.stroke();
+        c.setLineDash([]);
+        c.beginPath();
+        c.arc(end.x, end.y, Math.max(3, cam.scale * 0.16), 0, Math.PI * 2);
+        c.stroke();
+      }
+      c.restore();
+    }
+  }
+}
+
 function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
   for (const r of level.solids) quay(c, cam, r);
   wayfinding(c, cam, level);
   drawMachinery(c, cam, level, state);
+  drawAnchors(c, cam, level.anchors, tick);
   drawPickups(c, cam, level.pickups, state, tick);
   for (const r of level.switches) {
-    const pressed = state.switches[r.id] !== undefined;
-    block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, '#644b42', '#85663e');
-    block(c, cam, { ...r, y: r.y + (pressed ? 0.45 : 0.37), width: 1.05, height: 0.16 }, '#b78951', pressed ? '#a7f3bd' : '#ffc76b');
+    const pressed = isSwitchActive(r, state.switches, tick);
+    const mode = r.mode ?? 'latch';
+    const baseFill = mode === 'pressure' ? '#495a63' : '#644b42';
+    const padTrim = pressed ? '#a7f3bd' : mode === 'timed' ? '#7dd3fc' : '#ffc76b';
+    block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, baseFill, '#85663e');
+    block(c, cam, { ...r, y: r.y + (pressed ? 0.45 : 0.37), width: Math.max(1.05, r.width * 0.8), height: 0.16 }, '#b78951', padTrim);
+    if (mode === 'timed' && pressed && state.switches[r.id] !== undefined) {
+      const duration = r.durationTicks ?? 150;
+      const ratio = Math.max(0, Math.min(1, 1 - (tick - state.switches[r.id]) / duration));
+      const bar = worldToViewport(cam, r.x, r.y - 0.15);
+      const bw = cam.scale * 1.1;
+      c.fillStyle = '#182b34';
+      c.fillRect(bar.x - bw / 2, bar.y, bw, 4);
+      c.fillStyle = '#7dd3fc';
+      c.fillRect(bar.x - bw / 2, bar.y, bw * ratio, 4);
+    }
   }
   for (const r of level.doors) {
-    const raised = state.switches[r.opensWhen] !== undefined;
+    const raised = isDoorOpen(r, level, state.switches, tick);
     block(c, cam, { ...r, y: raised ? r.y - r.height : r.y }, '#9e533d', '#ffce90');
     block(c, cam, { ...r, y: r.y - r.height / 2, width: r.width + 0.36, height: 0.22 }, '#523f3b', '#a28c6d');
+    const reqs = doorRequirements(r);
+    if (reqs.length > 1) {
+      const header = worldToViewport(cam, r.x, r.y - r.height / 2);
+      const spacing = Math.max(6, cam.scale * 0.22);
+      const startX = header.x - ((reqs.length - 1) * spacing) / 2;
+      reqs.forEach((id, idx) => {
+        const sw = level.switches.find(s => s.id === id);
+        const lit = sw ? isSwitchActive(sw, state.switches, tick) : state.switches[id] !== undefined;
+        c.fillStyle = lit ? '#a7f3bd' : '#3a2c2b';
+        c.beginPath();
+        c.arc(startX + idx * spacing, header.y, Math.max(2.5, cam.scale * 0.07), 0, Math.PI * 2);
+        c.fill();
+      });
+    }
   }
   for (const r of level.checkpoints) {
     block(c, cam, { ...r, width: 0.08 }, '#acc1af', '#acc1af');
     block(c, cam, { ...r, x: r.x + 0.25, y: r.y - 0.56, width: 0.53, height: 0.32 }, '#f1a65f', '#ffd28a');
   }
   for (const r of level.movingPlatforms) drawFerry(c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
+  drawCrates(c, cam, level.crates, state);
   portal(c, cam, level.exit, open);
 }
 
@@ -249,7 +399,9 @@ function crossingReadout(tick: number, finishedTick: number | null, localPlayerI
   if (finishedTick !== null) return `Finish time ${time}`;
   if (!localPlayerId) return `${time} · ${platformer.name}`;
   const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-  const controls = touch ? 'Left pad to move · Right pad to jump' : '← → or A / D to move · Space to jump';
+  const controls = touch
+    ? 'Left pad to move · Skill 1 jump · Skill 2 drag to tether'
+    : 'A / D move · Space jump · 2 or Right-click hold/release tether';
   return `${time} · ${controls}`;
 }
 
@@ -269,11 +421,19 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
   const start = levelById(config.levelId);
   const atlas = new SpriteAtlas(new URL('./ferry-riders.atlas.png?no-inline', import.meta.url).href, manifest);
   return { id: platformer.id, version, camera: platformer.camera, worldBounds: start.worldBounds,
+    skillSlots: [
+      { name: 'Jump', color: '#9ef3ce' },
+      { name: 'Tether', color: '#f5b858', cooldownTicks: 10 },
+    ],
     feedback: {
       switch: { sound: 'sweep', haptic: 'light' },
       pickup: { sound: 'chime', haptic: 'light' },
       doubleJump: { sound: 'sweep' },
       wallJump: { sound: 'sweep', haptic: 'light' },
+      tetherCast: { sound: 'sweep' },
+      tetherLatch: { sound: 'chime', haptic: 'light' },
+      crateCatch: { sound: 'impact', haptic: 'light' },
+      crateThrow: { sound: 'sweep', haptic: 'light' },
       checkpoint: { sound: 'chime' },
       land: { sound: 'impact' },
       hazard: { sound: 'noise', haptic: 'heavy', hitStopMs: 40 },
@@ -287,9 +447,10 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       harbour(c, cam, level.sky);
       if (!snapshot || !isPlatformerState(snapshot.gameState)) return;
       const state = snapshot.gameState;
-      const open = level.switches.every(s => state.switches[s.id] !== undefined);
+      const open = areExitSwitchesActive(level, state.switches, snapshot.tick);
       const drawTick = options.visualTick ?? snapshot.tick;
       drawLevel(c, cam, level, state, drawTick, open);
+      drawTethers(c, cam, snapshot, state);
       drawRiders(c, cam, snapshot, state, level, atlas, options, drawTick);
       particles(c, cam, snapshot, drawTick);
       const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? level.goal.open : level.goal.locked;

@@ -51,7 +51,7 @@ export async function createPlatformerPredictor(config: PlatformerConfig): Promi
         if (!pending.length) {
           nextTarget = player;
         } else {
-          const rider = scene.resetPrediction(player, motor, snapshot.tick, state.switches, state.presses);
+          const rider = scene.resetPrediction(player, motor, snapshot.tick, state.switches, state.presses, state.crates);
           let tick = snapshot.tick;
           for (const input of pending) {
             scene.input(player.playerId, input, tick);
@@ -66,7 +66,16 @@ export async function createPlatformerPredictor(config: PlatformerConfig): Promi
             const start = state.switches[deck.startsWhen];
             pos.x += ferryX(deck, snapshot.tick, start) - ferryX(deck, tick, start);
           }
-          nextTarget = { ...player, x: pos.x, y: pos.y, vx: rider.player.vx, vy: rider.player.vy, facingDx: rider.player.facingDx };
+          nextTarget = {
+            ...player,
+            x: pos.x,
+            y: pos.y,
+            vx: rider.player.vx,
+            vy: rider.player.vy,
+            aimDx: rider.player.aimDx,
+            aimDy: rider.player.aimDy,
+            facingDx: rider.player.facingDx,
+          };
         }
         const largeSnap = displayed && Math.hypot(nextTarget.x - displayed.x, nextTarget.y - displayed.y) > 2.5;
         fromPose = respawned || largeSnap ? undefined : (displayed ?? toPose);

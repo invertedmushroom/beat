@@ -11,6 +11,7 @@ import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, resolveSetupWorldBounds } from '../registry';
 import { bellows } from './levels/bellows';
 import { pressworks } from './levels/pressworks';
+import { vault } from './levels/vault';
 import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
@@ -39,9 +40,25 @@ function match(restored?: EngineSnapshot, levelId = 'floodgate', game = platform
   const bodyCount = () => ({ bodies: world.bodies.len(), colliders: world.colliders.len(), joints: world.impulseJoints.len() });
   return { sim, bodyCount, add(id: string, x: number, y: number) {
     sim.addPlayer({ playerId: id, peerId: id, displayName: id, local: true, hue: 23, spawnPoint: { x, y } });
-  }, input(id: string, moveX: number, jump = false, moveY = 0) {
-    sim.submitInput(id, { sequence: ++seq, moveX, moveY, aimDx: 1, aimDy: 0, sampledAtMs: 0,
-      castSlots: [], slotPresses: jump ? [0] : [], slotReleases: [] });
+  }, input(
+    id: string,
+    moveX: number,
+    jump = false,
+    moveY = 0,
+    extra?: { aimDx?: number; aimDy?: number; slotPresses?: number[]; slotReleases?: number[] },
+  ) {
+    const slotPresses = [...(jump ? [0] : []), ...(extra?.slotPresses ?? [])];
+    sim.submitInput(id, {
+      sequence: ++seq,
+      moveX,
+      moveY,
+      aimDx: extra?.aimDx ?? 1,
+      aimDy: extra?.aimDy ?? 0,
+      sampledAtMs: 0,
+      castSlots: [],
+      slotPresses,
+      slotReleases: extra?.slotReleases ?? [],
+    });
   }, advance(n: number) {
     for (let i = 0; i < n; i++) { sim.beforePhysics?.(); world.step(queue); sim.step(drainRapierEvents(world, queue)); }
     return sim.readSnapshot();
@@ -511,4 +528,169 @@ it('applies temporary swift and feather pickups, tracks respawn cooldown, and su
   p.input('rider', 1);
   const running = p.advance(4);
   expect(running.players[0].vx).toBeGreaterThan(8.0);
+});
+
+it('tethers, carries overhead, throws, and pushes dynamic crates with checkpoint & codec parity', () => {
+  const m = match(undefined, vault.id);
+  m.add('rider', -38.5, 2.2);
+  m.advance(6);
+
+  // 1. Press slot 1 to aim (charging indicator), then release to latch onto crate-west at x = -35.
+  m.input('rider', 0, false, 0, { aimDx: 1, aimDy: 0, slotPresses: [1] });
+  const aiming = m.advance(1);
+  expect((aiming.gameState as PlatformerState).riders[0].aimingTether).toBe(true);
+  expect(aiming.players[0].charging?.slot).toBe(1);
+
+  m.input('rider', 0, false, 0, { aimDx: 1, aimDy: 0, slotReleases: [1] });
+  const latched = m.advance(1);
+  expect((latched.gameState as PlatformerState).riders[0].tether?.kind).toBe('crate');
+
+  // Reels smoothly into overhead carry.
+  const carried = until(m, s => (s.gameState as PlatformerState).riders[0].heldCrate === 'crate-west', 20);
+  const carriedState = carried.gameState as PlatformerState;
+  expect(carriedState.crates?.['crate-west']?.heldBy).toBe('rider');
+  expect(carriedState.crates?.['crate-west']?.y).toBeLessThan(carried.players[0].y - 0.9);
+
+  // Codec v4 encode/decode + checkpoint restore preserves carried crate state verbatim.
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: vault.id } };
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(carried)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  const restored = match(decoded!, vault.id);
+  expect(restored.sim.readSnapshot().gameState).toEqual(carried.gameState);
+
+  // 2. Aim forward-up and release slot 1 to lob the crate right across the courtyard.
+  m.input('rider', 0, false, 0, { aimDx: 0.92, aimDy: -0.38, slotPresses: [1], slotReleases: [1] });
+  const thrown = m.advance(2);
+  expect((thrown.gameState as PlatformerState).riders[0].heldCrate).toBeUndefined();
+  expect((thrown.gameState as PlatformerState).crates?.['crate-west']?.vx).toBeGreaterThan(6);
+  const landed = m.advance(30);
+  expect((landed.gameState as PlatformerState).crates?.['crate-west']?.x).toBeGreaterThan(-34);
+
+  // 3. Walking into a free crate pushes it horizontally.
+  const push = match(undefined, vault.id);
+  push.add('rider', -36.2, 2.2);
+  push.advance(4);
+  const xBeforePush = (push.sim.readSnapshot().gameState as PlatformerState).crates!['crate-west'].x;
+  push.input('rider', 1);
+  const afterPush = push.advance(18);
+  expect((afterPush.gameState as PlatformerState).crates!['crate-west'].x).toBeGreaterThan(xBeforePush + 0.5);
+
+  // 4. Crate positions interpolate smoothly between ticks for 144 Hz rendering.
+  const frameA = m.advance(1);
+  const frameB = m.advance(1);
+  const blended = platformerFrameSampling.interpolateState!(frameB.gameState, frameA.gameState, 0.5) as PlatformerState;
+  expect(blended.crates?.['crate-west']).toBeDefined();
+});
+
+it('requires both pressure plates to open a multi-switch gate and closes when weight is removed', () => {
+  const m = match(undefined, vault.id);
+  // Spawn rider between the pressure plates (-20, -15) and vault-gate (-9.5).
+  m.add('rider', -12.5, 2.2);
+  m.advance(4);
+  const base = m.sim.readSnapshot();
+  const baseState = base.gameState as PlatformerState;
+  const oneWeighted = match({
+    ...base,
+    gameState: {
+      ...baseState,
+      crates: {
+        ...baseState.crates!,
+        'crate-west': { x: -20, y: 2.5, vx: 0, vy: 0 },
+      },
+    },
+  }, vault.id);
+  oneWeighted.advance(4);
+  const sOne = oneWeighted.sim.readSnapshot().gameState as PlatformerState;
+  expect(sOne.switches['west-plate']).toBeDefined();
+  expect(sOne.switches['east-plate']).toBeUndefined();
+  // Walk right toward vault-gate (x = -9.5) — gate must remain closed with only 1 of 2 plates active!
+  oneWeighted.input('rider', 1);
+  oneWeighted.advance(40);
+  expect(oneWeighted.sim.readSnapshot().players[0].x).toBeLessThan(-9.7);
+
+  // Now weight BOTH plates -> vault-gate opens and rider walks straight through!
+  const bothWeighted = match({
+    ...base,
+    gameState: {
+      ...baseState,
+      crates: {
+        ...baseState.crates!,
+        'crate-west': { x: -20, y: 2.5, vx: 0, vy: 0 },
+        'crate-shelf': { x: -15, y: 2.5, vx: 0, vy: 0 },
+      },
+    },
+  }, vault.id);
+  bothWeighted.advance(4);
+  const sBoth = bothWeighted.sim.readSnapshot().gameState as PlatformerState;
+  expect(sBoth.switches['west-plate']).toBeDefined();
+  expect(sBoth.switches['east-plate']).toBeDefined();
+  bothWeighted.input('rider', 1);
+  const passed = until(bothWeighted, s => s.players[0].x > -8.5, 40);
+  expect(passed.players[0].x).toBeGreaterThan(-8.5);
+
+  // Lifting crate-west off west-plate deactivates west-plate immediately.
+  const liftBase = match(undefined, vault.id);
+  liftBase.add('rider', -22, 2.2);
+  liftBase.advance(4);
+  const liftSnap = liftBase.sim.readSnapshot();
+  const liftState = liftSnap.gameState as PlatformerState;
+  const lift = match({
+    ...liftSnap,
+    gameState: {
+      ...liftState,
+      crates: {
+        ...liftState.crates!,
+        'crate-west': { x: -20, y: 2.5, vx: 0, vy: 0 },
+      },
+    },
+  }, vault.id);
+  lift.advance(4);
+  expect((lift.sim.readSnapshot().gameState as PlatformerState).switches['west-plate']).toBeDefined();
+  lift.input('rider', 0, false, 0, { aimDx: 1, aimDy: 0, slotPresses: [1], slotReleases: [1] });
+  const lifted = until(lift, s => (s.gameState as PlatformerState).riders[0].heldCrate === 'crate-west', 20);
+  expect((lifted.gameState as PlatformerState).switches['west-plate']).toBeUndefined();
+});
+
+it('zips to grapple anchors across the chasm, expires timed switches, and respawns drowned crates', () => {
+  // 1. Grapple anchor zip across chasm-water from x = -5.6 aiming at chasm-ring (0, -0.8).
+  const m = match(undefined, vault.id);
+  m.add('rider', -5.6, 2.2);
+  m.advance(4);
+  const aimX = 5.6, aimY = -2.85;
+  const len = Math.hypot(aimX, aimY);
+  m.input('rider', 0, false, 0, { aimDx: aimX / len, aimDy: aimY / len, slotPresses: [1], slotReleases: [1] });
+  const zipped = until(m, s => s.players[0].x > -1.0, 20);
+  expect(zipped.players[0].y).toBeLessThan(0.5);
+
+  // 2. Timed surge-switch activates and then expires after durationTicks (210 ticks).
+  const t = match(undefined, vault.id);
+  t.add('rider', 19.5, -1.0);
+  t.advance(3);
+  expect((t.sim.readSnapshot().gameState as PlatformerState).switches['surge-switch']).toBeDefined();
+  // Move rider off the timed switch shelf and wait past durationTicks.
+  t.input('rider', -1);
+  t.advance(30);
+  t.input('rider', 0);
+  const expired = t.advance(215);
+  expect((expired.gameState as PlatformerState).switches['surge-switch']).toBeUndefined();
+
+  // 3. Dropping a crate into chasm-water respawns it back at its starting coordinates.
+  const base = m.sim.readSnapshot();
+  const baseState = base.gameState as PlatformerState;
+  const drowned = match({
+    ...base,
+    gameState: {
+      ...baseState,
+      crates: {
+        ...baseState.crates!,
+        'crate-chasm': { x: 0, y: 6.9, vx: 0, vy: 2 },
+      },
+    },
+  }, vault.id);
+  const recovered = drowned.advance(3);
+  const crate = (recovered.gameState as PlatformerState).crates!['crate-chasm'];
+  expect(crate.x).toBeCloseTo(11, 1);
+  expect(crate.y).toBeCloseTo(2.5, 1);
 });

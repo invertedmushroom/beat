@@ -8,15 +8,47 @@ export type Ferry = Rect & { toX: number; travelTicks: number; dockTicks: number
 export type SpringPress = Rect & { stroke: number; cycleTicks: number; impactForce: number };
 export type PickupKind = 'swift' | 'feather';
 export type PickupSpec = Rect & { kind: PickupKind; durationTicks: number; respawnTicks: number };
+export type SwitchMode = 'latch' | 'pressure' | 'timed' | 'toggle';
+export type SwitchSpec = Rect & { mode?: SwitchMode; durationTicks?: number };
+export type DoorSpec = Rect & { opensWhen: string | readonly string[] };
+export type CrateSpec = Rect & { mass?: number };
+export type AnchorSpec = Vec2 & { id: string; radius?: number };
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
-  solids: Rect[]; switches: Rect[]; doors: (Rect & { opensWhen: string })[];
+  solids: Rect[]; switches: SwitchSpec[]; doors: DoorSpec[];
   movingPlatforms: Ferry[]; checkpoints: Rect[]; hazards: Rect[]; exit: Rect;
   oneWay: Rect[]; bouncePads: Rect[]; presses: SpringPress[];
   pickups?: PickupSpec[];
+  crates?: CrateSpec[];
+  anchors?: AnchorSpec[];
   goal: { locked: string; open: string };
   sky: [zenith: string, horizon: string, glow: string];
 };
+
+export function doorRequirements(door: DoorSpec): readonly string[] {
+  return typeof door.opensWhen === 'string' ? [door.opensWhen] : door.opensWhen;
+}
+
+export function isSwitchActive(spec: SwitchSpec, switches: Readonly<Record<string, number>>, tick: number): boolean {
+  const activeAt = switches[spec.id];
+  if (activeAt === undefined) return false;
+  if (spec.mode === 'timed') {
+    const duration = spec.durationTicks ?? 150;
+    return tick - activeAt < duration;
+  }
+  return true;
+}
+
+export function isDoorOpen(door: DoorSpec, level: PlatformerLevel, switches: Readonly<Record<string, number>>, tick: number): boolean {
+  return doorRequirements(door).every(id => {
+    const spec = level.switches.find(s => s.id === id);
+    return spec ? isSwitchActive(spec, switches, tick) : switches[id] !== undefined;
+  });
+}
+
+export function areExitSwitchesActive(level: PlatformerLevel, switches: Readonly<Record<string, number>>, tick: number): boolean {
+  return level.switches.every(s => isSwitchActive(s, switches, tick));
+}
 
 function fits(rect: Rect, bounds: WorldBounds): boolean {
   const angle = rect.angle ?? 0;
@@ -31,11 +63,19 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (!level.spawns.length || ![level.worldBounds.width, level.worldBounds.height].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid level bounds or spawns');
   const ids = new Set<string>();
   const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
-    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), level.exit];
+    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
     if (!fits(rect, level.worldBounds)) throw new Error('Geometry outside level: ' + rect.id);
     ids.add(rect.id);
+  }
+  for (const anchor of level.anchors ?? []) {
+    if (!anchor.id || ids.has(anchor.id)) throw new Error('Duplicate or empty level entity ID: ' + anchor.id);
+    const radius = anchor.radius ?? 0.45;
+    if (!(radius > 0 && Number.isFinite(radius)) || !fits({ ...anchor, width: radius * 2, height: radius * 2 }, level.worldBounds)) {
+      throw new Error('Invalid grapple anchor: ' + anchor.id);
+    }
+    ids.add(anchor.id);
   }
   for (const spawn of level.spawns) {
     if (!fits({ ...spawn, width: 0.7, height: 1.4, id: 'spawn' }, level.worldBounds)) throw new Error('Spawn outside level');
@@ -44,6 +84,24 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (level.oneWay.some(ledge => (ledge.angle ?? 0) !== 0)) throw new Error('One-way ledges must be horizontal');
   validatePresses(level);
   validatePickups(level);
+  validateSwitchesAndCrates(level);
+}
+
+function validateSwitchesAndCrates(level: PlatformerLevel) {
+  for (const sw of level.switches) {
+    const mode = sw.mode ?? 'latch';
+    if (mode !== 'latch' && mode !== 'pressure' && mode !== 'timed' && mode !== 'toggle') {
+      throw new Error('Invalid switch mode: ' + sw.id);
+    }
+    if (mode === 'timed' && (!Number.isSafeInteger(sw.durationTicks) || (sw.durationTicks ?? 0) <= 0)) {
+      throw new Error('Timed switch requires positive integer durationTicks: ' + sw.id);
+    }
+  }
+  for (const crate of level.crates ?? []) {
+    if ((crate.angle ?? 0) !== 0 || (crate.mass !== undefined && !(Number.isFinite(crate.mass) && crate.mass > 0))) {
+      throw new Error('Invalid crate: ' + crate.id);
+    }
+  }
 }
 
 function validatePresses(level: PlatformerLevel) {
@@ -66,7 +124,14 @@ function validatePickups(level: PlatformerLevel) {
 
 function validateRoutes(level: PlatformerLevel): void {
   const switches = new Set(level.switches.map(s => s.id));
-  for (const ref of [...level.doors.map(d => d.opensWhen), ...level.movingPlatforms.map(p => p.startsWhen)]) {
+  for (const door of level.doors) {
+    const reqs = doorRequirements(door);
+    if (!reqs.length) throw new Error('Door missing opensWhen: ' + door.id);
+    for (const ref of reqs) {
+      if (!switches.has(ref)) throw new Error('Unknown switch: ' + ref);
+    }
+  }
+  for (const ref of level.movingPlatforms.map(p => p.startsWhen)) {
     if (!switches.has(ref)) throw new Error('Unknown switch: ' + ref);
   }
   for (const ferry of level.movingPlatforms) {

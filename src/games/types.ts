@@ -174,6 +174,12 @@ export interface GameFrameSampling {
   objectiveReset?(older: ObjectiveSnapshot, newer: ObjectiveSnapshot, elapsedTicks: number): boolean;
 }
 
+export interface GameSkillSlot {
+  readonly name: string;
+  readonly color: string;
+  readonly cooldownTicks?: number;
+}
+
 /** Client-side presentation. Load physics worlds lazily. */
 export interface GameClientModule extends GameFrameSampling {
   readonly id: string;
@@ -181,6 +187,7 @@ export interface GameClientModule extends GameFrameSampling {
   readonly camera: GameCameraSpec;
   readonly worldBounds: WorldBounds;
   readonly pickRadius?: number;
+  readonly skillSlots?: ReadonlyArray<GameSkillSlot | undefined>;
   readonly feedback?: Readonly<Record<string, FeedbackCue>>;
   render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot | undefined, options: GameRenderOptions): void;
   createClientPredictor?(): ClientPredictor | Promise<ClientPredictor>;

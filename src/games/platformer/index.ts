@@ -2,7 +2,7 @@ import { RecentPresentationEvents } from '../presentationEvents';
 import type { EngineSnapshot } from '../../engine/protocol';
 import type { GameInitContext, GameModule, GameSimulation } from '../types';
 import { platformer, singleCrossing, type PlatformerConfig } from './descriptor';
-import type { PlatformerLevel } from './levelSchema';
+import { areExitSwitchesActive, type PlatformerLevel } from './levelSchema';
 import { levelById, successor } from './levels';
 import { PlatformerWorld } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
@@ -22,7 +22,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
   const events = new RecentPresentationEvents(restored?.events);
   let switches = { ...state.switches };
   let pickups: Record<string, number> = { ...(state.pickups ?? {}) };
-  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses);
+  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses, state.crates);
   if (restored) restorePlayers(scene, restored, state);
 
   function enterLevel(next: PlatformerLevel) {
@@ -58,14 +58,15 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
       for (const cue of scene.drainCues()) {
         events.emit(tick, cue.kind, cue.x, cue.y, cue.playerId);
       }
+      const { activated } = scene.evaluateSwitches(switches, tick);
+      for (const sw of activated) {
+        events.emit(tick, 'switch', sw.x, sw.y);
+      }
       let crossed = false;
       scene.contacts(physics, (rider, { kind, rect, pickup }) => {
         switch (kind) {
           case 'switch':
-            if (switches[rect.id] !== undefined) return;
-            switches[rect.id] = tick;
-            scene.updateDoors(switches);
-            break;
+            return;
           case 'pickup':
             if (!pickup || (pickups[pickup.id] ?? 0) > tick) return;
             pickups[pickup.id] = tick + pickup.respawnTicks;
@@ -76,7 +77,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
             rider.motor.checkpoint = rect.id; break;
           case 'hazard': scene.respawn(rider, tick); break;
           case 'exit':
-            if (finishedTick !== null || !level.switches.every(s => switches[s.id] !== undefined)) return;
+            if (finishedTick !== null || !areExitSwitchesActive(level, switches, tick)) return;
             crossed = true;
             break;
         }
@@ -104,10 +105,11 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
         gameState: {
           levelId: scene.level.id,
           ...scene.pressState(),
+          ...scene.crateState(),
           ...activePickupsState(),
           switches: { ...switches },
           finishedTick,
-          riders: riders.map(r => ({ ...r.motor })),
+          riders: riders.map(r => ({ ...r.motor, ...(r.motor.tether ? { tether: { ...r.motor.tether } } : {}) })),
         } satisfies PlatformerState,
         events: events.at(tick), players: riders.map(r => structuredClone(r.player)),
         match: { elapsedTicks: tick, remainingTicks: 0, durationTicks: 0, scoreLimit: 1, finished: finishedTick !== null, teams: [] },

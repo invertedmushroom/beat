@@ -1,14 +1,21 @@
 import type RAPIER from '@dimforge/rapier2d-compat';
 import type { PlayerInput, PlayerSnapshot, PlayerSpawn } from '../../engine/protocol';
 import type { GameInitContext, GameRapierEvents } from '../types';
+import { CrateBody, readCrateStates } from './crates';
 import type { PlatformerConfig } from './descriptor';
-import { ferryX, type PickupSpec, type PlatformerLevel, type Rect } from './levelSchema';
+import { ferryX, isDoorOpen, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
 import { GuidedPress, type PressStates } from './springPress';
-import type { RiderState } from './state';
+import type { CrateStates, RiderState } from './state';
 
 type Context = Pick<GameInitContext<PlatformerConfig>, 'world' | 'rapier' | 'tickRate'>;
 export const RUN_SPEED = 6.4;
 export const SWIFT_SPEED_MULTIPLIER = 1.38;
+export const TETHER_RANGE = 6.8;
+export const THROW_SPEED = 12.2;
+export const CARRY_OFFSET_Y = 1.18;
+const PUSH_SPEED = 3.6;
+const REEL_SPEED = 24;
+const ZIP_SPEED = 14.5;
 const JUMP_SPEED = 10.2;
 const FEATHER_JUMP_MULTIPLIER = 1.14;
 const AIR_JUMP_SPEED = 9.4;
@@ -21,11 +28,18 @@ const KCC_OFFSET = 0.02;
 
 type Rider = { body: RAPIER.RigidBody; collider: RAPIER.Collider; player: PlayerSnapshot; motor: RiderState };
 type Trigger = { kind: 'switch' | 'checkpoint' | 'hazard' | 'exit' | 'pickup'; rect: Rect; pickup?: PickupSpec };
-export type MovementCue = { kind: 'doubleJump' | 'wallJump'; x: number; y: number; playerId: string };
+export type MovementCue = {
+  kind: 'doubleJump' | 'wallJump' | 'tetherCast' | 'tetherLatch' | 'crateCatch' | 'crateThrow';
+  x: number;
+  y: number;
+  playerId: string;
+};
 
 export class PlatformerWorld {
   readonly riders = new Map<string, Rider>();
+  readonly crates = new Map<string, CrateBody>();
   private readonly byCollider = new Map<number, Rider>();
+  private readonly byCrateCollider = new Map<number, CrateBody>();
   private readonly triggers = new Map<number, Trigger>();
   private readonly doors = new Map<string, RAPIER.Collider>();
   private readonly ferries = new Map<string, RAPIER.RigidBody>();
@@ -33,11 +47,19 @@ export class PlatformerWorld {
   private readonly fixedGeometry: RAPIER.Collider[] = [];
   private readonly ledgeTops = new Map<number, number>();
   private readonly pads = new Set<number>();
+  private readonly toggleOccupied = new Set<string>();
   private readonly presses: GuidedPress[];
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly pendingCues: MovementCue[] = [];
 
-  constructor(private readonly ctx: Context, readonly level: PlatformerLevel, tick: number, switches: Record<string, number>, motions?: PressStates) {
+  constructor(
+    private readonly ctx: Context,
+    readonly level: PlatformerLevel,
+    tick: number,
+    switches: Record<string, number>,
+    motions?: PressStates,
+    crateStates?: CrateStates,
+  ) {
     const { world, rapier } = ctx;
     this.controller = world.createCharacterController(KCC_OFFSET);
     this.controller.setUp({ x: 0, y: -1 });
@@ -48,7 +70,7 @@ export class PlatformerWorld {
     for (const ledge of level.oneWay) this.ledgeTops.set(this.fixed(ledge).handle, ledge.y - ledge.height / 2);
     for (const pad of level.bouncePads) this.pads.add(this.fixed(pad).handle);
     for (const door of level.doors) this.doors.set(door.id, this.fixed(door));
-    this.updateDoors(switches);
+    this.updateDoors(switches, tick);
     for (const ferry of level.movingPlatforms) {
       const body = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(ferryX(ferry, tick, switches[ferry.startsWhen]), ferry.y));
       const collider = world.createCollider(rapier.ColliderDesc.cuboid(ferry.width / 2, ferry.height / 2), body);
@@ -60,6 +82,11 @@ export class PlatformerWorld {
     for (const rect of level.hazards) this.sensor('hazard', rect);
     for (const pickup of level.pickups ?? []) this.sensor('pickup', pickup, pickup);
     this.sensor('exit', level.exit);
+    for (const spec of level.crates ?? []) {
+      const crate = new CrateBody(ctx, spec, crateStates?.[spec.id]);
+      this.crates.set(spec.id, crate);
+      this.byCrateCollider.set(crate.collider.handle, crate);
+    }
     this.presses = level.presses.map(spec => new GuidedPress(ctx, spec, tick, motions?.[spec.id]));
     // Populate Rapier's query pipeline without advancing dynamic presses before the first KCC movement.
     this.syncQueries();
@@ -75,6 +102,7 @@ export class PlatformerWorld {
   dispose() {
     for (const id of this.riders.keys()) this.remove(id);
     for (const body of this.ferries.values()) this.ctx.world.removeRigidBody(body);
+    for (const crate of this.crates.values()) crate.dispose();
     for (const press of this.presses) press.dispose();
     for (const collider of this.fixedGeometry) this.ctx.world.removeCollider(collider, false);
     this.ctx.world.removeCharacterController(this.controller);
@@ -87,6 +115,10 @@ export class PlatformerWorld {
   pressState(): { presses?: PressStates } {
     if (!this.presses.length) return {};
     return { presses: Object.fromEntries(this.presses.map(p => [p.spec.id, p.read()])) };
+  }
+
+  crateState(): { crates?: CrateStates } {
+    return readCrateStates(this.crates);
   }
 
   private fixed(rect: Rect) {
@@ -102,8 +134,10 @@ export class PlatformerWorld {
     collider.setActiveCollisionTypes(this.ctx.rapier.ActiveCollisionTypes.ALL);
     this.triggers.set(collider.handle, { kind, rect, pickup });
   }
-  updateDoors(switches: Record<string, number>) {
-    for (const door of this.level.doors) this.doors.get(door.id)!.setEnabled(switches[door.opensWhen] === undefined);
+  updateDoors(switches: Record<string, number>, tick = 0) {
+    for (const door of this.level.doors) {
+      this.doors.get(door.id)!.setEnabled(!isDoorOpen(door, this.level, switches, tick));
+    }
   }
 
   applyPickup(rider: Rider, pickup: PickupSpec, tick: number) {
@@ -116,8 +150,15 @@ export class PlatformerWorld {
     }
   }
 
-  resetPrediction(player: PlayerSnapshot, motor: RiderState, tick: number, switches: Record<string, number>, motions?: PressStates) {
-    this.updateDoors(switches);
+  resetPrediction(
+    player: PlayerSnapshot,
+    motor: RiderState,
+    tick: number,
+    switches: Record<string, number>,
+    motions?: PressStates,
+    crateStates?: CrateStates,
+  ) {
+    this.updateDoors(switches, tick);
     for (const ferry of this.level.movingPlatforms) {
       const body = this.ferries.get(ferry.id)!;
       const pos = { x: ferryX(ferry, tick, switches[ferry.startsWhen]), y: ferry.y };
@@ -127,10 +168,16 @@ export class PlatformerWorld {
     this.add({ ...player, local: true }, player, motor);
     const r = this.riders.get(player.playerId)!;
     r.player = structuredClone(player);
-    r.motor = { ...motor };
+    r.motor = cloneMotor(motor);
     r.body.setTranslation(player, true);
     r.body.setNextKinematicTranslation(player);
     if (motions) for (const press of this.presses) press.reset(tick, motions[press.spec.id]);
+    if (crateStates) {
+      for (const [id, crate] of this.crates) {
+        const state = crateStates[id];
+        if (state) crate.reset(state);
+      }
+    }
     this.syncQueries();
     return r;
   }
@@ -147,7 +194,7 @@ export class PlatformerWorld {
       role: 'player', team: 'players', hp: 1, maxHp: 1, alive: true, respawnTick: 0, lastUsedSlot: -1,
       statuses: [], resources: [], slotCooldownTicks: [], lastInputSequence: 0, anim: { clip: 'idle', startTick: 0 },
     };
-    const rider = { body, collider, player, motor: motor ? { ...motor } : { playerId: spawn.playerId,
+    const rider = { body, collider, player, motor: motor ? cloneMotor(motor) : { playerId: spawn.playerId,
       move: 0, jumpUntil: -10, lastGroundTick: -10, checkpoint: '', support: '' } };
     this.riders.set(spawn.playerId, rider);
     this.byCollider.set(collider.handle, rider);
@@ -155,6 +202,9 @@ export class PlatformerWorld {
   remove(id: string) {
     const r = this.riders.get(id);
     if (!r) return;
+    if (r.motor.heldCrate) {
+      this.crates.get(r.motor.heldCrate)?.setHeld(undefined);
+    }
     this.byCollider.delete(r.collider.handle);
     this.ctx.world.removeRigidBody(r.body);
     this.riders.delete(id);
@@ -178,9 +228,27 @@ export class PlatformerWorld {
     r.player.jumpHeld = up;
     r.motor.downHeld = down || undefined;
     r.motor.move = Math.max(-1, Math.min(1, input.moveX));
+    const aimLen = Math.hypot(input.aimDx, input.aimDy);
+    if (aimLen > 0.1) {
+      r.player.aimDx = input.aimDx / aimLen;
+      r.player.aimDy = input.aimDy / aimLen;
+    } else if (Math.abs(r.motor.move) > 0.1) {
+      r.player.aimDx = Math.sign(r.motor.move);
+      r.player.aimDy = 0;
+    }
+    if (input.slotPresses.includes(1)) {
+      r.motor.aimingTether = true;
+      r.player.charging = tetherCharge(r.player);
+    }
+    if (input.slotReleases.includes(1)) {
+      r.motor.aimingTether = undefined;
+      r.player.charging = undefined;
+      this.fireTether(r, tick);
+    }
   }
 
   advance(tick: number, switches: Record<string, number>) {
+    const dt = 1 / this.ctx.tickRate;
     for (const press of this.presses) press.advance(tick);
     const carry = new Map<string, number>();
     for (const ferry of this.level.movingPlatforms) {
@@ -189,7 +257,85 @@ export class PlatformerWorld {
       carry.set(ferry.id, x - body.translation().x);
       body.setNextKinematicTranslation({ x, y: ferry.y });
     }
-    for (const rider of this.riders.values()) this.move(rider, tick, carry.get(rider.motor.support) ?? 0);
+    const reeledCrates = new Set<string>();
+    for (const rider of this.riders.values()) {
+      if (rider.motor.tether?.kind === 'anchor') {
+        this.moveAnchorZip(rider, tick);
+      } else {
+        this.move(rider, tick, carry.get(rider.motor.support) ?? 0);
+      }
+      this.advanceTetherBeam(rider, tick, dt, reeledCrates);
+      this.syncHeldCrate(rider);
+      this.syncSkillBarState(rider, tick);
+    }
+    for (const [id, crate] of this.crates) {
+      crate.stepFree(dt, this.level.worldBounds, this.level.hazards, reeledCrates.has(id));
+    }
+  }
+
+  evaluateSwitches(switches: Record<string, number>, tick: number): { activated: SwitchSpec[]; changed: boolean } {
+    const activated: SwitchSpec[] = [];
+    let changed = false;
+    for (const sw of this.level.switches) {
+      const mode = sw.mode ?? 'latch';
+      const occupied = this.isSwitchOccupied(sw);
+      const wasActive = switches[sw.id] !== undefined;
+      if (mode === 'latch') {
+        if (occupied && !wasActive) {
+          switches[sw.id] = tick;
+          activated.push(sw);
+          changed = true;
+        }
+      } else if (mode === 'pressure') {
+        if (occupied && !wasActive) {
+          switches[sw.id] = tick;
+          activated.push(sw);
+          changed = true;
+        } else if (!occupied && wasActive) {
+          delete switches[sw.id];
+          changed = true;
+        }
+      } else if (mode === 'timed') {
+        const duration = sw.durationTicks ?? 150;
+        if (occupied) {
+          if (!wasActive) activated.push(sw);
+          switches[sw.id] = tick;
+          changed = true;
+        } else if (wasActive && tick - switches[sw.id] >= duration) {
+          delete switches[sw.id];
+          changed = true;
+        }
+      } else if (mode === 'toggle') {
+        const wasOccupied = this.toggleOccupied.has(sw.id);
+        if (occupied && !wasOccupied) {
+          this.toggleOccupied.add(sw.id);
+          if (wasActive) {
+            delete switches[sw.id];
+          } else {
+            switches[sw.id] = tick;
+            activated.push(sw);
+          }
+          changed = true;
+        } else if (!occupied && wasOccupied) {
+          this.toggleOccupied.delete(sw.id);
+        }
+      }
+    }
+    if (changed) this.updateDoors(switches, tick);
+    return { activated, changed };
+  }
+
+  private isSwitchOccupied(sw: SwitchSpec): boolean {
+    for (const rider of this.riders.values()) {
+      const pos = rider.body.translation();
+      if (Math.abs(pos.x - sw.x) <= sw.width / 2 + 0.34 && Math.abs(pos.y - sw.y) <= sw.height / 2 + CAPSULE_HALF_HEIGHT + 0.04) {
+        return true;
+      }
+    }
+    for (const crate of this.crates.values()) {
+      if (crate.overlapsRect(sw)) return true;
+    }
+    return false;
   }
 
   private move(rider: Rider, tick: number, carry: number) {
@@ -219,24 +365,25 @@ export class PlatformerWorld {
     const desiredY = deck ? Math.min(0, deckRestY - pos.y) : vy * dt;
     this.controller.computeColliderMovement(collider, { x: desiredX, y: desiredY },
       this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, other =>
-        this.canCollide(other, pos.y + CAPSULE_HALF_HEIGHT, vy, deck?.id, dropThrough));
+        this.canCollide(other, pos.y + CAPSULE_HALF_HEIGHT, vy, deck?.id, dropThrough, player.playerId, tick));
     let delta = this.controller.computedMovement();
     let computedGrounded = this.controller.computedGrounded();
     let hitSupport = this.support();
     let hitPad = this.pads.size > 0 && this.onPad();
     let hitWall = this.wallContact();
+    this.pushContactedCrates(motor.move);
     let steppedOntoQuay = false;
     if (Math.abs(stride) > 0.001 && Math.abs(delta.x - desiredX) > 0.005) {
       if (deck) {
-        const lifted = this.tryDeckStepUp(body, collider, pos, desiredX, vy, deck.id, dropThrough);
+        const lifted = this.tryDeckStepUp(body, collider, pos, desiredX, vy, deck.id, dropThrough, player.playerId, tick);
         if (lifted && Math.abs(lifted.x) > Math.abs(delta.x) + 0.005) {
           delta = lifted;
           steppedOntoQuay = true;
           hitSupport = '';
           hitPad = this.pads.size > 0 && this.onPad();
         }
-      } else if (hitWall === 0 && this.floorContact()) {
-        const unstuck = this.tryFloorSkinUnstick(body, collider, pos, desiredX, vy, dropThrough);
+      } else if (hitWall === 0 && this.floorContact() && !this.crateSideContact()) {
+        const unstuck = this.tryFloorSkinUnstick(body, collider, pos, desiredX, vy, dropThrough, player.playerId, tick);
         if (unstuck && Math.abs(unstuck.x) > Math.abs(delta.x) + 0.005) {
           delta = unstuck;
           computedGrounded = this.controller.computedGrounded();
@@ -287,8 +434,245 @@ export class PlatformerWorld {
     motor.wallJumpVx = undefined;
   }
 
-  private canCollide(other: RAPIER.Collider, feet: number, vy: number, deck: string | undefined, dropThrough: boolean) {
+  private fireTether(rider: Rider, tick: number) {
+    const { motor, player, body } = rider;
+    const pos = body.translation();
+    const dir = aimVector(player);
+    // 1. If carrying a crate overhead, release or throw it along the aimed vector.
+    if (motor.heldCrate) {
+      const crate = this.crates.get(motor.heldCrate);
+      motor.heldCrate = undefined;
+      motor.tetherCooldownUntil = tick + 8;
+      if (!crate) return;
+      const gentleDrop = Boolean(motor.downHeld) || dir.y > 0.72;
+      const desiredSpawn = gentleDrop
+        ? { x: pos.x + player.facingDx * 0.92, y: pos.y + 0.06 }
+        : { x: pos.x + dir.x * 0.52, y: pos.y - 0.88 };
+      const spawn = this.safeCrateReleasePos(pos, desiredSpawn, crate.spec.width, crate.spec.height);
+      const vel = gentleDrop
+        ? { x: player.facingDx * 2.0, y: 0.4 }
+        : { x: dir.x * THROW_SPEED + player.vx * 0.25, y: dir.y * THROW_SPEED - 2.2 };
+      crate.ignoreRider(player.playerId, tick + 6);
+      crate.setHeld(undefined, spawn, vel);
+      this.pendingCues.push({ kind: 'crateThrow', x: spawn.x, y: spawn.y, playerId: player.playerId });
+      return;
+    }
+    if ((motor.tetherCooldownUntil ?? -10) > tick) return;
+    const origin = { x: pos.x, y: pos.y - 0.15 };
+    const maxDist = this.tetherLineOfSight(origin, dir, TETHER_RANGE);
+    const target = this.pickTetherTarget(origin, dir, maxDist);
+    if (target?.kind === 'crate') {
+      motor.tether = { kind: 'crate', targetId: target.id, x: target.x, y: target.y, untilTick: tick + 14 };
+      motor.tetherCooldownUntil = tick + 10;
+      this.pendingCues.push({ kind: 'tetherLatch', x: target.x, y: target.y, playerId: player.playerId });
+    } else if (target?.kind === 'anchor') {
+      motor.tether = { kind: 'anchor', targetId: target.id, x: target.x, y: target.y, untilTick: tick + 20 };
+      motor.support = '';
+      motor.airJumpsLeft = maxAirJumps(motor, tick);
+      motor.tetherCooldownUntil = tick + 12;
+      this.pendingCues.push({ kind: 'tetherLatch', x: target.x, y: target.y, playerId: player.playerId });
+    } else {
+      const tipDist = Math.min(maxDist, 4.2);
+      const tipX = Math.max(-this.level.worldBounds.width / 2 + 0.2, Math.min(this.level.worldBounds.width / 2 - 0.2, origin.x + dir.x * tipDist));
+      const tipY = Math.max(-this.level.worldBounds.height / 2 + 0.2, Math.min(this.level.worldBounds.height / 2 - 0.2, origin.y + dir.y * tipDist));
+      motor.tether = { kind: 'miss', x: tipX, y: tipY, untilTick: tick + 5 };
+      motor.tetherCooldownUntil = tick + 8;
+      this.pendingCues.push({ kind: 'tetherCast', x: tipX, y: tipY, playerId: player.playerId });
+    }
+  }
+
+  private safeCrateReleasePos(riderPos: { x: number; y: number }, target: { x: number; y: number }, w: number, h: number) {
+    const dx = target.x - riderPos.x;
+    const dy = target.y - riderPos.y;
+    const dist = Math.hypot(dx, dy);
+    const maxX = this.level.worldBounds.width / 2 - w / 2 - 0.05;
+    const maxY = this.level.worldBounds.height / 2 - h / 2 - 0.05;
+    if (dist > 0.05) {
+      const hitDist = this.tetherLineOfSight(riderPos, { x: dx / dist, y: dy / dist }, dist + Math.max(w, h) * 0.45);
+      if (hitDist < dist + Math.max(w, h) * 0.35) {
+        return {
+          x: Math.max(-maxX, Math.min(maxX, riderPos.x)),
+          y: Math.max(-maxY, Math.min(maxY, riderPos.y - 0.95)),
+        };
+      }
+    }
+    return {
+      x: Math.max(-maxX, Math.min(maxX, target.x)),
+      y: Math.max(-maxY, Math.min(maxY, target.y)),
+    };
+  }
+
+  private tetherLineOfSight(origin: { x: number; y: number }, dir: { x: number; y: number }, range: number): number {
+    const ray = new this.ctx.rapier.Ray(origin, dir);
+    const hit = this.ctx.world.castRay(
+      ray,
+      range,
+      true,
+      this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      undefined,
+      undefined,
+      other => !this.byCollider.has(other.handle) && !this.byCrateCollider.has(other.handle) && !this.ledgeTops.has(other.handle),
+    );
+    return hit ? Math.min(range, hit.timeOfImpact) : range;
+  }
+
+  private pickTetherTarget(origin: { x: number; y: number }, dir: { x: number; y: number }, maxDist: number) {
+    let best: { kind: 'crate' | 'anchor'; id: string; x: number; y: number; score: number } | undefined;
+    for (const [id, crate] of this.crates) {
+      if (crate.heldBy) continue;
+      const p = crate.body.translation();
+      const dx = p.x - origin.x;
+      const dy = p.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.05 || dist > maxDist + 0.6) continue;
+      const along = dx * dir.x + dy * dir.y;
+      const perp = Math.abs(dx * dir.y - dy * dir.x);
+      const dot = along / dist;
+      if (along < -0.25 || (dist > 1.7 && (dot < 0.78 || perp > 1.25))) continue;
+      const score = perp * 2.2 + dist * 0.35;
+      if (!best || score < best.score) best = { kind: 'crate', id, x: p.x, y: p.y, score };
+    }
+    for (const anchor of this.level.anchors ?? []) {
+      const dx = anchor.x - origin.x;
+      const dy = anchor.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.8 || dist > maxDist + 0.5) continue;
+      const along = dx * dir.x + dy * dir.y;
+      const perp = Math.abs(dx * dir.y - dy * dir.x);
+      const dot = along / dist;
+      if (along <= 0 || dot < 0.82 || perp > 1.3) continue;
+      const score = perp * 2.2 + dist * 0.35 + 0.15;
+      if (!best || score < best.score) best = { kind: 'anchor', id: anchor.id, x: anchor.x, y: anchor.y, score };
+    }
+    return best;
+  }
+
+  private moveAnchorZip(rider: Rider, tick: number) {
+    const { motor, player, collider, body } = rider;
+    const tether = motor.tether;
+    if (!tether || tether.kind !== 'anchor') return;
+    const dt = 1 / this.ctx.tickRate;
+    const pos = body.translation();
+    // Jump-cancel out of an anchor zip for an energetic upward fling.
+    if (motor.jumpUntil >= tick) {
+      motor.jumpUntil = -10;
+      motor.tether = undefined;
+      player.vy = -9.6;
+      this.pendingCues.push({ kind: 'doubleJump', x: pos.x, y: pos.y + 0.4, playerId: player.playerId });
+      this.move(rider, tick, 0);
+      return;
+    }
+    const dx = tether.x - pos.x;
+    const dy = (tether.y + 0.35) - pos.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 0.78 || tick >= tether.untilTick) {
+      motor.tether = undefined;
+      player.vy = Math.min(player.vy, -3.5);
+      this.move(rider, tick, 0);
+      return;
+    }
+    const step = Math.min(dist, ZIP_SPEED * dt);
+    const desired = { x: (dx / dist) * step, y: (dy / dist) * step };
+    this.controller.computeColliderMovement(collider, desired,
+      this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, other =>
+        this.canCollide(other, pos.y + CAPSULE_HALF_HEIGHT, desired.y / dt, undefined, true, player.playerId, tick));
+    const delta = this.controller.computedMovement();
+    const moved = Math.hypot(delta.x, delta.y);
+    if (moved < step * 0.25) {
+      motor.tether = undefined;
+      player.vy = Math.min(0, delta.y / dt);
+    } else {
+      player.vx = delta.x / dt;
+      player.vy = delta.y / dt;
+    }
+    const nextX = Math.max(-this.level.worldBounds.width / 2 + 0.36,
+      Math.min(this.level.worldBounds.width / 2 - 0.36, pos.x + delta.x));
+    body.setNextKinematicTranslation({ x: nextX, y: pos.y + delta.y });
+    cleanExpiredTimers(motor, tick);
+    animate(player, Math.sign(dx), false, false, tick);
+  }
+
+  private advanceTetherBeam(rider: Rider, tick: number, dt: number, reeledCrates: Set<string>) {
+    const tether = rider.motor.tether;
+    if (!tether) return;
+    if (tether.kind === 'miss') {
+      if (tick >= tether.untilTick) rider.motor.tether = undefined;
+      return;
+    }
+    if (tether.kind !== 'crate' || !tether.targetId) return;
+    const crate = this.crates.get(tether.targetId);
+    if (!crate || (crate.heldBy && crate.heldBy !== rider.player.playerId)) {
+      rider.motor.tether = undefined;
+      return;
+    }
+    reeledCrates.add(tether.targetId);
+    const riderPos = rider.body.nextTranslation();
+    const targetX = riderPos.x;
+    const targetY = riderPos.y - CARRY_OFFSET_Y;
+    const arrived = crate.reelToward(targetX, targetY, REEL_SPEED, dt) || tick >= tether.untilTick;
+    if (arrived) {
+      rider.motor.heldCrate = tether.targetId;
+      rider.motor.tether = undefined;
+      crate.setHeld(rider.player.playerId, { x: targetX, y: targetY });
+      this.pendingCues.push({ kind: 'crateCatch', x: targetX, y: targetY, playerId: rider.player.playerId });
+    } else {
+      const p = crate.body.translation();
+      tether.x = p.x;
+      tether.y = p.y;
+    }
+  }
+
+  private syncHeldCrate(rider: Rider) {
+    if (!rider.motor.heldCrate) return;
+    const crate = this.crates.get(rider.motor.heldCrate);
+    if (!crate) {
+      rider.motor.heldCrate = undefined;
+      return;
+    }
+    const next = rider.body.nextTranslation();
+    crate.followCarrier(next.x, next.y - CARRY_OFFSET_Y);
+  }
+
+  private syncSkillBarState(rider: Rider, tick: number) {
+    const cd = Math.max(0, (rider.motor.tetherCooldownUntil ?? 0) - tick);
+    rider.player.slotCooldownTicks = [0, cd];
+    rider.player.charging = rider.motor.aimingTether ? tetherCharge(rider.player) : undefined;
+  }
+
+  private pushContactedCrates(moveX: number) {
+    if (Math.abs(moveX) < 0.1 || !this.crates.size) return;
+    for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
+      const hit = this.controller.computedCollision(i);
+      if (!hit?.collider) continue;
+      const crate = this.byCrateCollider.get(hit.collider.handle);
+      if (crate && Math.abs(hit.normal1.x) > 0.6 && hit.normal1.x * moveX < 0) {
+        crate.pushHorizontal(Math.sign(moveX) * PUSH_SPEED);
+      }
+    }
+  }
+
+  private crateSideContact(): boolean {
+    if (!this.crates.size) return false;
+    for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
+      const hit = this.controller.computedCollision(i);
+      if (hit?.collider && this.byCrateCollider.has(hit.collider.handle) && Math.abs(hit.normal1.x) > 0.5) return true;
+    }
+    return false;
+  }
+
+  private canCollide(
+    other: RAPIER.Collider,
+    feet: number,
+    vy: number,
+    deck: string | undefined,
+    dropThrough: boolean,
+    riderId?: string,
+    tick = 0,
+  ) {
     if (this.byCollider.has(other.handle) || (deck && this.supports.get(other.handle) === deck)) return false;
+    const crate = this.byCrateCollider.get(other.handle);
+    if (crate && (crate.heldBy || (riderId && crate.isIgnoringRider(riderId, tick)))) return false;
     const top = this.ledgeTops.get(other.handle);
     return top === undefined || (!dropThrough && vy >= 0 && feet <= top + 0.04);
   }
@@ -301,6 +685,8 @@ export class PlatformerWorld {
     vy: number,
     deckId: string,
     dropThrough: boolean,
+    riderId: string,
+    tick: number,
   ): { x: number; y: number } | undefined {
     const feetY = pos.y + CAPSULE_HALF_HEIGHT;
     const probeX = pos.x + desiredX + Math.sign(desiredX) * 0.34;
@@ -319,7 +705,7 @@ export class PlatformerWorld {
     if (bestTop === undefined) return undefined;
     const targetY = bestTop - CAPSULE_HALF_HEIGHT - KCC_OFFSET - 0.002;
     const liftY = Math.min(-0.02, targetY - pos.y - 0.01);
-    const filter = (other: RAPIER.Collider) => this.canCollide(other, feetY, vy, deckId, dropThrough);
+    const filter = (other: RAPIER.Collider) => this.canCollide(other, feetY, vy, deckId, dropThrough, riderId, tick);
     // 1. Lift straight up first so the capsule bottom clears the quay lip before sweeping horizontally.
     this.controller.computeColliderMovement(collider, { x: 0, y: liftY },
       this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, filter);
@@ -347,9 +733,11 @@ export class PlatformerWorld {
     desiredX: number,
     vy: number,
     dropThrough: boolean,
+    riderId: string,
+    tick: number,
   ): { x: number; y: number } | undefined {
     const feetY = pos.y + CAPSULE_HALF_HEIGHT;
-    const filter = (other: RAPIER.Collider) => this.canCollide(other, feetY, vy, undefined, dropThrough);
+    const filter = (other: RAPIER.Collider) => this.canCollide(other, feetY, vy, undefined, dropThrough, riderId, tick);
     this.controller.computeColliderMovement(collider, { x: 0, y: -0.02 },
       this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS, undefined, filter);
     const up = this.controller.computedMovement();
@@ -405,7 +793,7 @@ export class PlatformerWorld {
     for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
       const hit = this.controller.computedCollision(i);
       if (!hit?.collider) continue;
-      if (this.ledgeTops.has(hit.collider.handle) || this.pads.has(hit.collider.handle) || this.supports.has(hit.collider.handle)) continue;
+      if (this.ledgeTops.has(hit.collider.handle) || this.pads.has(hit.collider.handle) || this.supports.has(hit.collider.handle) || this.byCrateCollider.has(hit.collider.handle)) continue;
       if (hit.normal1.x > 0.7) return -1;
       if (hit.normal1.x < -0.7) return 1;
     }
@@ -446,18 +834,37 @@ export class PlatformerWorld {
   }
 
   respawn(r: Rider, tick: number) {
+    if (r.motor.heldCrate) {
+      this.crates.get(r.motor.heldCrate)?.respawn();
+    }
     const pad = this.level.checkpoints.find(p => p.id === r.motor.checkpoint);
     const pos = pad ?? this.level.spawns[0];
     r.body.setTranslation(pos, true);
     r.body.setNextKinematicTranslation(pos);
-    Object.assign(r.player, { vx: 0, vy: 0, respawnTick: tick, anim: { clip: 'hurt', startTick: tick } });
+    Object.assign(r.player, { vx: 0, vy: 0, respawnTick: tick, charging: undefined, anim: { clip: 'hurt', startTick: tick } });
     Object.assign(r.motor, {
       support: '', jumpUntil: -10, lastGroundTick: -10,
       airJumpsLeft: BASE_AIR_JUMPS, wallDir: undefined, wallTouchUntil: undefined,
       wallJumpLockUntil: undefined, wallJumpVx: undefined, dropThroughUntil: undefined,
       boostUntil: undefined, featherUntil: undefined,
+      aimingTether: undefined, tetherCooldownUntil: undefined, heldCrate: undefined, tether: undefined,
     });
   }
+}
+
+function cloneMotor(motor: RiderState): RiderState {
+  return { ...motor, ...(motor.tether ? { tether: { ...motor.tether } } : {}) };
+}
+
+export function aimVector(player: Pick<PlayerSnapshot, 'aimDx' | 'aimDy' | 'facingDx'>): { x: number; y: number } {
+  const len = Math.hypot(player.aimDx, player.aimDy);
+  if (len > 0.1) return { x: player.aimDx / len, y: player.aimDy / len };
+  return { x: player.facingDx < 0 ? -1 : 1, y: 0 };
+}
+
+function tetherCharge(player: Pick<PlayerSnapshot, 'aimDx' | 'aimDy' | 'facingDx'>) {
+  const dir = aimVector(player);
+  return { slot: 1, abilityId: 'tether', chargeTicks: 1, maxTicks: 1, ratio: 1, aimDx: dir.x, aimDy: dir.y };
 }
 
 export function hasSwift(motor: RiderState, tick: number): boolean {
@@ -521,6 +928,9 @@ function cleanExpiredTimers(motor: RiderState, tick: number) {
   }
   if (motor.featherUntil !== undefined && motor.featherUntil <= tick) {
     motor.featherUntil = undefined;
+  }
+  if (motor.tetherCooldownUntil !== undefined && motor.tetherCooldownUntil <= tick) {
+    motor.tetherCooldownUntil = undefined;
   }
 }
 
