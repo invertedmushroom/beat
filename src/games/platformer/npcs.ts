@@ -1,0 +1,457 @@
+import type RAPIER from '@dimforge/rapier2d-compat';
+import {
+  CONTEXT_SLOTS,
+  clearContextMap,
+  createContextMap,
+  resolveContextHeading,
+  solveInterceptLead,
+  writeDirectionalDanger,
+  writeDirectionalInterest,
+  writeStrafeInterest,
+  writeThreatCorridorDanger,
+} from '../../engine/contextSteering';
+import type { GameInitContext } from '../types';
+import { isDoorOpen, type NpcSpec, type PlatformerLevel, type Rect } from './levelSchema';
+import type { BoltState, NpcState, NpcStates } from './state';
+
+type Context = Pick<GameInitContext, 'world' | 'rapier'>;
+export type TargetPose = { id: string; x: number; y: number; vx: number; vy: number };
+export type MovingThreat = { x: number; y: number; vx: number; vy: number; radius: number };
+
+const GRAVITY = 28;
+const MAX_FALL = 16;
+export const DRONE_CHARGE_TICKS = 14;
+export const DRONE_BOLT_SPEED = 11.5;
+const DRONE_BOLT_LIFETIME = 75;
+const STUN_DURATION_TICKS = 150;
+
+export class NpcActor {
+  readonly body: RAPIER.RigidBody;
+  readonly collider: RAPIER.Collider;
+  facing: -1 | 1;
+  stunUntil: number | undefined;
+  heldBy: string | undefined;
+  chargeTicks = 0;
+  cooldownUntil = 0;
+  aimDx = -1;
+  aimDy = 0;
+  private ignoreRiderId: string | undefined;
+  private ignoreRiderUntil = -10;
+  private readonly steerMemory = new Float64Array(CONTEXT_SLOTS);
+  private readonly contextMap = createContextMap();
+
+  constructor(private readonly ctx: Context, readonly spec: NpcSpec, restored?: NpcState) {
+    const { world, rapier } = ctx;
+    const x = restored?.x ?? spec.x;
+    const y = restored?.y ?? spec.y;
+    this.facing = restored?.facing ?? -1;
+    this.stunUntil = restored?.stunUntil;
+    this.heldBy = restored?.heldBy;
+    this.chargeTicks = restored?.chargeTicks ?? 0;
+    this.cooldownUntil = restored?.cooldownUntil ?? 0;
+    this.aimDx = restored?.aimDx ?? this.facing;
+    this.aimDy = restored?.aimDy ?? 0;
+    this.body = world.createRigidBody(
+      rapier.RigidBodyDesc.dynamic()
+        .lockRotations()
+        .setCanSleep(false)
+        .setLinearDamping(spec.kind === 'drone' ? 0.5 : 0.35)
+        .setTranslation(x, y)
+        .setLinvel(restored?.vx ?? 0, restored?.vy ?? 0),
+    );
+    this.collider = world.createCollider(
+      rapier.ColliderDesc.cuboid(spec.width / 2, spec.height / 2)
+        .setFriction(0.8)
+        .setRestitution(0.08)
+        .setDensity(1.2)
+        .setActiveCollisionTypes(rapier.ActiveCollisionTypes.ALL)
+        .setActiveEvents(rapier.ActiveEvents.COLLISION_EVENTS),
+      this.body,
+    );
+    if (this.heldBy) this.collider.setEnabled(false);
+  }
+
+  isStunned(tick: number): boolean {
+    return (this.stunUntil ?? -1) > tick;
+  }
+
+  canBeTethered(tick: number): boolean {
+    if (this.heldBy) return false;
+    return this.spec.kind === 'drone' || this.isStunned(tick);
+  }
+
+  stun(tick: number, durationTicks = STUN_DURATION_TICKS, knockVx?: number, knockVy?: number) {
+    this.stunUntil = Math.max(this.stunUntil ?? 0, tick + durationTicks);
+    this.chargeTicks = 0;
+    const v = this.body.linvel();
+    this.body.setLinvel({ x: knockVx ?? v.x * 0.4, y: knockVy ?? Math.min(v.y, -2.5) }, true);
+  }
+
+  read(tick: number): NpcState {
+    const p = this.body.translation();
+    const v = this.body.linvel();
+    return {
+      x: p.x,
+      y: p.y,
+      vx: v.x,
+      vy: v.y,
+      facing: this.facing,
+      ...(this.isStunned(tick) ? { stunUntil: this.stunUntil } : {}),
+      ...(this.heldBy ? { heldBy: this.heldBy } : {}),
+      ...(this.chargeTicks > 0 ? { chargeTicks: this.chargeTicks, aimDx: this.aimDx, aimDy: this.aimDy } : {}),
+      ...(this.cooldownUntil > tick ? { cooldownUntil: this.cooldownUntil } : {}),
+    };
+  }
+
+  reset(state: NpcState) {
+    this.facing = state.facing;
+    this.stunUntil = state.stunUntil;
+    this.heldBy = state.heldBy;
+    this.chargeTicks = state.chargeTicks ?? 0;
+    this.cooldownUntil = state.cooldownUntil ?? 0;
+    this.aimDx = state.aimDx ?? state.facing;
+    this.aimDy = state.aimDy ?? 0;
+    this.ignoreRiderId = undefined;
+    this.ignoreRiderUntil = -10;
+    this.steerMemory.fill(0);
+    this.collider.setEnabled(!this.heldBy);
+    this.body.setTranslation({ x: state.x, y: state.y }, true);
+    this.body.setLinvel({ x: state.vx, y: state.vy }, true);
+  }
+
+  setHeld(playerId: string | undefined, pos?: { x: number; y: number }, vel?: { x: number; y: number }, tick = 0) {
+    this.heldBy = playerId;
+    this.chargeTicks = 0;
+    if (playerId) this.stunUntil = Math.max(this.stunUntil ?? 0, tick + STUN_DURATION_TICKS);
+    this.collider.setEnabled(!playerId);
+    if (pos) this.body.setTranslation(pos, true);
+    this.body.setLinvel(vel ?? { x: 0, y: 0 }, true);
+  }
+
+  followCarrier(x: number, y: number, tick: number) {
+    this.stunUntil = Math.max(this.stunUntil ?? 0, tick + 60);
+    this.body.setTranslation({ x, y }, true);
+    this.body.setLinvel({ x: 0, y: 0 }, true);
+  }
+
+  reelToward(targetX: number, targetY: number, speed: number, dt: number, tick: number): boolean {
+    this.collider.setEnabled(false);
+    this.chargeTicks = 0;
+    this.stunUntil = Math.max(this.stunUntil ?? 0, tick + STUN_DURATION_TICKS);
+    const pos = this.body.translation();
+    const dx = targetX - pos.x;
+    const dy = targetY - pos.y;
+    const dist = Math.hypot(dx, dy);
+    const step = speed * dt;
+    if (dist <= Math.max(0.75, step)) {
+      this.body.setTranslation({ x: targetX, y: targetY }, true);
+      this.body.setLinvel({ x: 0, y: 0 }, true);
+      return true;
+    }
+    this.body.setTranslation({ x: pos.x + (dx / dist) * step, y: pos.y + (dy / dist) * step }, true);
+    this.body.setLinvel({ x: 0, y: 0 }, true);
+    return false;
+  }
+
+  ignoreRider(riderId: string, untilTick: number) {
+    this.ignoreRiderId = riderId;
+    this.ignoreRiderUntil = untilTick;
+  }
+
+  isIgnoringRider(riderId: string, tick: number): boolean {
+    return this.ignoreRiderId === riderId && tick <= this.ignoreRiderUntil;
+  }
+
+  overlapsRect(rect: Rect): boolean {
+    if (this.heldBy || !this.collider.isEnabled()) return false;
+    const pos = this.body.translation();
+    return Math.abs(pos.x - rect.x) <= (this.spec.width + rect.width) / 2 + 0.05
+      && Math.abs(pos.y - rect.y) <= (this.spec.height + rect.height) / 2 + 0.08;
+  }
+
+  respawn() {
+    this.heldBy = undefined;
+    this.stunUntil = undefined;
+    this.chargeTicks = 0;
+    this.cooldownUntil = 0;
+    this.ignoreRiderId = undefined;
+    this.ignoreRiderUntil = -10;
+    this.steerMemory.fill(0);
+    this.collider.setEnabled(true);
+    this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, true);
+    this.body.setLinvel({ x: 0, y: 0 }, true);
+  }
+
+  step(
+    tick: number,
+    dt: number,
+    level: PlatformerLevel,
+    switches: Readonly<Record<string, number>>,
+    riders: readonly TargetPose[],
+    threats: readonly MovingThreat[],
+    isBeingReeled: boolean,
+    hasLineOfSight: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean,
+    spawnBolt: (bolt: Omit<BoltState, 'id'>) => void,
+  ) {
+    if (this.heldBy || isBeingReeled) return;
+    if (!this.collider.isEnabled()) this.collider.setEnabled(true);
+
+    const pos = this.body.translation();
+    if (pos.y > level.worldBounds.height / 2 + 0.5 || overlapsAny(pos.x, pos.y, this.spec.width, this.spec.height, level.hazards)) {
+      this.respawn();
+      return;
+    }
+
+    if (this.isStunned(tick)) {
+      const v = this.body.linvel();
+      const groundedLike = Math.abs(v.y) < 0.3;
+      const nextVx = groundedLike ? (Math.abs(v.x) < 0.08 ? 0 : v.x * 0.86) : v.x * 0.99;
+      const nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
+      this.body.setLinvel({ x: nextVx, y: nextVy }, true);
+      return;
+    }
+    this.stunUntil = undefined;
+
+    if (this.spec.kind === 'walker') {
+      this.stepWalker(tick, dt, level, switches, riders);
+    } else {
+      this.stepDrone(tick, dt, level, switches, riders, threats, hasLineOfSight, spawnBolt);
+    }
+  }
+
+  private stepWalker(
+    tick: number,
+    dt: number,
+    level: PlatformerLevel,
+    switches: Readonly<Record<string, number>>,
+    riders: readonly TargetPose[],
+  ) {
+    const pos = this.body.translation();
+    const v = this.body.linvel();
+    const aggro = this.spec.aggroRange ?? 7.5;
+    const baseSpeed = this.spec.speed ?? 2.6;
+    const target = nearestTarget(pos, riders, aggro, 2.4);
+
+    clearContextMap(this.contextMap);
+    // Interest: chase nearby rider on similar elevation, otherwise patrol around home anchor.
+    if (target) {
+      const chaseDir = Math.sign(target.x - pos.x) || this.facing;
+      writeDirectionalInterest(this.contextMap, chaseDir, 0, 1);
+    } else {
+      const offset = pos.x - this.spec.x;
+      if (this.spec.patrolRadius > 0 && Math.abs(offset) >= this.spec.patrolRadius) {
+        this.facing = offset > 0 ? -1 : 1;
+      }
+      writeDirectionalInterest(this.contextMap, this.facing, 0, 0.85);
+    }
+
+    // Cliff-drop, hazard, closed-door, and wall Danger Masking (D = 1.0 prevents walking off ledges).
+    for (const dir of [-1, 1] as const) {
+      const probeX = pos.x + dir * (this.spec.width / 2 + 0.38);
+      const feetY = pos.y + this.spec.height / 2;
+      const safeFloor = hasFloorAt(level, probeX, feetY);
+      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45);
+      const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
+      const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
+      if (!safeFloor || blocked || hazardAhead || outOfBounds) {
+        writeDirectionalDanger(this.contextMap, dir, 0, 1, 0.05);
+      }
+    }
+
+    const heading = resolveContextHeading(this.contextMap, this.steerMemory, { hysteresis: 0.72, dangerThreshold: 0.7 });
+    let vx = 0;
+    if (heading && Math.abs(heading.x) > 0.25) {
+      const chosenDir: -1 | 1 = heading.x < 0 ? -1 : 1;
+      this.facing = chosenDir;
+      vx = chosenDir * (target ? baseSpeed * 1.28 : baseSpeed);
+    }
+    const nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
+    this.body.setLinvel({ x: vx, y: nextVy }, true);
+  }
+
+  private stepDrone(
+    tick: number,
+    dt: number,
+    level: PlatformerLevel,
+    switches: Readonly<Record<string, number>>,
+    riders: readonly TargetPose[],
+    threats: readonly MovingThreat[],
+    hasLineOfSight: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean,
+    spawnBolt: (bolt: Omit<BoltState, 'id'>) => void,
+  ) {
+    const pos = this.body.translation();
+    const aggro = this.spec.aggroRange ?? 13;
+    const speed = this.spec.speed ?? 3.6;
+    const fireCooldown = this.spec.fireCooldownTicks ?? 84;
+    const target = nearestTarget(pos, riders, aggro);
+
+    clearContextMap(this.contextMap);
+    if (target) {
+      const dx = target.x - pos.x;
+      const dy = (target.y - 2.0) - pos.y;
+      const dist = Math.hypot(dx, dy);
+      this.facing = dx < 0 ? -1 : 1;
+      if (dist > 6.2) {
+        writeDirectionalInterest(this.contextMap, dx, dy, 0.95);
+      } else if (dist < 3.4) {
+        writeDirectionalInterest(this.contextMap, -dx, -dy, 1);
+      } else {
+        const orbitSign: -1 | 1 = Math.floor(tick / 60) % 2 === 0 ? 1 : -1;
+        writeStrafeInterest(this.contextMap, dx, dy, 0.65, orbitSign);
+        writeDirectionalInterest(this.contextMap, 0, dy, 0.35);
+      }
+      // Pull gently back toward patrol zone so drones don't abandon their sector indefinitely.
+      const homeDx = this.spec.x - pos.x;
+      const homeDy = this.spec.y - pos.y;
+      const homeDist = Math.hypot(homeDx, homeDy);
+      if (homeDist > Math.max(4, this.spec.patrolRadius * 1.4)) {
+        writeDirectionalInterest(this.contextMap, homeDx, homeDy, 0.75);
+      }
+    } else {
+      const patrolX = this.spec.x + Math.sin(tick * 0.045) * this.spec.patrolRadius;
+      const patrolY = this.spec.y + Math.cos(tick * 0.09) * 0.55;
+      const dx = patrolX - pos.x;
+      const dy = patrolY - pos.y;
+      if (Math.abs(dx) > 0.1) this.facing = dx < 0 ? -1 : 1;
+      writeDirectionalInterest(this.contextMap, dx, dy, 0.8);
+    }
+
+    // World bounds, solid geometry, closed doors, and hazards -> Danger Map.
+    const halfW = level.worldBounds.width / 2 - 1.2;
+    const halfH = level.worldBounds.height / 2 - 1.2;
+    const wallMargin = 1.8;
+    if (halfW - pos.x < wallMargin) writeDirectionalDanger(this.contextMap, 1, 0, Math.min(1, (wallMargin - (halfW - pos.x)) / wallMargin));
+    if (pos.x + halfW < wallMargin) writeDirectionalDanger(this.contextMap, -1, 0, Math.min(1, (wallMargin - (pos.x + halfW)) / wallMargin));
+    if (halfH - pos.y < wallMargin) writeDirectionalDanger(this.contextMap, 0, 1, Math.min(1, (wallMargin - (halfH - pos.y)) / wallMargin));
+    if (pos.y + halfH < wallMargin) writeDirectionalDanger(this.contextMap, 0, -1, Math.min(1, (wallMargin - (pos.y + halfH)) / wallMargin));
+
+    const obstacleMargin = Math.max(this.spec.width, this.spec.height) / 2 + 1.15;
+    for (const solid of level.solids) {
+      writeRectDanger(this.contextMap, pos, solid, obstacleMargin);
+    }
+    for (const door of level.doors) {
+      if (!isDoorOpen(door, level, switches, tick)) {
+        writeRectDanger(this.contextMap, pos, door, obstacleMargin);
+      }
+    }
+    for (const hazard of level.hazards) {
+      writeRectDanger(this.contextMap, pos, hazard, 2.2);
+    }
+    // Dodge incoming thrown crates or thrown stunned NPCs!
+    for (const threat of threats) {
+      writeThreatCorridorDanger(
+        this.contextMap,
+        pos,
+        threat,
+        { x: threat.vx, y: threat.vy },
+        threat.radius + Math.max(this.spec.width, this.spec.height) / 2 + 0.9,
+        0.75,
+      );
+    }
+
+    const heading = resolveContextHeading(this.contextMap, this.steerMemory, { hysteresis: 0.65, dangerThreshold: 0.7 });
+    const desiredVx = heading ? heading.x * speed : 0;
+    const desiredVy = heading ? heading.y * speed : 0;
+    const cur = this.body.linvel();
+    const blend = Math.min(1, dt * 8);
+    this.body.setLinvel({
+      x: cur.x + (desiredVx - cur.x) * blend,
+      y: cur.y + (desiredVy - cur.y) * blend,
+    }, true);
+
+    // Telegraphed quadratic-lead bolt firing.
+    if (target && tick >= this.cooldownUntil && hasLineOfSight(pos, target)) {
+      const lead = solveInterceptLead(pos, target, { x: target.vx, y: target.vy }, DRONE_BOLT_SPEED, 1.35);
+      if (lead) {
+        this.aimDx = lead.x;
+        this.aimDy = lead.y;
+        this.facing = lead.x < 0 ? -1 : 1;
+        this.chargeTicks++;
+        if (this.chargeTicks >= DRONE_CHARGE_TICKS) {
+          this.chargeTicks = 0;
+          this.cooldownUntil = tick + fireCooldown;
+          spawnBolt({
+            x: pos.x + this.aimDx * 0.55,
+            y: pos.y + this.aimDy * 0.55,
+            vx: this.aimDx * DRONE_BOLT_SPEED,
+            vy: this.aimDy * DRONE_BOLT_SPEED,
+            expiresAt: tick + DRONE_BOLT_LIFETIME,
+          });
+        }
+      }
+    } else if (this.chargeTicks > 0) {
+      this.chargeTicks = Math.max(0, this.chargeTicks - 2);
+    }
+  }
+
+  dispose() {
+    this.ctx.world.removeRigidBody(this.body);
+  }
+}
+
+export function readNpcStates(npcs: ReadonlyMap<string, NpcActor>, tick: number): { npcs?: NpcStates } {
+  if (!npcs.size) return {};
+  return { npcs: Object.fromEntries([...npcs.entries()].map(([id, npc]) => [id, npc.read(tick)])) };
+}
+
+function nearestTarget(pos: { x: number; y: number }, riders: readonly TargetPose[], maxRange: number, maxDy?: number): TargetPose | undefined {
+  let best: { rider: TargetPose; distSq: number } | undefined;
+  const maxRangeSq = maxRange * maxRange;
+  for (const rider of riders) {
+    const dx = rider.x - pos.x;
+    const dy = rider.y - pos.y;
+    if (maxDy !== undefined && Math.abs(dy) > maxDy) continue;
+    const distSq = dx * dx + dy * dy;
+    if (distSq > maxRangeSq) continue;
+    if (!best || distSq < best.distSq || (distSq === best.distSq && rider.id < best.rider.id)) {
+      best = { rider, distSq };
+    }
+  }
+  return best?.rider;
+}
+
+function hasFloorAt(level: PlatformerLevel, x: number, feetY: number): boolean {
+  const check = (rect: Rect) => {
+    if ((rect.angle ?? 0) !== 0) return false;
+    const top = rect.y - rect.height / 2;
+    return x >= rect.x - rect.width / 2 + 0.05 && x <= rect.x + rect.width / 2 - 0.05 && Math.abs(feetY - top) <= 0.32;
+  };
+  return level.solids.some(check) || level.oneWay.some(check);
+}
+
+function isHorizontallyBlocked(
+  level: PlatformerLevel,
+  switches: Readonly<Record<string, number>>,
+  tick: number,
+  x: number,
+  y: number,
+  halfH: number,
+): boolean {
+  const hits = (rect: Rect) =>
+    Math.abs(x - rect.x) <= rect.width / 2 + 0.12 && Math.abs(y - rect.y) <= rect.height / 2 + halfH - 0.08;
+  for (const solid of level.solids) {
+    if ((solid.angle ?? 0) === 0 && hits(solid) && solid.y - solid.height / 2 < y + halfH - 0.25) return true;
+  }
+  for (const door of level.doors) {
+    if (!isDoorOpen(door, level, switches, tick) && hits(door)) return true;
+  }
+  return false;
+}
+
+function writeRectDanger(map: ReturnType<typeof createContextMap>, pos: { x: number; y: number }, rect: Rect, margin: number) {
+  const clampedX = Math.max(rect.x - rect.width / 2, Math.min(rect.x + rect.width / 2, pos.x));
+  const clampedY = Math.max(rect.y - rect.height / 2, Math.min(rect.y + rect.height / 2, pos.y));
+  const dx = clampedX - pos.x;
+  const dy = clampedY - pos.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < margin) {
+    const dirX = dist > 1e-4 ? dx : rect.x - pos.x;
+    const dirY = dist > 1e-4 ? dy : rect.y - pos.y;
+    const severity = Math.min(1, Math.max(0.25, 1 - dist / margin) * 1.15);
+    writeDirectionalDanger(map, dirX, dirY, severity, 0.22);
+  }
+}
+
+function overlapsAny(x: number, y: number, w: number, h: number, rects: readonly Rect[]): boolean {
+  return rects.some(r => Math.abs(x - r.x) < (w + r.width) / 2 && Math.abs(y - r.y) < (h + r.height) / 2);
+}

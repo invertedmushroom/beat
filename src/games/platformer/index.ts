@@ -22,7 +22,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
   const events = new RecentPresentationEvents(restored?.events);
   let switches = { ...state.switches };
   let pickups: Record<string, number> = { ...(state.pickups ?? {}) };
-  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses, state.crates);
+  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses, state.crates, state.npcs, state.bolts);
   if (restored) restorePlayers(scene, restored, state);
 
   function enterLevel(next: PlatformerLevel) {
@@ -55,6 +55,11 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     step(physics) {
       tick++;
       const level = scene.level;
+      for (const rider of scene.resolveNpcAndBoltInteractions(tick)) {
+        const p = rider.body.translation();
+        scene.respawn(rider, tick);
+        events.emit(tick, 'hazard', p.x, p.y, rider.player.playerId);
+      }
       for (const cue of scene.drainCues()) {
         events.emit(tick, cue.kind, cue.x, cue.y, cue.playerId);
       }
@@ -106,6 +111,8 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
           levelId: scene.level.id,
           ...scene.pressState(),
           ...scene.crateState(),
+          ...scene.npcState(tick),
+          ...scene.boltState(),
           ...activePickupsState(),
           switches: { ...switches },
           finishedTick,

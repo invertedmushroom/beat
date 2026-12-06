@@ -13,10 +13,12 @@ import {
   isSwitchActive,
   type AnchorSpec,
   type CrateSpec,
+  type NpcSpec,
   type PickupSpec,
   type PlatformerLevel,
   type Rect,
 } from './levelSchema';
+import { DRONE_CHARGE_TICKS } from './npcs';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
@@ -223,6 +225,87 @@ function drawCrates(c: Ctx, cam: CameraState, specs: readonly CrateSpec[] | unde
   }
 }
 
+function drawNpcsAndBolts(c: Ctx, cam: CameraState, specs: readonly NpcSpec[] | undefined, state: PlatformerState, tick: number) {
+  if (specs?.length && state.npcs) {
+    for (const spec of specs) {
+      const live = state.npcs[spec.id];
+      if (!live) continue;
+      const p = worldToViewport(cam, live.x, live.y);
+      const w = spec.width * cam.scale;
+      const h = spec.height * cam.scale;
+      const stunned = (live.stunUntil ?? -1) > tick;
+      c.save();
+      c.translate(p.x, p.y);
+      if (spec.kind === 'walker') {
+        // Armored clockwork beetle: crimson shell when active, muted brass shell with daze stars when stunned.
+        c.fillStyle = stunned ? '#8c765a' : '#b8423a';
+        c.beginPath();
+        c.roundRect(-w / 2, -h / 2, w, h * 0.82, Math.max(4, cam.scale * 0.24));
+        c.fill();
+        c.strokeStyle = stunned ? '#ffe599' : '#ffb88c';
+        c.lineWidth = Math.max(1.5, cam.scale * 0.065);
+        c.stroke();
+        if (!stunned) {
+          c.fillStyle = '#ffe58f';
+          c.beginPath();
+          c.arc(live.facing * w * 0.26, -h * 0.08, Math.max(2.5, cam.scale * 0.09), 0, Math.PI * 2);
+          c.fill();
+        }
+      } else {
+        // Hover Sentinel drone: bronze chassis + glowing eye + pulsing telegraph beam while charging a lead shot.
+        if (!stunned && (live.chargeTicks ?? 0) > 0 && live.aimDx !== undefined && live.aimDy !== undefined) {
+          const chargeRatio = Math.min(1, (live.chargeTicks ?? 0) / DRONE_CHARGE_TICKS);
+          const end = worldToViewport(cam, live.x + live.aimDx * 8.5, live.y + live.aimDy * 8.5);
+          c.save();
+          c.translate(-p.x, -p.y);
+          c.strokeStyle = `rgba(255, 96, 96, ${(0.35 + 0.55 * chargeRatio).toFixed(2)})`;
+          c.lineWidth = Math.max(1.5, cam.scale * (0.04 + 0.06 * chargeRatio));
+          c.setLineDash([5, 4]);
+          c.beginPath();
+          c.moveTo(p.x, p.y);
+          c.lineTo(end.x, end.y);
+          c.stroke();
+          c.restore();
+        }
+        c.fillStyle = stunned ? '#6b6f78' : '#3a4a5e';
+        c.strokeStyle = stunned ? '#ffe599' : '#ff7b6b';
+        c.lineWidth = Math.max(1.5, cam.scale * 0.075);
+        c.beginPath();
+        c.ellipse(0, 0, w * 0.5, h * 0.44, 0, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+        c.fillStyle = stunned ? '#cbd5e1' : '#ff5e5b';
+        c.beginPath();
+        c.arc(live.facing * w * 0.16, 0, Math.max(2.5, cam.scale * 0.11), 0, Math.PI * 2);
+        c.fill();
+      }
+      if (stunned) {
+        c.fillStyle = '#ffe58f';
+        for (let i = 0; i < 3; i++) {
+          const a = tick * 0.22 + (i * Math.PI * 2) / 3;
+          c.beginPath();
+          c.arc(Math.cos(a) * w * 0.36, -h * 0.62 + Math.sin(a) * h * 0.12, Math.max(2, cam.scale * 0.065), 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+      c.restore();
+    }
+  }
+  for (const bolt of state.bolts ?? []) {
+    const p = worldToViewport(cam, bolt.x, bolt.y);
+    c.save();
+    c.fillStyle = '#ff6b5b';
+    c.beginPath();
+    c.arc(p.x, p.y, Math.max(3.5, cam.scale * 0.2), 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#fff3c4';
+    c.beginPath();
+    c.arc(p.x, p.y, Math.max(2, cam.scale * 0.1), 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+}
+
 function drawTethers(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, state: PlatformerState) {
   for (const p of snapshot.players) {
     const motor = state.riders.find(r => r.playerId === p.playerId);
@@ -245,7 +328,7 @@ function drawTethers(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, state: 
     } else if (motor.aimingTether) {
       const dir = aimVector(p);
       c.save();
-      if (motor.heldCrate) {
+      if (motor.heldCrate || motor.heldNpc) {
         const gentleDrop = Boolean(motor.downHeld) || dir.y > 0.72;
         if (gentleDrop) {
           const drop = worldToViewport(cam, p.x + p.facingDx * 0.92, p.y + 0.15);
@@ -337,6 +420,7 @@ function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: Plat
   }
   for (const r of level.movingPlatforms) drawFerry(c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
   drawCrates(c, cam, level.crates, state);
+  drawNpcsAndBolts(c, cam, level.npcs, state, tick);
   portal(c, cam, level.exit, open);
 }
 
@@ -434,6 +518,8 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       tetherLatch: { sound: 'chime', haptic: 'light' },
       crateCatch: { sound: 'impact', haptic: 'light' },
       crateThrow: { sound: 'sweep', haptic: 'light' },
+      npcStun: { sound: 'impact', haptic: 'light', hitStopMs: 28 },
+      boltFire: { sound: 'sweep' },
       checkpoint: { sound: 'chime' },
       land: { sound: 'impact' },
       hazard: { sound: 'noise', haptic: 'heavy', hitStopMs: 40 },

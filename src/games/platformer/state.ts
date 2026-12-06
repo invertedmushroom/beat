@@ -5,8 +5,30 @@ import type { EngineSnapshot } from '../../engine/protocol';
 
 export type CrateState = { x: number; y: number; vx: number; vy: number; heldBy?: string };
 export type CrateStates = Record<string, CrateState>;
+export type NpcState = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: -1 | 1;
+  stunUntil?: number;
+  heldBy?: string;
+  chargeTicks?: number;
+  cooldownUntil?: number;
+  aimDx?: number;
+  aimDy?: number;
+};
+export type NpcStates = Record<string, NpcState>;
+export type BoltState = {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  expiresAt: number;
+};
 export type TetherState = {
-  kind: 'crate' | 'anchor' | 'miss';
+  kind: 'crate' | 'npc' | 'anchor' | 'miss';
   targetId?: string;
   x: number;
   y: number;
@@ -28,11 +50,14 @@ export type RiderState = {
   aimingTether?: boolean;
   tetherCooldownUntil?: number;
   heldCrate?: string;
+  heldNpc?: string;
   tether?: TetherState;
 };
 export type PlatformerState = {
   presses?: PressStates;
   crates?: CrateStates;
+  npcs?: NpcStates;
+  bolts?: BoltState[];
   pickups?: Record<string, number>;
   levelId: string; switches: Record<string, number>; riders: RiderState[]; finishedTick: number | null;
 };
@@ -49,11 +74,12 @@ function optTick(n: unknown): boolean {
 function validTether(raw: unknown, level: PlatformerLevel): boolean {
   if (raw === undefined) return true;
   if (!record(raw)) return false;
-  if (raw.kind !== 'crate' && raw.kind !== 'anchor' && raw.kind !== 'miss') return false;
+  if (raw.kind !== 'crate' && raw.kind !== 'npc' && raw.kind !== 'anchor' && raw.kind !== 'miss') return false;
   if (typeof raw.x !== 'number' || !Number.isFinite(raw.x) || Math.abs(raw.x) > level.worldBounds.width / 2) return false;
   if (typeof raw.y !== 'number' || !Number.isFinite(raw.y) || Math.abs(raw.y) > level.worldBounds.height / 2) return false;
   if (!tick(raw.untilTick) || raw.untilTick < 0) return false;
   if (raw.kind === 'crate') return typeof raw.targetId === 'string' && (level.crates ?? []).some(c => c.id === raw.targetId);
+  if (raw.kind === 'npc') return typeof raw.targetId === 'string' && (level.npcs ?? []).some(n => n.id === raw.targetId);
   if (raw.kind === 'anchor') return typeof raw.targetId === 'string' && (level.anchors ?? []).some(a => a.id === raw.targetId);
   return raw.targetId === undefined;
 }
@@ -72,6 +98,7 @@ function isRider(raw: unknown, level: PlatformerLevel): boolean {
     && (raw.aimingTether === undefined || typeof raw.aimingTether === 'boolean')
     && optTick(raw.tetherCooldownUntil)
     && (raw.heldCrate === undefined || (typeof raw.heldCrate === 'string' && (level.crates ?? []).some(c => c.id === raw.heldCrate)))
+    && (raw.heldNpc === undefined || (typeof raw.heldNpc === 'string' && (level.npcs ?? []).some(n => n.id === raw.heldNpc)))
     && validTether(raw.tether, level);
   return validOptional && Math.abs(raw.move) <= 1 && tick(raw.lastGroundTick) && tick(raw.jumpUntil)
     && (raw.support === '' || level.movingPlatforms.some(p => p.id === raw.support))
@@ -107,6 +134,37 @@ function validPickups(raw: unknown, level: PlatformerLevel) {
   const specs = level.pickups ?? [];
   return Object.entries(raw).every(([id, n]) => specs.some(p => p.id === id) && tick(n) && n >= 0);
 }
+function validNpcs(raw: unknown, level: PlatformerLevel) {
+  const npcs = level.npcs ?? [];
+  if (raw === undefined) return npcs.length === 0;
+  if (!record(raw) || Object.keys(raw).length !== npcs.length) return false;
+  return npcs.every(spec => {
+    const n = raw[spec.id];
+    return record(n)
+      && typeof n.x === 'number' && Number.isFinite(n.x) && Math.abs(n.x) <= level.worldBounds.width / 2 + 1
+      && typeof n.y === 'number' && Number.isFinite(n.y) && Math.abs(n.y) <= level.worldBounds.height / 2 + 1
+      && typeof n.vx === 'number' && Number.isFinite(n.vx)
+      && typeof n.vy === 'number' && Number.isFinite(n.vy)
+      && (n.facing === -1 || n.facing === 1)
+      && optTick(n.stunUntil)
+      && (n.heldBy === undefined || typeof n.heldBy === 'string')
+      && (n.chargeTicks === undefined || (typeof n.chargeTicks === 'number' && Number.isSafeInteger(n.chargeTicks) && n.chargeTicks >= 0 && n.chargeTicks <= 60))
+      && optTick(n.cooldownUntil)
+      && (n.aimDx === undefined || (typeof n.aimDx === 'number' && Number.isFinite(n.aimDx)))
+      && (n.aimDy === undefined || (typeof n.aimDy === 'number' && Number.isFinite(n.aimDy)));
+  });
+}
+function validBolts(raw: unknown, level: PlatformerLevel) {
+  if (raw === undefined) return true;
+  if (!Array.isArray(raw) || raw.length > 24) return false;
+  return raw.every(b => record(b)
+    && typeof b.id === 'number' && Number.isSafeInteger(b.id) && b.id >= 0
+    && typeof b.x === 'number' && Number.isFinite(b.x) && Math.abs(b.x) <= level.worldBounds.width / 2 + 1
+    && typeof b.y === 'number' && Number.isFinite(b.y) && Math.abs(b.y) <= level.worldBounds.height / 2 + 1
+    && typeof b.vx === 'number' && Number.isFinite(b.vx)
+    && typeof b.vy === 'number' && Number.isFinite(b.vy)
+    && tick(b.expiresAt) && b.expiresAt >= 0);
+}
 function validFinish(t: unknown) {
   return t === null || (tick(t) && t >= 0);
 }
@@ -115,7 +173,12 @@ export function isPlatformerState(raw: unknown): raw is PlatformerState {
   if (!record(raw) || !record(raw.switches)) return false;
   const level = findLevel(raw.levelId);
   if (!level || !Array.isArray(raw.riders) || raw.riders.length > 2 || !raw.riders.every(r => isRider(r, level))) return false;
-  return validPresses(raw.presses, level) && validCrates(raw.crates, level) && validPickups(raw.pickups, level) && validFinish(raw.finishedTick)
+  return validPresses(raw.presses, level)
+    && validCrates(raw.crates, level)
+    && validNpcs(raw.npcs, level)
+    && validBolts(raw.bolts, level)
+    && validPickups(raw.pickups, level)
+    && validFinish(raw.finishedTick)
     && Object.entries(raw.switches).every(([id, n]) => level.switches.some(s => s.id === id) && tick(n) && n >= 0);
 }
 

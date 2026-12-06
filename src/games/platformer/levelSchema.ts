@@ -13,6 +13,14 @@ export type SwitchSpec = Rect & { mode?: SwitchMode; durationTicks?: number };
 export type DoorSpec = Rect & { opensWhen: string | readonly string[] };
 export type CrateSpec = Rect & { mass?: number };
 export type AnchorSpec = Vec2 & { id: string; radius?: number };
+export type NpcKind = 'walker' | 'drone';
+export type NpcSpec = Rect & {
+  kind: NpcKind;
+  patrolRadius: number;
+  aggroRange?: number;
+  speed?: number;
+  fireCooldownTicks?: number;
+};
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
   solids: Rect[]; switches: SwitchSpec[]; doors: DoorSpec[];
@@ -21,6 +29,7 @@ export type PlatformerLevel = {
   pickups?: PickupSpec[];
   crates?: CrateSpec[];
   anchors?: AnchorSpec[];
+  npcs?: NpcSpec[];
   goal: { locked: string; open: string };
   sky: [zenith: string, horizon: string, glow: string];
 };
@@ -63,7 +72,7 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (!level.spawns.length || ![level.worldBounds.width, level.worldBounds.height].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid level bounds or spawns');
   const ids = new Set<string>();
   const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
-    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), level.exit];
+    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), ...(level.npcs ?? []), level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
     if (!fits(rect, level.worldBounds)) throw new Error('Geometry outside level: ' + rect.id);
@@ -100,6 +109,16 @@ function validateSwitchesAndCrates(level: PlatformerLevel) {
   for (const crate of level.crates ?? []) {
     if ((crate.angle ?? 0) !== 0 || (crate.mass !== undefined && !(Number.isFinite(crate.mass) && crate.mass > 0))) {
       throw new Error('Invalid crate: ' + crate.id);
+    }
+  }
+  for (const npc of level.npcs ?? []) {
+    if ((npc.kind !== 'walker' && npc.kind !== 'drone')
+      || (npc.angle ?? 0) !== 0
+      || !(Number.isFinite(npc.patrolRadius) && npc.patrolRadius >= 0)
+      || (npc.aggroRange !== undefined && !(Number.isFinite(npc.aggroRange) && npc.aggroRange >= 0))
+      || (npc.speed !== undefined && !(Number.isFinite(npc.speed) && npc.speed > 0))
+      || (npc.fireCooldownTicks !== undefined && (!Number.isSafeInteger(npc.fireCooldownTicks) || npc.fireCooldownTicks <= 0))) {
+      throw new Error('Invalid NPC: ' + npc.id);
     }
   }
 }

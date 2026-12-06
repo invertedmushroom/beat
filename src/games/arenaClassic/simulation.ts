@@ -1,6 +1,17 @@
 import { RecentPresentationEvents } from '../presentationEvents';
 import { arenaWalls } from './arenaWalls';
 import RAPIER from '@dimforge/rapier2d-compat';
+import {
+  CONTEXT_SLOTS,
+  clearContextMap,
+  createContextMap,
+  resolveContextHeading,
+  solveInterceptLead,
+  writeDirectionalDanger,
+  writeDirectionalInterest,
+  writeStrafeInterest,
+  writeThreatCorridorDanger,
+} from '../../engine/contextSteering';
 import { meleesFromSnapshot, projectilesFromSnapshot } from '../../engine/combatCheckpoint';
 import { canStartCharge, chargeRatio, scaleAbilityForCharge } from '../../engine/charge';
 import { spawnPointForIndex } from '../../engine/defaultRules';
@@ -203,6 +214,7 @@ type RuntimeNpcState = {
   config: RuntimeNpcConfig;
   targetId?: string;
   wanderSeed: number;
+  steerMemory: Float64Array;
   lastNoTargetTraceTick: number;
   lastMoveTraceTick: number;
   lastBlockedTraceTickBySlot: Map<number, number>;
@@ -285,6 +297,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
   let aiTraces: AiTraceSnapshot[] = [];
   let processingMechanics = false;
   const poseHistory = new PoseHistoryBuffer();
+  const npcContextMap = createContextMap();
 
   world.gravity = { x: 0, y: ruleset.player.movement.mode === 'platform' ? ruleset.player.movement.platform.gravity : 0 };
   addArenaWalls(ruleset);
@@ -822,6 +835,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
               team,
             },
             wanderSeed: stableSeed(spawn.playerId),
+            steerMemory: new Float64Array(CONTEXT_SLOTS),
             lastNoTargetTraceTick: -9999,
             lastMoveTraceTick: -9999,
             lastBlockedTraceTickBySlot: new Map(),
@@ -1030,7 +1044,7 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
           reason: 'no enemy in aggro range',
         });
       }
-      const wander = behavior.mode === 'wander' ? npcWanderMove(player) : undefined;
+      const wander = behavior.mode === 'wander' ? steerArenaNpc(player, undefined, 0, undefined) : undefined;
       if (wander) {
         baseInput.moveX = wander.x;
         baseInput.moveY = wander.y;
@@ -1047,8 +1061,13 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
     const dx = targetPos.x - origin.x;
     const dy = targetPos.y - origin.y;
     const distance = Math.hypot(dx, dy);
-    const aim = normalized(dx, dy) ?? player.facing;
-    const move = npcMoveForBehavior(player, target, distance, aim);
+    const directAim = normalized(dx, dy) ?? player.facing;
+    const cast = chooseNpcCast(player, target, distance);
+    const leadAim = cast?.ability.shape === 'projectile'
+      ? solveInterceptLead(origin, targetPos, target.body.linvel(), cast.ability.speed)
+      : undefined;
+    const aim = leadAim ?? directAim;
+    const move = steerArenaNpc(player, target, distance, directAim);
     baseInput.aimDx = aim.x;
     baseInput.aimDy = aim.y;
     if (move) {
@@ -1057,7 +1076,6 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
       traceNpcMove(player, target, behavior.mode);
     }
 
-    const cast = chooseNpcCast(player, target, distance);
     if (cast) {
       if (cast.ability.charge) {
         if (!player.charging) {
@@ -1110,27 +1128,113 @@ export function createArenaSimulation(ctx: GameInitContext<Ruleset>, checkpoint?
     return best?.player;
   }
 
-  function npcMoveForBehavior(player: RuntimePlayer, target: RuntimePlayer, distance: number, aim: Vec2): Vec2 | undefined {
-    const behavior = player.npc?.config.behavior;
-    if (!behavior) {
+  function steerArenaNpc(
+    player: RuntimePlayer,
+    target: RuntimePlayer | undefined,
+    distance: number,
+    directAim: Vec2 | undefined,
+  ): Vec2 | undefined {
+    const npc = player.npc;
+    if (!npc || !ruleset) {
       return undefined;
     }
-    if (behavior.mode === 'seek') {
-      return distance > Math.max(0.5, behavior.preferredRange * 0.8) ? aim : undefined;
+    const behavior = npc.config.behavior;
+    clearContextMap(npcContextMap);
+    let hasIntent = false;
+
+    if (target && directAim) {
+      if (behavior.mode === 'seek') {
+        if (distance > Math.max(0.5, behavior.preferredRange * 0.8)) {
+          writeDirectionalInterest(npcContextMap, directAim.x, directAim.y, 1);
+          hasIntent = true;
+        }
+      } else if (behavior.mode === 'kite') {
+        if (distance < Math.max(0.5, behavior.preferredRange * 0.85)) {
+          writeDirectionalInterest(npcContextMap, -directAim.x, -directAim.y, 1);
+          hasIntent = true;
+        } else if (distance > behavior.preferredRange * 1.18) {
+          writeDirectionalInterest(npcContextMap, directAim.x, directAim.y, 0.95);
+          hasIntent = true;
+        } else {
+          const strafeSign: -1 | 1 = ((Math.floor((tick + npc.wanderSeed) / 45) % 2) === 0 ? 1 : -1);
+          writeStrafeInterest(npcContextMap, directAim.x, directAim.y, 0.55, strafeSign);
+          hasIntent = true;
+        }
+      } else if (behavior.mode === 'wander') {
+        const wander = npcWanderMove(player);
+        if (wander) {
+          writeDirectionalInterest(npcContextMap, wander.x, wander.y, 0.85);
+          hasIntent = true;
+        }
+      }
+    } else if (behavior.mode === 'wander') {
+      const wander = npcWanderMove(player);
+      if (wander) {
+        writeDirectionalInterest(npcContextMap, wander.x, wander.y, 0.85);
+        hasIntent = true;
+      }
     }
-    if (behavior.mode === 'kite') {
-      if (distance < Math.max(0.5, behavior.preferredRange * 0.85)) {
-        return { x: -aim.x, y: -aim.y };
+
+    const origin = player.body.translation();
+    const radius = ruleset.player.radius;
+
+    // 1. Arena boundary danger gradient so bots curve smoothly away from corners.
+    const halfW = ruleset.arena.width / 2 - radius;
+    const halfH = ruleset.arena.height / 2 - radius;
+    const wallMargin = 2.0;
+    if (halfW - origin.x < wallMargin) writeDirectionalDanger(npcContextMap, 1, 0, Math.min(1, (wallMargin - (halfW - origin.x)) / wallMargin));
+    if (origin.x + halfW < wallMargin) writeDirectionalDanger(npcContextMap, -1, 0, Math.min(1, (wallMargin - (origin.x + halfW)) / wallMargin));
+    if (halfH - origin.y < wallMargin) writeDirectionalDanger(npcContextMap, 0, 1, Math.min(1, (wallMargin - (halfH - origin.y)) / wallMargin));
+    if (origin.y + halfH < wallMargin) writeDirectionalDanger(npcContextMap, 0, -1, Math.min(1, (wallMargin - (origin.y + halfH)) / wallMargin));
+
+    // 2. Static obstacle clearance danger so bots steer around pillars instead of stalling.
+    const obstacleMargin = radius + 1.6;
+    for (const obs of ruleset.obstacles) {
+      const clampedX = Math.max(obs.x - obs.halfWidth, Math.min(obs.x + obs.halfWidth, origin.x));
+      const clampedY = Math.max(obs.y - obs.halfHeight, Math.min(obs.y + obs.halfHeight, origin.y));
+      const odx = clampedX - origin.x;
+      const ody = clampedY - origin.y;
+      const odist = Math.hypot(odx, ody);
+      if (odist < obstacleMargin) {
+        const dirX = odist > 1e-4 ? odx : obs.x - origin.x;
+        const dirY = odist > 1e-4 ? ody : obs.y - origin.y;
+        const severity = Math.min(1, Math.max(0.2, 1 - odist / obstacleMargin) * 1.15);
+        writeDirectionalDanger(npcContextMap, dirX, dirY, severity, 0.25);
+        // Add a committed tangent flank interest around the nearer side of blocking obstacles
+        // so symmetric head-on approaches never oscillate across the obstacle centerline.
+        if (hasIntent && severity > 0.45 && directAim) {
+          const cross = directAim.x * (origin.y - obs.y) - directAim.y * (origin.x - obs.x);
+          const flankSign: -1 | 1 = Math.abs(cross) > 0.02 ? (cross > 0 ? 1 : -1) : (npc.wanderSeed % 2 === 0 ? 1 : -1);
+          writeStrafeInterest(npcContextMap, dirX, dirY, 0.78 * severity, flankSign);
+        }
       }
-      if (distance > behavior.preferredRange * 1.18) {
-        return aim;
+    }
+
+    // 3. Incoming enemy projectile corridors -> sidestep danger masking + dodge interest.
+    let dodgingProjectile = false;
+    for (const proj of projectiles.values()) {
+      if (proj.ownerId === player.spawn.playerId) continue;
+      const owner = players.get(proj.ownerId);
+      if (owner && sameTeam(player, owner)) continue;
+      const beforeMax = Math.max(...npcContextMap.danger);
+      writeThreatCorridorDanger(
+        npcContextMap,
+        origin,
+        { x: proj.x, y: proj.y },
+        { x: proj.dx * proj.ability.speed, y: proj.dy * proj.ability.speed },
+        radius + proj.ability.radius + 1.25,
+        0.85,
+      );
+      if (Math.max(...npcContextMap.danger) > beforeMax + 0.05) {
+        dodgingProjectile = true;
       }
+    }
+
+    if (!hasIntent && !dodgingProjectile) {
+      npc.steerMemory.fill(0);
       return undefined;
     }
-    if (behavior.mode === 'wander') {
-      return npcWanderMove(player);
-    }
-    return undefined;
+    return resolveContextHeading(npcContextMap, npc.steerMemory);
   }
 
   function npcWanderMove(player: RuntimePlayer): Vec2 | undefined {

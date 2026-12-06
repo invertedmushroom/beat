@@ -41,6 +41,10 @@ export const vault: PlatformerLevel = {
     { id: 'chasm-ring', x: 0, y: -0.8, radius: 0.45 },
     { id: 'spire-ring', x: 32, y: -1.4, radius: 0.45 },
   ],
+  npcs: [
+    { id: 'courtyard-beetle', kind: 'walker', x: -29, y: 2.55, width: 0.9, height: 0.78, patrolRadius: 3.2, aggroRange: 5.5, speed: 2.6 },
+    { id: 'spire-sentinel', kind: 'drone', x: 29, y: -0.4, width: 0.92, height: 0.72, patrolRadius: 3.5, aggroRange: 10.5, speed: 3.6, fireCooldownTicks: 84 },
+  ],
   pickups: [
     { id: 'vault-feather', kind: 'feather', x: 14, y: 0.5, width: 0.9, height: 0.9, durationTicks: 240, respawnTicks: 180 },
   ],

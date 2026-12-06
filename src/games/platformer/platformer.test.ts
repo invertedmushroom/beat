@@ -694,3 +694,78 @@ it('zips to grapple anchors across the chasm, expires timed switches, and respaw
   expect(crate.x).toBeCloseTo(11, 1);
   expect(crate.y).toBeCloseTo(2.5, 1);
 });
+
+it('patrols walkers safely, stuns on stomp, and lets riders tether-grab, carry, and throw stunned NPCs with codec parity', () => {
+  // 1. Headless patrol soak: courtyard-beetle stays safely on west-hall for 150 ticks without falling into chasm-water.
+  const soak = match(undefined, vault.id);
+  soak.add('observer', -44, 2.2);
+  for (let i = 0; i < 150; i++) {
+    const s = soak.advance(1);
+    const beetle = (s.gameState as PlatformerState).npcs!['courtyard-beetle'];
+    expect(beetle.x).toBeGreaterThan(-34);
+    expect(beetle.x).toBeLessThan(-24);
+    expect(beetle.y).toBeLessThan(3.2);
+  }
+
+  // 2. Stomp courtyard-beetle from above -> bounces rider upward and stuns beetle without hurting rider.
+  const m = match(undefined, vault.id);
+  m.add('rider', -29, 0.9);
+  const stomped = until(m, s => ((s.gameState as PlatformerState).npcs!['courtyard-beetle'].stunUntil ?? 0) > s.tick, 30);
+  expect(stomped.players[0].respawnTick).toBe(0);
+  expect(stomped.players[0].vy).toBeLessThan(-4);
+
+  // 3. Tether-grab stunned beetle overhead, verify Codec v4 & checkpoint parity, then set it onto a pressure plate.
+  const bx = (stomped.gameState as PlatformerState).npcs!['courtyard-beetle'].x;
+  const by = (stomped.gameState as PlatformerState).npcs!['courtyard-beetle'].y;
+  const dx = bx - stomped.players[0].x;
+  const dy = by - (stomped.players[0].y - 0.15);
+  const len = Math.hypot(dx, dy) || 1;
+  m.input('rider', 0, false, 0, { aimDx: dx / len, aimDy: dy / len, slotPresses: [1], slotReleases: [1] });
+  const carried = until(m, s => (s.gameState as PlatformerState).riders[0].heldNpc === 'courtyard-beetle', 20);
+  expect((carried.gameState as PlatformerState).npcs!['courtyard-beetle'].heldBy).toBe('rider');
+
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: vault.id } };
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(carried)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  const restored = match(decoded!, vault.id);
+  expect(restored.sim.readSnapshot().gameState).toEqual(carried.gameState);
+
+  // Stunned beetle resting on west-plate activates the pressure plate just like a crate.
+  const weighted = match({
+    ...carried,
+    gameState: {
+      ...(carried.gameState as PlatformerState),
+      riders: [{ ...(carried.gameState as PlatformerState).riders[0], heldNpc: undefined }],
+      npcs: {
+        ...(carried.gameState as PlatformerState).npcs!,
+        'courtyard-beetle': { x: -20, y: 2.5, vx: 0, vy: 0, facing: 1, stunUntil: carried.tick + 120 },
+      },
+    },
+  }, vault.id);
+  const plateSnap = weighted.advance(3);
+  expect((plateSnap.gameState as PlatformerState).switches['west-plate']).toBeDefined();
+});
+
+it('steers hover drones with Context Steering, fires lead-aimed bolts, and allows tether-yank out of the air', () => {
+  // 1. Drone charges and fires a lead-aimed energy bolt when rider enters East Spire sector.
+  const m = match(undefined, vault.id);
+  m.add('rider', 24.5, 2.2);
+  const fired = until(m, s => ((s.gameState as PlatformerState).bolts?.length ?? 0) > 0, 45);
+  const bolt = (fired.gameState as PlatformerState).bolts![0];
+  expect(Math.hypot(bolt.vx, bolt.vy)).toBeGreaterThan(8);
+
+  // 2. Rider can tether-yank an active hover drone straight into overhead carry.
+  const yank = match(undefined, vault.id);
+  yank.add('rider', 26, 1.6);
+  const settled = yank.advance(3);
+  const drone = (settled.gameState as PlatformerState).npcs!['spire-sentinel'];
+  const dx = drone.x - settled.players[0].x;
+  const dy = drone.y - (settled.players[0].y - 0.15);
+  const len = Math.hypot(dx, dy) || 1;
+  yank.input('rider', 0, false, 0, { aimDx: dx / len, aimDy: dy / len, slotPresses: [1], slotReleases: [1] });
+  const grabbed = until(yank, s => (s.gameState as PlatformerState).riders[0].heldNpc === 'spire-sentinel', 20);
+  expect((grabbed.gameState as PlatformerState).npcs!['spire-sentinel'].heldBy).toBe('rider');
+  expect(((grabbed.gameState as PlatformerState).npcs!['spire-sentinel'].stunUntil ?? 0)).toBeGreaterThan(grabbed.tick);
+});

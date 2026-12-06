@@ -4,8 +4,9 @@ import type { GameInitContext, GameRapierEvents } from '../types';
 import { CrateBody, readCrateStates } from './crates';
 import type { PlatformerConfig } from './descriptor';
 import { ferryX, isDoorOpen, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
+import { NpcActor, readNpcStates, type MovingThreat, type TargetPose } from './npcs';
 import { GuidedPress, type PressStates } from './springPress';
-import type { CrateStates, RiderState } from './state';
+import type { BoltState, CrateStates, NpcStates, RiderState } from './state';
 
 type Context = Pick<GameInitContext<PlatformerConfig>, 'world' | 'rapier' | 'tickRate'>;
 export const RUN_SPEED = 6.4;
@@ -29,17 +30,19 @@ const KCC_OFFSET = 0.02;
 type Rider = { body: RAPIER.RigidBody; collider: RAPIER.Collider; player: PlayerSnapshot; motor: RiderState };
 type Trigger = { kind: 'switch' | 'checkpoint' | 'hazard' | 'exit' | 'pickup'; rect: Rect; pickup?: PickupSpec };
 export type MovementCue = {
-  kind: 'doubleJump' | 'wallJump' | 'tetherCast' | 'tetherLatch' | 'crateCatch' | 'crateThrow';
+  kind: 'doubleJump' | 'wallJump' | 'tetherCast' | 'tetherLatch' | 'crateCatch' | 'crateThrow' | 'npcStun' | 'boltFire';
   x: number;
   y: number;
-  playerId: string;
+  playerId?: string;
 };
 
 export class PlatformerWorld {
   readonly riders = new Map<string, Rider>();
   readonly crates = new Map<string, CrateBody>();
+  readonly npcs = new Map<string, NpcActor>();
   private readonly byCollider = new Map<number, Rider>();
   private readonly byCrateCollider = new Map<number, CrateBody>();
+  private readonly byNpcCollider = new Map<number, NpcActor>();
   private readonly triggers = new Map<number, Trigger>();
   private readonly doors = new Map<string, RAPIER.Collider>();
   private readonly ferries = new Map<string, RAPIER.RigidBody>();
@@ -51,6 +54,8 @@ export class PlatformerWorld {
   private readonly presses: GuidedPress[];
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly pendingCues: MovementCue[] = [];
+  private bolts: BoltState[] = [];
+  private nextBoltId = 1;
 
   constructor(
     private readonly ctx: Context,
@@ -59,6 +64,8 @@ export class PlatformerWorld {
     switches: Record<string, number>,
     motions?: PressStates,
     crateStates?: CrateStates,
+    npcStates?: NpcStates,
+    boltStates?: readonly BoltState[],
   ) {
     const { world, rapier } = ctx;
     this.controller = world.createCharacterController(KCC_OFFSET);
@@ -87,6 +94,15 @@ export class PlatformerWorld {
       this.crates.set(spec.id, crate);
       this.byCrateCollider.set(crate.collider.handle, crate);
     }
+    for (const spec of level.npcs ?? []) {
+      const npc = new NpcActor(ctx, spec, npcStates?.[spec.id]);
+      this.npcs.set(spec.id, npc);
+      this.byNpcCollider.set(npc.collider.handle, npc);
+    }
+    if (boltStates?.length) {
+      this.bolts = boltStates.map(b => ({ ...b }));
+      this.nextBoltId = Math.max(1, ...this.bolts.map(b => b.id + 1));
+    }
     this.presses = level.presses.map(spec => new GuidedPress(ctx, spec, tick, motions?.[spec.id]));
     // Populate Rapier's query pipeline without advancing dynamic presses before the first KCC movement.
     this.syncQueries();
@@ -103,6 +119,7 @@ export class PlatformerWorld {
     for (const id of this.riders.keys()) this.remove(id);
     for (const body of this.ferries.values()) this.ctx.world.removeRigidBody(body);
     for (const crate of this.crates.values()) crate.dispose();
+    for (const npc of this.npcs.values()) npc.dispose();
     for (const press of this.presses) press.dispose();
     for (const collider of this.fixedGeometry) this.ctx.world.removeCollider(collider, false);
     this.ctx.world.removeCharacterController(this.controller);
@@ -119,6 +136,14 @@ export class PlatformerWorld {
 
   crateState(): { crates?: CrateStates } {
     return readCrateStates(this.crates);
+  }
+
+  npcState(tick: number): { npcs?: NpcStates } {
+    return readNpcStates(this.npcs, tick);
+  }
+
+  boltState(): { bolts?: BoltState[] } {
+    return this.bolts.length ? { bolts: this.bolts.map(b => ({ ...b })) } : {};
   }
 
   private fixed(rect: Rect) {
@@ -157,6 +182,7 @@ export class PlatformerWorld {
     switches: Record<string, number>,
     motions?: PressStates,
     crateStates?: CrateStates,
+    npcStates?: NpcStates,
   ) {
     this.updateDoors(switches, tick);
     for (const ferry of this.level.movingPlatforms) {
@@ -176,6 +202,12 @@ export class PlatformerWorld {
       for (const [id, crate] of this.crates) {
         const state = crateStates[id];
         if (state) crate.reset(state);
+      }
+    }
+    if (npcStates) {
+      for (const [id, npc] of this.npcs) {
+        const state = npcStates[id];
+        if (state) npc.reset(state);
       }
     }
     this.syncQueries();
@@ -204,6 +236,9 @@ export class PlatformerWorld {
     if (!r) return;
     if (r.motor.heldCrate) {
       this.crates.get(r.motor.heldCrate)?.setHeld(undefined);
+    }
+    if (r.motor.heldNpc) {
+      this.npcs.get(r.motor.heldNpc)?.setHeld(undefined);
     }
     this.byCollider.delete(r.collider.handle);
     this.ctx.world.removeRigidBody(r.body);
@@ -258,19 +293,174 @@ export class PlatformerWorld {
       body.setNextKinematicTranslation({ x, y: ferry.y });
     }
     const reeledCrates = new Set<string>();
+    const reeledNpcs = new Set<string>();
     for (const rider of this.riders.values()) {
       if (rider.motor.tether?.kind === 'anchor') {
         this.moveAnchorZip(rider, tick);
       } else {
         this.move(rider, tick, carry.get(rider.motor.support) ?? 0);
       }
-      this.advanceTetherBeam(rider, tick, dt, reeledCrates);
-      this.syncHeldCrate(rider);
+      this.advanceTetherBeam(rider, tick, dt, reeledCrates, reeledNpcs);
+      this.syncHeldCarry(rider, tick);
       this.syncSkillBarState(rider, tick);
     }
     for (const [id, crate] of this.crates) {
       crate.stepFree(dt, this.level.worldBounds, this.level.hazards, reeledCrates.has(id));
     }
+    if (this.npcs.size > 0) {
+      const targetPoses: TargetPose[] = [...this.riders.values()].map(r => {
+        const p = r.body.nextTranslation();
+        return { id: r.player.playerId, x: p.x, y: p.y, vx: r.player.vx, vy: r.player.vy };
+      });
+      const threats: MovingThreat[] = [];
+      for (const crate of this.crates.values()) {
+        if (crate.heldBy) continue;
+        const v = crate.body.linvel();
+        if (Math.hypot(v.x, v.y) > 2.5) {
+          const p = crate.body.translation();
+          threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(crate.spec.width, crate.spec.height) / 2 });
+        }
+      }
+      for (const other of this.npcs.values()) {
+        if (other.heldBy || !other.isStunned(tick)) continue;
+        const v = other.body.linvel();
+        if (Math.hypot(v.x, v.y) > 3.5) {
+          const p = other.body.translation();
+          threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(other.spec.width, other.spec.height) / 2 });
+        }
+      }
+      const hasLos = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 0.2) return true;
+        return this.tetherLineOfSight(from, { x: dx / dist, y: dy / dist }, dist) >= dist - 0.35;
+      };
+      for (const [id, npc] of this.npcs) {
+        npc.step(tick, dt, this.level, switches, targetPoses, threats, reeledNpcs.has(id), hasLos, bolt => {
+          this.bolts.push({ id: this.nextBoltId++, ...bolt });
+          this.pendingCues.push({ kind: 'boltFire', x: bolt.x, y: bolt.y });
+        });
+      }
+    }
+  }
+
+  resolveNpcAndBoltInteractions(tick: number): Rider[] {
+    const hurt = new Set<Rider>();
+    const dt = 1 / this.ctx.tickRate;
+
+    // 1. Thrown crates and fast-thrown stunned NPCs stun any NPC they hit.
+    for (const crate of this.crates.values()) {
+      if (crate.heldBy) continue;
+      const cv = crate.body.linvel();
+      if (Math.hypot(cv.x, cv.y) < 3.5) continue;
+      const cp = crate.body.translation();
+      for (const npc of this.npcs.values()) {
+        if (npc.heldBy) continue;
+        const np = npc.body.translation();
+        if (Math.abs(cp.x - np.x) <= (crate.spec.width + npc.spec.width) / 2 + 0.08
+          && Math.abs(cp.y - np.y) <= (crate.spec.height + npc.spec.height) / 2 + 0.08) {
+          const wasStunned = npc.isStunned(tick);
+          npc.stun(tick, 150, Math.sign(cv.x || 1) * 4.5, -3.5);
+          if (!wasStunned) this.pendingCues.push({ kind: 'npcStun', x: np.x, y: np.y });
+        }
+      }
+    }
+    const npcList = [...this.npcs.values()];
+    for (const attacker of npcList) {
+      if (attacker.heldBy || !attacker.isStunned(tick)) continue;
+      const av = attacker.body.linvel();
+      if (Math.hypot(av.x, av.y) < 4.5) continue;
+      const ap = attacker.body.translation();
+      for (const victim of npcList) {
+        if (victim === attacker || victim.heldBy) continue;
+        const vp = victim.body.translation();
+        if (Math.abs(ap.x - vp.x) <= (attacker.spec.width + victim.spec.width) / 2 + 0.08
+          && Math.abs(ap.y - vp.y) <= (attacker.spec.height + victim.spec.height) / 2 + 0.08) {
+          const wasStunned = victim.isStunned(tick);
+          victim.stun(tick, 150, Math.sign(av.x || 1) * 5, -3.5);
+          if (!wasStunned) this.pendingCues.push({ kind: 'npcStun', x: vp.x, y: vp.y });
+        }
+      }
+    }
+
+    // 2. Rider vs NPC stomp-to-stun or hazard contact.
+    for (const rider of this.riders.values()) {
+      const rp = rider.body.translation();
+      for (const npc of this.npcs.values()) {
+        if (npc.heldBy || npc.isIgnoringRider(rider.player.playerId, tick)) continue;
+        const np = npc.body.translation();
+        if (Math.abs(rp.x - np.x) > npc.spec.width / 2 + 0.34
+          || Math.abs(rp.y - np.y) > npc.spec.height / 2 + CAPSULE_HALF_HEIGHT - 0.04) {
+          continue;
+        }
+        if (npc.isStunned(tick)) continue;
+        const stomped = rider.player.vy > 0.2 && rp.y < np.y - 0.12;
+        if (stomped) {
+          npc.stun(tick);
+          rider.player.vy = -10.5;
+          rider.motor.airJumpsLeft = maxAirJumps(rider.motor, tick);
+          this.pendingCues.push({ kind: 'npcStun', x: np.x, y: np.y, playerId: rider.player.playerId });
+        } else {
+          hurt.add(rider);
+        }
+      }
+    }
+
+    // 3. Advance drone bolts; solid walls, closed doors, and crates block bolts.
+    const surviving: BoltState[] = [];
+    for (const bolt of this.bolts) {
+      if (tick >= bolt.expiresAt) continue;
+      const stepX = bolt.vx * dt;
+      const stepY = bolt.vy * dt;
+      const stepDist = Math.hypot(stepX, stepY);
+      if (stepDist > 1e-4) {
+        const hitDist = this.boltObstacleHit(bolt, { x: stepX / stepDist, y: stepY / stepDist }, stepDist + 0.2);
+        if (hitDist < stepDist + 0.18) continue;
+      }
+      bolt.x += stepX;
+      bolt.y += stepY;
+      if (Math.abs(bolt.x) > this.level.worldBounds.width / 2 || Math.abs(bolt.y) > this.level.worldBounds.height / 2) {
+        continue;
+      }
+      // Carried or free crates shield riders from incoming bolts!
+      let blockedByCrate = false;
+      for (const crate of this.crates.values()) {
+        const cp = crate.body.translation();
+        if (Math.abs(bolt.x - cp.x) <= crate.spec.width / 2 + 0.24 && Math.abs(bolt.y - cp.y) <= crate.spec.height / 2 + 0.24) {
+          blockedByCrate = true;
+          break;
+        }
+      }
+      if (blockedByCrate) continue;
+      let hitRider = false;
+      for (const rider of this.riders.values()) {
+        const rp = rider.body.translation();
+        if (Math.abs(bolt.x - rp.x) <= 0.44 && Math.abs(bolt.y - rp.y) <= CAPSULE_HALF_HEIGHT + 0.16) {
+          hurt.add(rider);
+          hitRider = true;
+          break;
+        }
+      }
+      if (!hitRider) surviving.push(bolt);
+    }
+    this.bolts = surviving;
+    return [...hurt];
+  }
+
+  private boltObstacleHit(origin: { x: number; y: number }, dir: { x: number; y: number }, range: number): number {
+    const ray = new this.ctx.rapier.Ray(origin, dir);
+    const hit = this.ctx.world.castRay(
+      ray,
+      range,
+      true,
+      this.ctx.rapier.QueryFilterFlags.EXCLUDE_SENSORS,
+      undefined,
+      undefined,
+      undefined,
+      other => !this.byCollider.has(other.handle) && !this.byNpcCollider.has(other.handle) && !this.ledgeTops.has(other.handle),
+    );
+    return hit ? hit.timeOfImpact : range;
   }
 
   evaluateSwitches(switches: Record<string, number>, tick: number): { activated: SwitchSpec[]; changed: boolean } {
@@ -278,7 +468,7 @@ export class PlatformerWorld {
     let changed = false;
     for (const sw of this.level.switches) {
       const mode = sw.mode ?? 'latch';
-      const occupied = this.isSwitchOccupied(sw);
+      const occupied = this.isSwitchOccupied(sw, tick);
       const wasActive = switches[sw.id] !== undefined;
       if (mode === 'latch') {
         if (occupied && !wasActive) {
@@ -325,7 +515,7 @@ export class PlatformerWorld {
     return { activated, changed };
   }
 
-  private isSwitchOccupied(sw: SwitchSpec): boolean {
+  private isSwitchOccupied(sw: SwitchSpec, tick: number): boolean {
     for (const rider of this.riders.values()) {
       const pos = rider.body.translation();
       if (Math.abs(pos.x - sw.x) <= sw.width / 2 + 0.34 && Math.abs(pos.y - sw.y) <= sw.height / 2 + CAPSULE_HALF_HEIGHT + 0.04) {
@@ -334,6 +524,9 @@ export class PlatformerWorld {
     }
     for (const crate of this.crates.values()) {
       if (crate.overlapsRect(sw)) return true;
+    }
+    for (const npc of this.npcs.values()) {
+      if (npc.isStunned(tick) && npc.overlapsRect(sw)) return true;
     }
     return false;
   }
@@ -438,31 +631,44 @@ export class PlatformerWorld {
     const { motor, player, body } = rider;
     const pos = body.translation();
     const dir = aimVector(player);
-    // 1. If carrying a crate overhead, release or throw it along the aimed vector.
-    if (motor.heldCrate) {
-      const crate = this.crates.get(motor.heldCrate);
+    // 1. If carrying a crate or stunned NPC overhead, release or throw it along the aimed vector.
+    if (motor.heldCrate || motor.heldNpc) {
+      const heldCrate = motor.heldCrate ? this.crates.get(motor.heldCrate) : undefined;
+      const heldNpc = motor.heldNpc ? this.npcs.get(motor.heldNpc) : undefined;
       motor.heldCrate = undefined;
+      motor.heldNpc = undefined;
       motor.tetherCooldownUntil = tick + 8;
-      if (!crate) return;
+      const carried = heldCrate ?? heldNpc;
+      if (!carried) return;
       const gentleDrop = Boolean(motor.downHeld) || dir.y > 0.72;
       const desiredSpawn = gentleDrop
         ? { x: pos.x + player.facingDx * 0.92, y: pos.y + 0.06 }
         : { x: pos.x + dir.x * 0.52, y: pos.y - 0.88 };
-      const spawn = this.safeCrateReleasePos(pos, desiredSpawn, crate.spec.width, crate.spec.height);
+      const spawn = this.safeCrateReleasePos(pos, desiredSpawn, carried.spec.width, carried.spec.height);
       const vel = gentleDrop
         ? { x: player.facingDx * 2.0, y: 0.4 }
         : { x: dir.x * THROW_SPEED + player.vx * 0.25, y: dir.y * THROW_SPEED - 2.2 };
-      crate.ignoreRider(player.playerId, tick + 6);
-      crate.setHeld(undefined, spawn, vel);
+      carried.ignoreRider(player.playerId, tick + 6);
+      if (heldCrate) {
+        heldCrate.setHeld(undefined, spawn, vel);
+      } else if (heldNpc) {
+        heldNpc.setHeld(undefined, spawn, vel, tick);
+        heldNpc.stun(tick, 120, vel.x, vel.y);
+      }
       this.pendingCues.push({ kind: 'crateThrow', x: spawn.x, y: spawn.y, playerId: player.playerId });
       return;
     }
     if ((motor.tetherCooldownUntil ?? -10) > tick) return;
     const origin = { x: pos.x, y: pos.y - 0.15 };
     const maxDist = this.tetherLineOfSight(origin, dir, TETHER_RANGE);
-    const target = this.pickTetherTarget(origin, dir, maxDist);
+    const target = this.pickTetherTarget(origin, dir, maxDist, tick);
     if (target?.kind === 'crate') {
       motor.tether = { kind: 'crate', targetId: target.id, x: target.x, y: target.y, untilTick: tick + 14 };
+      motor.tetherCooldownUntil = tick + 10;
+      this.pendingCues.push({ kind: 'tetherLatch', x: target.x, y: target.y, playerId: player.playerId });
+    } else if (target?.kind === 'npc') {
+      this.npcs.get(target.id)?.stun(tick);
+      motor.tether = { kind: 'npc', targetId: target.id, x: target.x, y: target.y, untilTick: tick + 14 };
       motor.tetherCooldownUntil = tick + 10;
       this.pendingCues.push({ kind: 'tetherLatch', x: target.x, y: target.y, playerId: player.playerId });
     } else if (target?.kind === 'anchor') {
@@ -512,13 +718,16 @@ export class PlatformerWorld {
       undefined,
       undefined,
       undefined,
-      other => !this.byCollider.has(other.handle) && !this.byCrateCollider.has(other.handle) && !this.ledgeTops.has(other.handle),
+      other => !this.byCollider.has(other.handle)
+        && !this.byCrateCollider.has(other.handle)
+        && !this.byNpcCollider.has(other.handle)
+        && !this.ledgeTops.has(other.handle),
     );
     return hit ? Math.min(range, hit.timeOfImpact) : range;
   }
 
-  private pickTetherTarget(origin: { x: number; y: number }, dir: { x: number; y: number }, maxDist: number) {
-    let best: { kind: 'crate' | 'anchor'; id: string; x: number; y: number; score: number } | undefined;
+  private pickTetherTarget(origin: { x: number; y: number }, dir: { x: number; y: number }, maxDist: number, tick: number) {
+    let best: { kind: 'crate' | 'npc' | 'anchor'; id: string; x: number; y: number; score: number } | undefined;
     for (const [id, crate] of this.crates) {
       if (crate.heldBy) continue;
       const p = crate.body.translation();
@@ -532,6 +741,20 @@ export class PlatformerWorld {
       if (along < -0.25 || (dist > 1.7 && (dot < 0.78 || perp > 1.25))) continue;
       const score = perp * 2.2 + dist * 0.35;
       if (!best || score < best.score) best = { kind: 'crate', id, x: p.x, y: p.y, score };
+    }
+    for (const [id, npc] of this.npcs) {
+      if (!npc.canBeTethered(tick)) continue;
+      const p = npc.body.translation();
+      const dx = p.x - origin.x;
+      const dy = p.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.05 || dist > maxDist + 0.6) continue;
+      const along = dx * dir.x + dy * dir.y;
+      const perp = Math.abs(dx * dir.y - dy * dir.x);
+      const dot = along / dist;
+      if (along < -0.25 || (dist > 1.7 && (dot < 0.78 || perp > 1.3))) continue;
+      const score = perp * 2.2 + dist * 0.35 + 0.05;
+      if (!best || score < best.score) best = { kind: 'npc', id, x: p.x, y: p.y, score };
     }
     for (const anchor of this.level.anchors ?? []) {
       const dx = anchor.x - origin.x;
@@ -593,45 +816,84 @@ export class PlatformerWorld {
     animate(player, Math.sign(dx), false, false, tick);
   }
 
-  private advanceTetherBeam(rider: Rider, tick: number, dt: number, reeledCrates: Set<string>) {
+  private advanceTetherBeam(
+    rider: Rider,
+    tick: number,
+    dt: number,
+    reeledCrates: Set<string>,
+    reeledNpcs: Set<string>,
+  ) {
     const tether = rider.motor.tether;
     if (!tether) return;
     if (tether.kind === 'miss') {
       if (tick >= tether.untilTick) rider.motor.tether = undefined;
       return;
     }
-    if (tether.kind !== 'crate' || !tether.targetId) return;
-    const crate = this.crates.get(tether.targetId);
-    if (!crate || (crate.heldBy && crate.heldBy !== rider.player.playerId)) {
-      rider.motor.tether = undefined;
+    if (tether.kind === 'crate' && tether.targetId) {
+      const crate = this.crates.get(tether.targetId);
+      if (!crate || (crate.heldBy && crate.heldBy !== rider.player.playerId)) {
+        rider.motor.tether = undefined;
+        return;
+      }
+      reeledCrates.add(tether.targetId);
+      const riderPos = rider.body.nextTranslation();
+      const targetX = riderPos.x;
+      const targetY = riderPos.y - CARRY_OFFSET_Y;
+      const arrived = crate.reelToward(targetX, targetY, REEL_SPEED, dt) || tick >= tether.untilTick;
+      if (arrived) {
+        rider.motor.heldCrate = tether.targetId;
+        rider.motor.tether = undefined;
+        crate.setHeld(rider.player.playerId, { x: targetX, y: targetY });
+        this.pendingCues.push({ kind: 'crateCatch', x: targetX, y: targetY, playerId: rider.player.playerId });
+      } else {
+        const p = crate.body.translation();
+        tether.x = p.x;
+        tether.y = p.y;
+      }
       return;
     }
-    reeledCrates.add(tether.targetId);
-    const riderPos = rider.body.nextTranslation();
-    const targetX = riderPos.x;
-    const targetY = riderPos.y - CARRY_OFFSET_Y;
-    const arrived = crate.reelToward(targetX, targetY, REEL_SPEED, dt) || tick >= tether.untilTick;
-    if (arrived) {
-      rider.motor.heldCrate = tether.targetId;
-      rider.motor.tether = undefined;
-      crate.setHeld(rider.player.playerId, { x: targetX, y: targetY });
-      this.pendingCues.push({ kind: 'crateCatch', x: targetX, y: targetY, playerId: rider.player.playerId });
-    } else {
-      const p = crate.body.translation();
-      tether.x = p.x;
-      tether.y = p.y;
+    if (tether.kind === 'npc' && tether.targetId) {
+      const npc = this.npcs.get(tether.targetId);
+      if (!npc || (npc.heldBy && npc.heldBy !== rider.player.playerId)) {
+        rider.motor.tether = undefined;
+        return;
+      }
+      reeledNpcs.add(tether.targetId);
+      const riderPos = rider.body.nextTranslation();
+      const targetX = riderPos.x;
+      const targetY = riderPos.y - CARRY_OFFSET_Y;
+      const arrived = npc.reelToward(targetX, targetY, REEL_SPEED, dt, tick) || tick >= tether.untilTick;
+      if (arrived) {
+        rider.motor.heldNpc = tether.targetId;
+        rider.motor.tether = undefined;
+        npc.setHeld(rider.player.playerId, { x: targetX, y: targetY }, undefined, tick);
+        this.pendingCues.push({ kind: 'crateCatch', x: targetX, y: targetY, playerId: rider.player.playerId });
+      } else {
+        const p = npc.body.translation();
+        tether.x = p.x;
+        tether.y = p.y;
+      }
     }
   }
 
-  private syncHeldCrate(rider: Rider) {
-    if (!rider.motor.heldCrate) return;
-    const crate = this.crates.get(rider.motor.heldCrate);
-    if (!crate) {
-      rider.motor.heldCrate = undefined;
-      return;
-    }
+  private syncHeldCarry(rider: Rider, tick: number) {
     const next = rider.body.nextTranslation();
-    crate.followCarrier(next.x, next.y - CARRY_OFFSET_Y);
+    if (rider.motor.heldCrate) {
+      const crate = this.crates.get(rider.motor.heldCrate);
+      if (!crate) {
+        rider.motor.heldCrate = undefined;
+      } else {
+        crate.followCarrier(next.x, next.y - CARRY_OFFSET_Y);
+      }
+    }
+    if (rider.motor.heldNpc) {
+      const npc = this.npcs.get(rider.motor.heldNpc);
+      if (!npc) {
+        rider.motor.heldNpc = undefined;
+      } else {
+        npc.followCarrier(next.x, next.y - CARRY_OFFSET_Y, tick);
+      }
+    }
   }
 
   private syncSkillBarState(rider: Rider, tick: number) {
@@ -670,7 +932,7 @@ export class PlatformerWorld {
     riderId?: string,
     tick = 0,
   ) {
-    if (this.byCollider.has(other.handle) || (deck && this.supports.get(other.handle) === deck)) return false;
+    if (this.byCollider.has(other.handle) || this.byNpcCollider.has(other.handle) || (deck && this.supports.get(other.handle) === deck)) return false;
     const crate = this.byCrateCollider.get(other.handle);
     if (crate && (crate.heldBy || (riderId && crate.isIgnoringRider(riderId, tick)))) return false;
     const top = this.ledgeTops.get(other.handle);
@@ -837,6 +1099,9 @@ export class PlatformerWorld {
     if (r.motor.heldCrate) {
       this.crates.get(r.motor.heldCrate)?.respawn();
     }
+    if (r.motor.heldNpc) {
+      this.npcs.get(r.motor.heldNpc)?.respawn();
+    }
     const pad = this.level.checkpoints.find(p => p.id === r.motor.checkpoint);
     const pos = pad ?? this.level.spawns[0];
     r.body.setTranslation(pos, true);
@@ -847,7 +1112,7 @@ export class PlatformerWorld {
       airJumpsLeft: BASE_AIR_JUMPS, wallDir: undefined, wallTouchUntil: undefined,
       wallJumpLockUntil: undefined, wallJumpVx: undefined, dropThroughUntil: undefined,
       boostUntil: undefined, featherUntil: undefined,
-      aimingTether: undefined, tetherCooldownUntil: undefined, heldCrate: undefined, tether: undefined,
+      aimingTether: undefined, tetherCooldownUntil: undefined, heldCrate: undefined, heldNpc: undefined, tether: undefined,
     });
   }
 }
