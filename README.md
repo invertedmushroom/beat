@@ -136,7 +136,7 @@ npm run stdb:publish:maincloud
 
 Use `VITE_STDB_URI=https://maincloud.spacetimedb.com` and
 `VITE_STDB_DATABASE=beat-rooms`. Configure ICE/TURN separately as described above.
-The client and module use SpacetimeDB SDK `2.1.0`; keep the CLI, client and module
+The client and module use SpacetimeDB SDK `2.17.0`; keep the CLI, client and module
 versions aligned when upgrading.
 
 </details>
