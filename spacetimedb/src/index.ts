@@ -74,6 +74,7 @@ const hostedRoomSignal = table(
     roomId: t.string().index('btree'),
     fromPeerId: t.string().index('btree'),
     toPeerId: t.string().index('btree'),
+    toIdentity: t.identity().index('btree'),
     signalKind: t.string().index('btree'),
     payloadJson: t.string(),
     createdAt: t.timestamp().index('btree'),
@@ -127,6 +128,10 @@ export const hostedRoomChatHostFilter = spacetimedb.clientVisibilityFilter.sql(
 
 export const hostedRoomChatMemberFilter = spacetimedb.clientVisibilityFilter.sql(
   "SELECT c.* FROM hosted_room_chat c JOIN hosted_room_peer p ON c.room_id = p.room_id WHERE p.peer_identity = :sender AND p.state = 'accepted'",
+);
+
+export const hostedRoomSignalRecipientFilter = spacetimedb.clientVisibilityFilter.sql(
+  'SELECT * FROM hosted_room_signal WHERE to_identity = :sender',
 );
 
 export const init = spacetimedb.init((ctx) => {
@@ -450,6 +455,12 @@ export const sendHostedRoomSignal = spacetimedb.reducer(
       }
     }
 
+    const toPeerId = assertId(args.toPeerId, 'toPeerId');
+    const toIdentity =
+      room.hostPeerId === toPeerId
+        ? room.hostIdentity
+        : requireMembership(ctx, args.roomId, toPeerId).peerIdentity;
+
     if (ctx.db.hostedRoomSignal.signalId.find(args.signalId)) {
       return;
     }
@@ -458,7 +469,8 @@ export const sendHostedRoomSignal = spacetimedb.reducer(
       signalId: assertId(args.signalId, 'signalId'),
       roomId: args.roomId,
       fromPeerId: assertId(args.fromPeerId, 'fromPeerId'),
-      toPeerId: assertId(args.toPeerId, 'toPeerId'),
+      toPeerId,
+      toIdentity,
       signalKind: args.signalKind,
       payloadJson: args.payloadJson,
       createdAt: ctx.timestamp,

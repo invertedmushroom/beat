@@ -76,6 +76,7 @@ export const HostedRoomSignal = __t.object("HostedRoomSignal", {
   roomId: __t.string(),
   fromPeerId: __t.string(),
   toPeerId: __t.string(),
+  toIdentity: __t.identity(),
   signalKind: __t.string(),
   payloadJson: __t.string(),
   createdAt: __t.timestamp(),

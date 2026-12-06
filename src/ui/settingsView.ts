@@ -12,6 +12,7 @@ export function settingsHtml(): string {
       <label class="field"><span>Touch scale</span><input id="pref-touch-scale" data-pref-field="touchScale" type="number" min="0.75" max="1.35" step="0.05" /></label>
       <label class="field"><span>Touch opacity</span><input id="pref-touch-opacity" data-pref-field="touchOpacity" type="number" min="0.25" max="1" step="0.05" /></label>
       <label class="field field--inline"><input id="pref-trace-open" data-pref-field="traceDefaultOpen" type="checkbox" /><span>Open trace by default</span></label>
+      <label class="field field--inline"><input id="pref-relay-only" data-pref-field="relayOnly" type="checkbox" /><span>Hide IP via TURN relay (higher ping)</span></label>
     </div>
   </details>`;
 }

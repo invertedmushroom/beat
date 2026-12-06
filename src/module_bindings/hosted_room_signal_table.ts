@@ -15,6 +15,7 @@ export default __t.row({
   roomId: __t.string().name("room_id"),
   fromPeerId: __t.string().name("from_peer_id"),
   toPeerId: __t.string().name("to_peer_id"),
+  toIdentity: __t.identity().name("to_identity"),
   signalKind: __t.string().name("signal_kind"),
   payloadJson: __t.string().name("payload_json"),
   createdAt: __t.timestamp().name("created_at"),

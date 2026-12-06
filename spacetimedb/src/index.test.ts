@@ -334,12 +334,13 @@ describe('hosted room chat and moderation', () => {
     args: { roomId: string; peerId: string; displayName: string },
   ) => void;
 
-  it('rejects disallowed display names on join and exports row-level security filters for hosted_room_chat', () => {
+  it('rejects disallowed display names on join and exports row-level security filters for chat and signals', () => {
     const state = context('joiner-id');
     expect(() => join(state.ctx, { roomId: 'live', peerId: 'joiner', displayName: 'sh1thead' })).toThrow(/disallowed/);
     expect(sdk.rlsFilters).toEqual([
       'SELECT c.* FROM hosted_room_chat c JOIN hosted_room r ON c.room_id = r.room_id WHERE r.host_identity = :sender',
       "SELECT c.* FROM hosted_room_chat c JOIN hosted_room_peer p ON c.room_id = p.room_id WHERE p.peer_identity = :sender AND p.state = 'accepted'",
+      'SELECT * FROM hosted_room_signal WHERE to_identity = :sender',
     ]);
   });
 

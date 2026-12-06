@@ -29,6 +29,7 @@ export type UiPreferences = {
   touchOpacity: number;
   traceDefaultOpen: boolean;
   hudDensity: HudDensity;
+  relayOnly: boolean;
 };
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
@@ -45,6 +46,7 @@ export function defaultUiPreferences(): UiPreferences {
     touchOpacity: 0.88,
     traceDefaultOpen: false,
     hudDensity: 'detailed',
+    relayOnly: false,
   };
 }
 
@@ -82,6 +84,7 @@ export function parseUiPreferences(value: unknown): UiPreferences {
     touchOpacity: readNumber(value.touchOpacity, defaults.touchOpacity, 0.25, 1),
     traceDefaultOpen: typeof value.traceDefaultOpen === 'boolean' ? value.traceDefaultOpen : defaults.traceDefaultOpen,
     hudDensity: readEnum(value.hudDensity, ['detailed', 'compact'], defaults.hudDensity),
+    relayOnly: typeof value.relayOnly === 'boolean' ? value.relayOnly : defaults.relayOnly,
   };
 }
 

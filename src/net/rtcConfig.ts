@@ -117,19 +117,29 @@ async function loadRtcConfig(): Promise<RTCConfiguration> {
   };
 }
 
-export async function getRtcConfig(): Promise<RTCConfiguration> {
+export async function getRtcConfig(options: { relayOnly?: boolean } = {}): Promise<RTCConfiguration> {
   cachedRtcConfig ??= loadRtcConfig();
-  return cachedRtcConfig;
+  const base = await cachedRtcConfig;
+  return options.relayOnly ? { ...base, iceTransportPolicy: 'relay' } : { ...base };
+}
+
+export function hasTurnServer(config: RTCConfiguration): boolean {
+  const servers = config.iceServers ?? [];
+  return servers.some((server) => normalizeUrls(server.urls).some((url) => url.startsWith('turn:') || url.startsWith('turns:')));
 }
 
 export function describeRtcConfig(config: RTCConfiguration): string {
-  const servers = config.iceServers ?? [];
-  const hasTurn = servers.some((server) => normalizeUrls(server.urls).some((url) => url.startsWith('turn:') || url.startsWith('turns:')));
+  const hasTurn = hasTurnServer(config);
+  const relayOnly = config.iceTransportPolicy === 'relay';
+  if (relayOnly && !hasTurn) {
+    return 'ice config warning: relay-only IP privacy is enabled, but no TURN server is configured';
+  }
+  const suffix = relayOnly ? ' (relay-only IP privacy)' : '';
   const usesRemoteIce = Boolean(readEnv('VITE_ICE_SERVERS_URL'));
   if (usesRemoteIce) {
-    return hasTurn ? 'ice config ready: fetched ICE servers with TURN relay' : 'ice config ready: fetched ICE servers without TURN relay';
+    return (hasTurn ? 'ice config ready: fetched ICE servers with TURN relay' : 'ice config ready: fetched ICE servers without TURN relay') + suffix;
   }
-  return hasTurn ? 'ice config ready: explicit TURN relay configured' : 'ice config ready: STUN-only; restrictive networks may fail';
+  return (hasTurn ? 'ice config ready: explicit TURN relay configured' : 'ice config ready: STUN-only; restrictive networks may fail') + suffix;
 }
 
 function readError(error: unknown): string {

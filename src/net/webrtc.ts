@@ -129,6 +129,7 @@ export class HostSession {
       room: RoomInfo;
       hostPeerId: string;
       hostPlayerId?: string;
+      relayOnly?: boolean;
       fencingToken?: RoomCounter;
       getCurrentTick?: () => number;
       restoredPeerPlayers?: Record<string, string>;
@@ -158,7 +159,7 @@ export class HostSession {
 
   async start(): Promise<void> {
     this.contentHash = await hashGameSetup(this.setup);
-    this.log(describeRtcConfig(await getRtcConfig()));
+    this.log(describeRtcConfig(await getRtcConfig({ relayOnly: this.options.relayOnly })));
     if (this.destroyed) return;
     try {
       await this.options.directory.advertiseRoom(this.currentRoomInfo());
@@ -354,7 +355,7 @@ export class HostSession {
       this.closePeerTransport(existing, false);
     }
 
-    const connection = new RTCPeerConnection(await getRtcConfig());
+    const connection = new RTCPeerConnection(await getRtcConfig({ relayOnly: this.options.relayOnly }));
     const peerState: PeerState = {
       connection,
       snapshotEncoder: new SnapshotEncoder(this.worldBounds, this.tickRate * 2, SNAPSHOT_WIRE_VERSION, this.fencingToken),
@@ -819,6 +820,7 @@ export class ClientSession {
       directory: RoomDirectory;
       peerId: string;
       displayName: string;
+      relayOnly?: boolean;
     },
   ) {}
 
@@ -866,7 +868,7 @@ export class ClientSession {
       this.receivedFirstSnapshot = false;
       this.firstSnapshotDeadline = this.lastHostMessageAt + CLIENT_CONNECT_TIMEOUT_MS;
     }
-    const rtcConfig = await getRtcConfig();
+    const rtcConfig = await getRtcConfig({ relayOnly: this.options.relayOnly });
     if (this.disconnected || this.sessionId !== sessionId) return;
     this.log(describeRtcConfig(rtcConfig));
     const connection = new RTCPeerConnection(rtcConfig);

@@ -486,7 +486,7 @@ export class BeatApp {
     };
     const host = new HostSession({
       directory: this.directory, engine, room, setup,
-      hostPeerId: this.peerId, hostPlayerId, fencingToken: 1,
+      hostPeerId: this.peerId, hostPlayerId, relayOnly: this.uiPreferences.relayOnly, fencingToken: 1,
       getCurrentTick: () => this.lastSnapshot?.tick ?? 0,
     });
     this.hostSession = host;
@@ -548,6 +548,7 @@ export class BeatApp {
       directory: this.directory,
       peerId: this.peerId,
       displayName: this.displayName(),
+      relayOnly: this.uiPreferences.relayOnly,
     });
     this.clientSession = client;
     this.clientSession.onLog((message) => this.log(message));
@@ -895,6 +896,7 @@ export class BeatApp {
       setup,
       hostPeerId: this.peerId,
       hostPlayerId: localPlayerId,
+      relayOnly: this.uiPreferences.relayOnly,
       fencingToken: room.fencingToken ?? 1,
       getCurrentTick: () => this.lastSnapshot?.tick ?? 0,
       restoredPeerPlayers,

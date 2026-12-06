@@ -47,8 +47,10 @@ movement stick sideways to walk. Push it up or tap the other pad to jump.
 
 One browser hosts each room and owns its simulation. Other browsers send inputs to
 that host and receive authoritative snapshots. SpacetimeDB provides the room directory,
-host identity, join ledger and WebRTC signaling. A TURN service relays WebRTC traffic
-when direct connectivity needs help.
+host identity, join ledger and WebRTC signaling (signaling rows are restricted by
+row-level security to their recipient). A TURN service relays WebRTC traffic when direct
+connectivity needs help; direct peer-to-peer WebRTC exposes your public IP to the room
+host unless **Settings → Hide IP via TURN relay** is enabled on a TURN-configured deployment.
 
 In a SpacetimeDB room, **Menu → Leave and pass hosting** transfers the running match
 to an eligible player. If the host disconnects, the room can elect a successor.

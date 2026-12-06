@@ -30,6 +30,7 @@ describe('ui preferences', () => {
         touchOpacity: 0.01,
         traceDefaultOpen: true,
         hudDensity: 'compact',
+        relayOnly: true,
       }),
     ).toEqual({
       ...defaultUiPreferences(),
@@ -41,6 +42,7 @@ describe('ui preferences', () => {
       touchOpacity: 0.25,
       traceDefaultOpen: true,
       hudDensity: 'compact',
+      relayOnly: true,
     });
   });
 

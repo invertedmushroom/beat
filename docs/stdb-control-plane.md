@@ -37,15 +37,18 @@ Table names and reducer names are shown here using the module's snake_case schem
 - `joined_at: Timestamp`
 - `updated_at: Timestamp`
 
-`hosted_room_signal`
+`hosted_room_signal` *(row-level security)*
 
 - `signal_id: String`
 - `room_id: String`
 - `from_peer_id: String`
 - `to_peer_id: String`
+- `to_identity: Identity` (indexed, resolved server-side from the room host or `hosted_room_peer` membership)
 - `signal_kind: String`
 - `payload_json: String`
 - `created_at: Timestamp`
+
+A `clientVisibilityFilter` SQL rule restricts reads of `hosted_room_signal` strictly to the resolved recipient (`to_identity = :sender`), preventing outsiders and other peers from reading SDP/ICE payloads.
 
 `hosted_room_chat` *(public event table, row-level security)*
 

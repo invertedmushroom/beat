@@ -132,6 +132,9 @@ const tablesSchema = __schema({
       { accessor: 'signalKind', name: 'hosted_room_signal_signal_kind_idx_btree', algorithm: 'btree', columns: [
         'signalKind',
       ] },
+      { accessor: 'toIdentity', name: 'hosted_room_signal_to_identity_idx_btree', algorithm: 'btree', columns: [
+        'toIdentity',
+      ] },
       { accessor: 'toPeerId', name: 'hosted_room_signal_to_peer_id_idx_btree', algorithm: 'btree', columns: [
         'toPeerId',
       ] },
