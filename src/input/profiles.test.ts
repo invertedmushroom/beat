@@ -81,12 +81,17 @@ describe('adaptProfileToRules', () => {
     expect(adaptProfileToRules('mmo-touch', { movement: 'tank', aim: 'facing' })).toBe('tank-touch');
   });
 
-  it('switches mmo-touch to tank-touch when aim mode is facing', () => {
-    expect(adaptProfileToRules('mmo-touch', { movement: 'twinStick', aim: 'facing' })).toBe('tank-touch');
+  it('switches mmo-touch to tap-move when twinStick aim mode is facing', () => {
+    expect(adaptProfileToRules('mmo-touch', { movement: 'twinStick', aim: 'facing' })).toBe('tap-move');
   });
 
-  it('switches tap-fire to tank-touch when aim mode is facing', () => {
-    expect(adaptProfileToRules('tap-fire', { movement: 'twinStick', aim: 'facing' })).toBe('tank-touch');
+  it('switches tap-fire to tap-move when twinStick aim mode is facing', () => {
+    expect(adaptProfileToRules('tap-fire', { movement: 'twinStick', aim: 'facing' })).toBe('tap-move');
+  });
+
+  it('switches platform-buttons and tank-single back to mmo-touch under twinStick free aim', () => {
+    expect(adaptProfileToRules('platform-buttons', { movement: 'twinStick', aim: 'free' })).toBe('mmo-touch');
+    expect(adaptProfileToRules('tank-single', { movement: 'twinStick', aim: 'free' })).toBe('mmo-touch');
   });
 
   it('preserves tap-fire under platform rules', () => {

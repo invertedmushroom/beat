@@ -162,6 +162,38 @@ describe('ui preferences v2', () => {
     expect(storage.getItem(UI_PREFERENCES_KEY)).toBeNull();
     expect(rulesetFingerprint(createDefaultRuleset())).toBe(before);
   });
+
+  it('persists custom joystick/pointer behavior and orientation-aware hudLayout in v2 storage', () => {
+    const storage = new MemoryStorage();
+    const prefs = defaultUiPreferencesV2();
+    prefs.customProfile.joystickConstraint = 'horizontal-drop';
+    prefs.customProfile.pointerWorldMode = 'tap-fire';
+    prefs.hudLayout = {
+      forceTouchControls: true,
+      portrait: {
+        preset: 'side-rail',
+        offsets: { skillBar: { x: -0.05, y: 0.1 } },
+      },
+      landscape: {
+        preset: 'bottom-bar',
+        offsets: { movePad: { x: 0.04, y: -0.06 } },
+      },
+    };
+
+    saveUiPreferencesV2(prefs, storage);
+    const loaded = loadUiPreferencesV2(storage);
+    expect(loaded.customProfile.joystickConstraint).toBe('horizontal-drop');
+    expect(loaded.customProfile.pointerWorldMode).toBe('tap-fire');
+    expect(loaded.hudLayout.forceTouchControls).toBe(true);
+    expect(loaded.hudLayout.portrait).toEqual({
+      preset: 'side-rail',
+      offsets: { skillBar: { x: -0.05, y: 0.1 } },
+    });
+    expect(loaded.hudLayout.landscape).toEqual({
+      preset: 'bottom-bar',
+      offsets: { movePad: { x: 0.04, y: -0.06 } },
+    });
+  });
 });
 
 class MemoryStorage {

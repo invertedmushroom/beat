@@ -6,7 +6,9 @@ import {
   getProfileBehavior,
   isProfileCompatibleWithRules,
   listBuiltinBehaviorIds,
+  resolveProfileBehavior,
 } from './profileRegistry';
+import { getBuiltinProfile } from './profiles';
 
 describe('profile registry', () => {
   it('declares a behavior for every builtin profile id', () => {
@@ -72,11 +74,27 @@ describe('profile registry', () => {
     expect(isProfileCompatibleWithRules('tap-fire', { movement: 'tank', aim: 'facing' })).toBe(false);
   });
 
+  it('keeps tank, platform, and orthogonal profiles strictly scoped to their host movement rules', () => {
+    expect(isProfileCompatibleWithRules('tank-single', { movement: 'twinStick', aim: 'free' })).toBe(false);
+    expect(isProfileCompatibleWithRules('tank-touch', { movement: 'twinStick', aim: 'free' })).toBe(false);
+    expect(isProfileCompatibleWithRules('tank-single-tap', { movement: 'twinStick', aim: 'free' })).toBe(false);
+    expect(isProfileCompatibleWithRules('platform-buttons', { movement: 'twinStick', aim: 'free' })).toBe(false);
+    expect(isProfileCompatibleWithRules('platform-touch', { movement: 'twinStick', aim: 'free' })).toBe(false);
+    expect(isProfileCompatibleWithRules('orthogonal-touch', { movement: 'twinStick', aim: 'free' })).toBe(false);
+
+    expect(isProfileCompatibleWithRules('tank-single', { movement: 'tank', aim: 'facing' })).toBe(true);
+    expect(isProfileCompatibleWithRules('platform-buttons', { movement: 'platform', aim: 'free' })).toBe(true);
+    expect(isProfileCompatibleWithRules('orthogonal-touch', { movement: 'orthogonal', aim: 'facing' })).toBe(true);
+  });
+
   it('coerces incompatible profiles to the expected rules-aware fallbacks', () => {
     expect(coerceProfileToRules('mmo-touch', { movement: 'platform', aim: 'free' })).toBe('platform-buttons');
     expect(coerceProfileToRules('mmo-touch', { movement: 'tank', aim: 'free' })).toBe('tank-touch');
     expect(coerceProfileToRules('mmo-touch', { movement: 'orthogonal', aim: 'free' })).toBe('orthogonal-touch');
     expect(coerceProfileToRules('tank-single-tap', { movement: 'tank', aim: 'facing' })).toBe('tank-touch');
+    expect(coerceProfileToRules('platform-buttons', { movement: 'twinStick', aim: 'free' })).toBe('mmo-touch');
+    expect(coerceProfileToRules('tank-single', { movement: 'twinStick', aim: 'free' })).toBe('mmo-touch');
+    expect(coerceProfileToRules('mmo-touch', { movement: 'twinStick', aim: 'facing' })).toBe('tap-move');
   });
 
   it('tank-single-tap composes single-stick-tank then tap-fire', () => {
@@ -118,5 +136,66 @@ describe('profile registry', () => {
     expect(custom.joystickConstraint).toBe(mmo.joystickConstraint);
     expect(custom.pointerWorldMode).toBe(mmo.pointerWorldMode);
     expect(custom.disablesMouseAim).toBe(mmo.disablesMouseAim);
+  });
+
+  it('resolveProfileBehavior dynamically resolves custom joystick, tap-move, and tap-fire combinations', () => {
+    const stickButtons = resolveProfileBehavior({
+      ...getBuiltinProfile('platform-buttons'),
+      id: 'custom',
+      joystickConstraint: 'horizontal-drop',
+      pointerWorldMode: 'none',
+    });
+    expect(stickButtons.joystickConstraint).toBe('horizontal-drop');
+    expect(stickButtons.pointerWorldMode).toBe('none');
+    expect([...stickButtons.overrides]).toEqual([]);
+    expect(stickButtons.disablesMouseAim).toBe(false);
+
+    const tapMoveCustom = resolveProfileBehavior({
+      ...getBuiltinProfile('tap-move'),
+      id: 'custom',
+      movementWidget: 'tapMove',
+      showMovePad: false,
+      showFirePad: false,
+      pointerWorldMode: 'tap-target',
+    });
+    expect(tapMoveCustom.pointerWorldMode).toBe('tap-target');
+    expect([...tapMoveCustom.overrides]).toEqual(['tap-move']);
+    expect(tapMoveCustom.hintText).toBe('Tap to move');
+
+    const tapFireCustom = resolveProfileBehavior({
+      ...getBuiltinProfile('platform-buttons'),
+      id: 'custom',
+      pointerWorldMode: 'tap-fire',
+      showFirePad: false,
+    });
+    expect(tapFireCustom.pointerWorldMode).toBe('tap-fire');
+    expect([...tapFireCustom.overrides]).toEqual(['tap-fire']);
+    expect(tapFireCustom.disablesMouseAim).toBe(true);
+
+    // Sanitizes custom stick & tap-fire against active host rules:
+    const customInTwinStick = resolveProfileBehavior(
+      {
+        ...getBuiltinProfile('platform-buttons'),
+        id: 'custom',
+        joystickConstraint: 'horizontal-drop',
+        pointerWorldMode: 'none',
+      },
+      { movement: 'twinStick', aim: 'free' },
+    );
+    expect(customInTwinStick.joystickConstraint).toBe('none');
+    expect([...customInTwinStick.overrides]).toEqual([]);
+
+    const customSingleTank = resolveProfileBehavior(
+      {
+        ...getBuiltinProfile('tank-single'),
+        id: 'custom',
+        joystickConstraint: 'none',
+        pointerWorldMode: 'tap-fire',
+      },
+      { movement: 'tank', aim: 'facing' },
+    );
+    expect(customSingleTank.joystickConstraint).toBe('none');
+    expect([...customSingleTank.overrides]).toEqual(['single-stick-tank']);
+    expect(customSingleTank.pointerWorldMode).toBe('none');
   });
 });

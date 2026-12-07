@@ -15,7 +15,7 @@
  */
 
 import type { PlayerAimMode, PlayerMovementMode } from '../engine/protocol';
-import type { UiProfileId } from './profiles';
+import type { UiProfile, UiProfileId } from './profiles';
 
 /** Ordered list of override functions to apply to the per-tick PlayerInput. */
 export type OverrideKey = 'single-stick-tank' | 'tap-move' | 'tap-fire';
@@ -59,9 +59,9 @@ const ALL_AIM_MODES: readonly PlayerAimMode[] = Object.freeze(['free', 'facing']
 const ALL_MOVEMENT_MODES: readonly PlayerMovementMode[] = Object.freeze(['twinStick', 'tank', 'platform', 'orthogonal']);
 const FREE_AIM_ONLY: readonly PlayerAimMode[] = Object.freeze(['free']);
 const TWIN_STICK_ONLY: readonly PlayerMovementMode[] = Object.freeze(['twinStick']);
-const TWIN_STICK_AND_TANK: readonly PlayerMovementMode[] = Object.freeze(['twinStick', 'tank']);
-const TWIN_STICK_AND_PLATFORM: readonly PlayerMovementMode[] = Object.freeze(['twinStick', 'platform']);
-const TWIN_STICK_AND_ORTHOGONAL: readonly PlayerMovementMode[] = Object.freeze(['twinStick', 'orthogonal']);
+const TANK_ONLY: readonly PlayerMovementMode[] = Object.freeze(['tank']);
+const PLATFORM_ONLY: readonly PlayerMovementMode[] = Object.freeze(['platform']);
+const ORTHOGONAL_ONLY: readonly PlayerMovementMode[] = Object.freeze(['orthogonal']);
 
 const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior>> = Object.freeze({
   'desktop-kbm': {
@@ -118,7 +118,7 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     firePadRole: 'tank-steer',
     pointerWorldMode: 'none',
     disablesMouseAim: false,
-    compatibleMovementModes: TWIN_STICK_AND_TANK,
+    compatibleMovementModes: TANK_ONLY,
     compatibleAimModes: ALL_AIM_MODES,
   },
   'tank-single': {
@@ -129,7 +129,7 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     firePadRole: 'aim-and-fire',
     pointerWorldMode: 'none',
     disablesMouseAim: false,
-    compatibleMovementModes: TWIN_STICK_AND_TANK,
+    compatibleMovementModes: TANK_ONLY,
     compatibleAimModes: ALL_AIM_MODES,
   },
   'tank-single-tap': {
@@ -141,7 +141,7 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     pointerWorldMode: 'tap-fire',
     disablesMouseAim: true,
     hintText: 'Tap to fire',
-    compatibleMovementModes: TWIN_STICK_AND_TANK,
+    compatibleMovementModes: TANK_ONLY,
     compatibleAimModes: FREE_AIM_ONLY,
   },
   'platform-touch': {
@@ -152,7 +152,7 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     firePadRole: 'aim-and-fire',
     pointerWorldMode: 'none',
     disablesMouseAim: false,
-    compatibleMovementModes: TWIN_STICK_AND_PLATFORM,
+    compatibleMovementModes: PLATFORM_ONLY,
     compatibleAimModes: ALL_AIM_MODES,
   },
   'platform-buttons': {
@@ -163,7 +163,7 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     firePadRole: 'aim-and-fire',
     pointerWorldMode: 'none',
     disablesMouseAim: false,
-    compatibleMovementModes: TWIN_STICK_AND_PLATFORM,
+    compatibleMovementModes: PLATFORM_ONLY,
     compatibleAimModes: ALL_AIM_MODES,
   },
   'orthogonal-touch': {
@@ -174,7 +174,7 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     firePadRole: 'aim-and-fire',
     pointerWorldMode: 'none',
     disablesMouseAim: false,
-    compatibleMovementModes: TWIN_STICK_AND_ORTHOGONAL,
+    compatibleMovementModes: ORTHOGONAL_ONLY,
     compatibleAimModes: ALL_AIM_MODES,
   },
 });
@@ -189,6 +189,56 @@ const CUSTOM_BEHAVIOR: ProfileBehavior = Object.freeze({
 export function getProfileBehavior(id: UiProfileId): ProfileBehavior {
   if (id === 'custom') return CUSTOM_BEHAVIOR;
   return BEHAVIORS[id];
+}
+
+/**
+ * Resolves live runtime behavior for either a built-in profile or a user-customized
+ * `UiProfile`, honoring custom movement, stick constraint, and tap-to-move/fire settings
+ * while keeping custom overrides coherent with the active match's host/game physics rules.
+ */
+export function resolveProfileBehavior(profile: UiProfile, rules?: RulesShape): ProfileBehavior {
+  if (profile.id !== 'custom') {
+    return getProfileBehavior(profile.id);
+  }
+  let pointerWorldMode: PointerWorldMode =
+    profile.pointerWorldMode ??
+    (profile.movementWidget === 'tapMove' ? 'tap-target' : 'none');
+  if (rules?.aim === 'facing' && pointerWorldMode === 'tap-fire') {
+    pointerWorldMode = 'none';
+  }
+  const joystickConstraint = sanitizeCustomJoystickConstraint(profile.joystickConstraint ?? 'none', rules?.movement);
+  const overrides: OverrideKey[] = [];
+  if (rules?.movement === 'tank' && profile.movementWidget === 'leftStick' && joystickConstraint === 'none') {
+    overrides.push('single-stick-tank');
+  }
+  if (pointerWorldMode === 'tap-target') overrides.push('tap-move');
+  if (pointerWorldMode === 'tap-fire') overrides.push('tap-fire');
+  const firePadRole: FirePadRole =
+    joystickConstraint === 'tank-steering' && profile.showFirePad ? 'tank-steer' : 'aim-and-fire';
+  const disablesMouseAim = pointerWorldMode === 'tap-fire';
+  return {
+    ...CUSTOM_BEHAVIOR,
+    overrides,
+    joystickConstraint,
+    firePadRole,
+    pointerWorldMode,
+    disablesMouseAim,
+    hintText: pointerWorldMode === 'tap-target' ? 'Tap to move' : pointerWorldMode === 'tap-fire' ? 'Tap to fire' : undefined,
+  };
+}
+
+function sanitizeCustomJoystickConstraint(
+  constraint: JoystickConstraint,
+  movement?: PlayerMovementMode,
+): JoystickConstraint {
+  if (!movement) return constraint;
+  if (movement === 'twinStick') return 'none';
+  if (movement === 'orthogonal') return 'cardinal';
+  if (movement === 'platform') {
+    return constraint === 'none' ? 'none' : 'horizontal-drop';
+  }
+  // tank: allow either twin-pad ('tank-steering') or single-stick ('none')
+  return constraint === 'tank-steering' ? 'tank-steering' : 'none';
 }
 
 type RulesShape = { movement: PlayerMovementMode; aim: PlayerAimMode };
@@ -211,13 +261,13 @@ export function coerceProfileToRules(profile: UiProfileId, rules: RulesShape): U
   if (rules.movement === 'tank') {
     return 'tank-touch';
   }
-  if (rules.aim === 'facing') {
-    return 'tank-touch';
-  }
   if (rules.movement === 'orthogonal') {
     return 'orthogonal-touch';
   }
-  return profile;
+  if (rules.aim === 'facing') {
+    return 'tap-move';
+  }
+  return 'mmo-touch';
 }
 
 export function getControlProfileOptions(): ReadonlyArray<{ value: UiProfileId; label: string }> {

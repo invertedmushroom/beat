@@ -14,7 +14,7 @@
 
 import type { PlayerAimMode, PlayerMovementMode } from '../engine/protocol';
 import type { CapabilityBucket, InputCapabilities } from './capabilities';
-import { coerceProfileToRules } from './profileRegistry';
+import { coerceProfileToRules, type JoystickConstraint, type PointerWorldMode } from './profileRegistry';
 
 export type ControlModes = { movement: PlayerMovementMode; aim: PlayerAimMode };
 
@@ -49,6 +49,10 @@ export type UiProfile = {
   widgetOpacity: number;
   handedness: Handedness;
   hints: HintVerbosity;
+  /** Optional custom joystick constraint when id === 'custom'. */
+  joystickConstraint?: JoystickConstraint;
+  /** Optional custom pointer-world behavior when id === 'custom'. */
+  pointerWorldMode?: PointerWorldMode;
 };
 
 const BUILTIN_PROFILES: Readonly<Record<Exclude<UiProfileId, 'custom'>, UiProfile>> = Object.freeze({

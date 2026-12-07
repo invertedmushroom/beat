@@ -16,8 +16,8 @@ import type {
 import { detectCapabilities, type InputCapabilities } from './input/capabilities';
 import { InputController, type TouchControlElements } from './input/InputController';
 import { PointerWorldAdapter } from './input/PointerWorldAdapter';
-import { BUILTIN_PROFILE_IDS, type UiProfileId } from './input/profiles';
-import { getControlProfileOptions, getProfileBehavior, type OverrideKey } from './input/profileRegistry';
+import { type UiProfile, type UiProfileId } from './input/profiles';
+import { getProfileBehavior, resolveProfileBehavior, type OverrideKey, type ProfileBehavior } from './input/profileRegistry';
 import { installTapFirePointerGesture } from './input/tapFirePointerGesture';
 import { applyTapMove, createTapMoveState, setTapMoveTarget, type TapMoveState } from './input/tapMove';
 import { HostMigrationCoordinator } from './net/hostMigration';
@@ -43,6 +43,7 @@ import { escapeHtml, formatMeters, aiTraceLabel, mechanicsChipHtml, traceLabel }
 import { bindSettings, settingsHtml } from './ui/settingsView';
 import { WorkbenchFeature, workbenchHtml } from './ui/workbench/WorkbenchFeature';
 import { ChatFeature, chatOverlayHtml, chatTriggerHtml, quickChatLabel } from './ui/chat/ChatFeature';
+import { applyHudLayoutToDom, HudCustomizerFeature, hudCustomizerHtml, hudCustomizerTriggerHtml } from './ui/hudCustomizer';
 import { MAX_DISPLAY_NAME_LENGTH, MAX_ROOM_NAME_LENGTH, validateSafeName } from '../spacetimedb/src/textModeration';
 import { createId } from './utils/ids';
 import { shortHash } from './utils/hash';
@@ -99,6 +100,7 @@ export class BeatApp {
   private readonly renderer: CanvasRenderer;
   private readonly replays: ReplayFeature;
   private readonly chat: ChatFeature;
+  private readonly hudCustomizer: HudCustomizerFeature;
   private readonly pwa: PwaSession;
   private readonly input: InputController;
   private readonly pointerWorld: PointerWorldAdapter;
@@ -144,7 +146,6 @@ export class BeatApp {
   private arenaView!: HTMLElement;
   private skillButtons!: HTMLButtonElement[];
   private canvas!: HTMLCanvasElement;
-  private controlProfileSelect!: HTMLSelectElement;
   private arenaHintEl!: HTMLDivElement;
   private fullscreenButtons: HTMLButtonElement[] = [];
   private engine?: EngineClient;
@@ -172,6 +173,7 @@ export class BeatApp {
   private uiPreferencesV2: UiPreferencesV2 = defaultUiPreferencesV2();
   private readonly capabilities: InputCapabilities = detectCapabilities();
   private activeControlProfile: UiProfileId = 'desktop-kbm';
+  private activeControlBehavior: ProfileBehavior = getProfileBehavior('desktop-kbm');
   private readonly tapMoveState: TapMoveState = createTapMoveState();
   private pendingTapFire?: { worldX: number; worldY: number };
   private penHoverWorld?: { x: number; y: number };
@@ -213,11 +215,44 @@ export class BeatApp {
       canOpenHotkey: () => (this.mode === 'host' || this.mode === 'client') && !this.matchMenu.open && !this.endMatchDialog.open,
       onComposerOpenChange: (open) => {
         if (open) {
+          this.hudCustomizer.close(false);
           this.clearTapMoveTarget();
           this.pendingTapFire = undefined;
           this.input.reset(true);
         }
       },
+    });
+    this.hudCustomizer = new HudCustomizerFeature(this.root, {
+      getState: () => ({
+        v1: this.uiPreferences,
+        v2: this.uiPreferencesV2,
+        bucket: this.capabilities.bucket,
+        controlModes: this.activeControlModes(),
+      }),
+      onUpdate: ({ v1, v2 }) => {
+        if (v1) {
+          this.uiPreferences = v1;
+          saveUiPreferences(v1);
+        }
+        if (v2) {
+          this.uiPreferencesV2 = v2;
+          saveUiPreferencesV2(v2);
+        }
+        this.applyUiPreferences();
+      },
+      onEditModeChange: (editing) => {
+        this.input.setTouchControlsPaused(editing);
+        if (editing) {
+          this.clearTapMoveTarget();
+          this.pendingTapFire = undefined;
+        }
+      },
+      onOpenChange: (open) => {
+        if (open && this.chat.isOpen()) {
+          this.chat.close(false);
+        }
+      },
+      focusCanvas: () => this.canvas.focus({ preventScroll: true }),
     });
     this.pointerWorld = new PointerWorldAdapter({
       target: this.canvas,
@@ -273,14 +308,7 @@ export class BeatApp {
     this.matchMenu.addEventListener('cancel', event => {
       if (this.passingHost) event.preventDefault();
     });
-    this.controlProfileSelect.addEventListener('change', () => this.handleControlProfileChange());
-    this.controlProfileSelect.addEventListener('click', () => {
-      // Confirming the current option closes the native picker without a change event.
-      if (CSS.supports('selector(select:open)') && !this.controlProfileSelect.matches(':open')) {
-        this.canvas.focus({ preventScroll: true });
-      }
-    });
-    this.arenaView.addEventListener('pointerdown', this.dismissFocusedProfilePicker, true);
+    window.addEventListener('resize', this.handleWindowResize);
     this.refreshRoomsButton.addEventListener('click', () => void this.refreshRoomsNow());
     for (const button of this.fullscreenButtons) {
       button.addEventListener('click', () => void this.toggleFullscreen());
@@ -320,13 +348,14 @@ export class BeatApp {
     this.canvas.removeEventListener('pointermove', this.onCanvasPointerMove);
     this.canvas.removeEventListener('pointerleave', this.onCanvasPointerLeave);
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDownForHover);
-    this.arenaView.removeEventListener('pointerdown', this.dismissFocusedProfilePicker, true);
+    window.removeEventListener('resize', this.handleWindowResize);
     this.root.removeEventListener('click', this.unlockGameAudio);
     window.removeEventListener('keydown', this.unlockGameAudio);
     this.root.removeEventListener('pointerup', this.unlockGameAudio);
     this.sound.destroy();
     this.input.destroy();
     this.renderer.destroy();
+    this.hudCustomizer.destroy();
     this.chat.destroy();
     this.replays.destroy();
     this.workbench.destroy();
@@ -376,7 +405,6 @@ export class BeatApp {
       throw new Error('missing skill slots');
     }
     this.canvas = requireNode<HTMLCanvasElement>('#arena');
-    this.controlProfileSelect = requireNode<HTMLSelectElement>('#control-profile-select');
     this.arenaHintEl = requireNode<HTMLDivElement>('#arena-hint');
   }
 
@@ -643,7 +671,7 @@ export class BeatApp {
    * `App`; this method is just the dispatcher.
    */
   private applyProfileOverrides(input: PlayerInput): PlayerInput {
-    const behavior = getProfileBehavior(this.activeControlProfile);
+    const behavior = this.activeControlBehavior;
     if (behavior.overrides.length === 0) {
       return input;
     }
@@ -917,6 +945,7 @@ export class BeatApp {
   private openMatchMenu(): void {
     if (this.mode === 'idle' || this.matchMenu.open) return;
     if (this.chat.isOpen()) this.chat.close(false);
+    this.hudCustomizer.close(false);
     this.clearTapMoveTarget();
     this.pendingTapFire = undefined;
     this.input.reset();
@@ -975,6 +1004,7 @@ export class BeatApp {
     const wasReplay = this.mode === 'replay';
     this.replays.endSession();
     this.input.reset(Boolean(this.localPlayerId));
+    this.hudCustomizer.close(false);
     this.clearTapMoveTarget();
     this.pendingTapFire = undefined;
     this.penHoverWorld = undefined;
@@ -1245,18 +1275,33 @@ export class BeatApp {
     shell.dataset.touchHandedness = this.uiPreferences.touchHandedness;
     shell.dataset.hudDensity = this.uiPreferences.hudDensity;
     shell.dataset.controlBucket = this.capabilities.bucket;
-    const profileId = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket, this.activeControlModes());
+    const controlModes = this.activeControlModes();
+    const profileId = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket, controlModes);
     const profile = resolveProfile(this.uiPreferencesV2, profileId);
-    this.controlProfileSelect.value = profileId;
+    const behavior = resolveProfileBehavior(profile, controlModes);
+    const touchScale = profileId === 'custom' ? profile.widgetScale : this.uiPreferences.touchScale;
+    const touchOpacity = profileId === 'custom' ? profile.widgetOpacity : this.uiPreferences.touchOpacity;
+    const handedness = profileId === 'custom' ? profile.handedness : this.uiPreferences.touchHandedness;
+    shell.style.setProperty('--touch-scale', String(touchScale));
+    shell.style.setProperty('--touch-opacity', String(touchOpacity));
+    shell.dataset.touchHandedness = handedness;
     shell.dataset.controlProfile = profileId;
     shell.dataset.showMovePad = String(profile.showMovePad);
     shell.dataset.showFirePad = String(profile.showFirePad);
-    this.applyControlProfile(profileId);
+    applyHudLayoutToDom(shell, this.uiPreferencesV2.hudLayout, window.innerWidth || 1280, window.innerHeight || 720);
+    this.applyControlProfile(profile, behavior);
+    this.hudCustomizer.sync();
     const log = this.root.querySelector<HTMLDetailsElement>('#arena-log');
     if (log) {
       log.open = this.uiPreferences.traceDefaultOpen;
     }
   }
+
+  private readonly handleWindowResize = (): void => {
+    const shell = this.root.querySelector<HTMLElement>('.app-shell');
+    if (!shell) return;
+    applyHudLayoutToDom(shell, this.uiPreferencesV2.hudLayout, window.innerWidth || 1280, window.innerHeight || 720);
+  };
 
   private activeControlModes(): GameDescriptor['controlModes'] {
     const rules = this.mode === 'idle' ? this.workbench.ruleset() : this.ruleset;
@@ -1277,14 +1322,17 @@ export class BeatApp {
    * Override side-effects (queueing slot-0 casts, etc.) happen later in the
    * dispatcher; this method only wires the input *sources*.
    */
-  private applyControlProfile(profileId: UiProfileId): void {
-    this.input.setControlProfile(profileId);
-    const behavior = getProfileBehavior(profileId);
+  private applyControlProfile(profile: UiProfile, behavior: ProfileBehavior): void {
+    const profileId = profile.id;
+    this.input.setControlBehavior(behavior);
     const usesPointerWorld = behavior.pointerWorldMode !== 'none';
-    const alreadyApplied =
+    const sameBehavior =
       this.activeControlProfile === profileId &&
+      this.activeControlBehavior.pointerWorldMode === behavior.pointerWorldMode &&
+      this.activeControlBehavior.disablesMouseAim === behavior.disablesMouseAim &&
       (this.unsubscribePointerWorld !== undefined) === usesPointerWorld;
-    if (alreadyApplied) {
+    this.activeControlBehavior = behavior;
+    if (sameBehavior) {
       return;
     }
     this.activeControlProfile = profileId;
@@ -1334,7 +1382,7 @@ export class BeatApp {
    * registry.
    */
   private maybeShowProfileHint(profileId: UiProfileId): void {
-    const hintText = getProfileBehavior(profileId).hintText;
+    const hintText = this.activeControlBehavior.hintText;
     if (!hintText) {
       this.hideArenaHint();
       return;
@@ -1368,32 +1416,6 @@ export class BeatApp {
     }
     this.arenaHintEl.hidden = true;
     delete this.arenaHintEl.dataset.visible;
-  }
-
-  private readonly dismissFocusedProfilePicker = (event: PointerEvent): void => {
-    if (event.target !== this.canvas || document.activeElement !== this.controlProfileSelect) return;
-    event.preventDefault();
-    event.stopPropagation();
-    // Keep the release off the canvas too, so this focus gesture cannot cast or jump.
-    this.arenaView.setPointerCapture(event.pointerId);
-    this.canvas.focus({ preventScroll: true });
-  };
-
-  private handleControlProfileChange(): void {
-    const raw = this.controlProfileSelect.value;
-    if (!isUiProfileId(raw)) {
-      return;
-    }
-    this.uiPreferencesV2 = {
-      ...this.uiPreferencesV2,
-      activeProfileByBucket: {
-        ...this.uiPreferencesV2.activeProfileByBucket,
-        [this.capabilities.bucket]: raw,
-      },
-    };
-    saveUiPreferencesV2(this.uiPreferencesV2);
-    this.applyUiPreferences();
-    this.canvas.focus({ preventScroll: true });
   }
 
   /**
@@ -1917,14 +1939,6 @@ function roomHasOpenSlot(room: RoomInfo): boolean {
   return room.status === 'open' && room.playerCount < room.maxPlayers;
 }
 
-const CONTROL_PROFILE_OPTIONS: ReadonlyArray<{ value: UiProfileId; label: string }> = getControlProfileOptions();
-
-const UI_PROFILE_ID_SET: ReadonlySet<UiProfileId> = new Set<UiProfileId>([...BUILTIN_PROFILE_IDS, 'custom']);
-
-function isUiProfileId(value: string): value is UiProfileId {
-  return UI_PROFILE_ID_SET.has(value as UiProfileId);
-}
-
 function setupPickerHtml(game: GameDescriptor): string {
   const picker = game.setupPicker;
   if (!picker) return '';
@@ -2012,19 +2026,13 @@ function shellHtml(): string {
         </div>
         <div id="arena-hint" class="arena-hint" data-arena-hint hidden></div>
         <div class="arena-actions">
-          <label class="control-profile-picker">
-            <span class="control-profile-picker__label">Controls</span>
-            <select id="control-profile-select" class="control-profile-picker__select" aria-label="Control profile">
-              ${CONTROL_PROFILE_OPTIONS.map(
-                (option) => `<option value="${option.value}">${option.label}</option>`,
-              ).join('')}
-            </select>
-          </label>
+          ${hudCustomizerTriggerHtml()}
           ${chatTriggerHtml()}
           <button id="leave-room" class="button arena-action-button" type="button">Menu</button>
           <button class="button arena-action-button" type="button" data-wake-lock data-wake-lock-compact aria-label="Keep screen awake" aria-pressed="false">☀</button>
           <button id="export-live-replay" class="button arena-action-button" type="button" disabled>Save replay</button>
         </div>
+        ${hudCustomizerHtml()}
         <dialog id="match-menu" class="match-menu" aria-labelledby="match-menu-title">
           <h2 id="match-menu-title">Match menu</h2>
           <div class="match-menu__actions">

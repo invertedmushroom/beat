@@ -14,6 +14,8 @@ import {
   type UiProfileId,
 } from '../input/profiles';
 import type { CapabilityBucket } from '../input/capabilities';
+import type { JoystickConstraint, PointerWorldMode } from '../input/profileRegistry';
+import { defaultHudCustomConfig, parseHudCustomConfig, type HudCustomConfig } from './hudLayout';
 
 export type SkillBarPosition = 'bottom' | 'left' | 'right';
 export type TouchHandedness = 'right' | 'left';
@@ -126,6 +128,7 @@ export type UiPreferencesV2 = {
   version: 2;
   activeProfileByBucket: Partial<Record<CapabilityBucket, UiProfileId>>;
   customProfile: UiProfile;
+  hudLayout: HudCustomConfig;
   hudScale: number;
   hudDensity: HudDensity;
   traceDefaultOpen: boolean;
@@ -140,6 +143,7 @@ export function defaultUiPreferencesV2(): UiPreferencesV2 {
     version: 2,
     activeProfileByBucket: {},
     customProfile: defaultCustomProfile(),
+    hudLayout: defaultHudCustomConfig(),
     hudScale: 1,
     hudDensity: 'detailed',
     traceDefaultOpen: false,
@@ -183,6 +187,7 @@ export function parseUiPreferencesV2(value: unknown): UiPreferencesV2 {
     version: 2,
     activeProfileByBucket: parseProfileByBucket(value.activeProfileByBucket),
     customProfile: parseProfile(value.customProfile, defaults.customProfile),
+    hudLayout: parseHudCustomConfig(value.hudLayout),
     hudScale: readNumber(value.hudScale, defaults.hudScale, 0.75, 1.35),
     hudDensity: readEnum(value.hudDensity, ['detailed', 'compact'], defaults.hudDensity),
     traceDefaultOpen:
@@ -272,6 +277,16 @@ function parseProfile(value: unknown, fallback: UiProfile): UiProfile {
   const layouts: readonly SkillBarLayout[] = ['bottom', 'left', 'right', 'cluster-right'];
   const hints: readonly HintVerbosity[] = ['auto', 'minimal', 'verbose'];
   const handedness: readonly Handedness[] = ['left', 'right'];
+  const constraints: readonly JoystickConstraint[] = ['none', 'tank-steering', 'cardinal', 'horizontal-drop'];
+  const pointerModes: readonly PointerWorldMode[] = ['none', 'tap-target', 'tap-fire'];
+  const joystickConstraint =
+    typeof value.joystickConstraint === 'string' && constraints.includes(value.joystickConstraint as JoystickConstraint)
+      ? (value.joystickConstraint as JoystickConstraint)
+      : fallback.joystickConstraint;
+  const pointerWorldMode =
+    typeof value.pointerWorldMode === 'string' && pointerModes.includes(value.pointerWorldMode as PointerWorldMode)
+      ? (value.pointerWorldMode as PointerWorldMode)
+      : fallback.pointerWorldMode;
   return {
     id: VALID_PROFILE_IDS.includes(value.id as UiProfileId) ? (value.id as UiProfileId) : fallback.id,
     movementWidget: readEnum(value.movementWidget, movementWidgets, fallback.movementWidget),
@@ -285,5 +300,7 @@ function parseProfile(value: unknown, fallback: UiProfile): UiProfile {
     widgetOpacity: readNumber(value.widgetOpacity, fallback.widgetOpacity, 0.25, 1),
     handedness: readEnum(value.handedness, handedness, fallback.handedness),
     hints: readEnum(value.hints, hints, fallback.hints),
+    ...(joystickConstraint !== undefined ? { joystickConstraint } : {}),
+    ...(pointerWorldMode !== undefined ? { pointerWorldMode } : {}),
   };
 }

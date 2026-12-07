@@ -32,7 +32,7 @@
   white-space: nowrap;
 }
 .replay-live-status { position: absolute; top: 110px; right: 14px; font-size: 11px; opacity: 0.7; pointer-events: none; }
-.is-replay #skill-bar, .is-replay #touch-controls, .is-replay #arena-log, .is-replay .control-profile-picker, .is-replay #replay-live-status, .is-replay #chat-toggle, .is-replay #chat-ambient, .is-replay #chat-panel { display: none; }
+.is-replay #skill-bar, .is-replay #touch-controls, .is-replay #arena-log, .is-replay .control-profile-picker, .is-replay #controls-toggle, .is-replay #controls-drawer, .is-replay #hud-edit-banner, .is-replay #replay-live-status, .is-replay #chat-toggle, .is-replay #chat-ambient, .is-replay #chat-panel { display: none; }
 .game-hud-only :is(.hud, #arena-log) { display: none; }
 .game-hud-only:not(.has-skill-slots) #skill-bar { display: none; }
 .game-hud-only .skill-slot.is-unused { display: none; }
@@ -980,7 +980,7 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   display: grid;
   grid-template-columns: repeat(4, 74px);
   gap: 8px;
-  transform: translateX(-50%);
+  transform: translate(calc(-50% + var(--hud-skills-x, 0px)), var(--hud-skills-y, 0px));
 }
 
 .app-shell[data-skill-bar-position='left'] .skill-bar,
@@ -989,7 +989,7 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   bottom: auto;
   grid-template-columns: 74px;
   grid-auto-flow: row;
-  transform: translateY(-50%);
+  transform: translate(var(--hud-skills-x, 0px), calc(-50% + var(--hud-skills-y, 0px)));
 }
 
 .app-shell[data-skill-bar-position='left'] .skill-bar {
@@ -1208,12 +1208,14 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
 .touch-pad--move {
   bottom: max(20px, env(safe-area-inset-bottom));
   left: max(20px, env(safe-area-inset-left));
+  transform: translate(var(--hud-move-x, 0px), var(--hud-move-y, 0px));
 }
 
 .touch-pad--fire {
   right: max(20px, env(safe-area-inset-right));
   bottom: max(20px, env(safe-area-inset-bottom));
   border-color: rgba(255, 230, 109, 0.35);
+  transform: translate(var(--hud-fire-x, 0px), var(--hud-fire-y, 0px));
 }
 
 .touch-knob {
@@ -1251,6 +1253,207 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
 
 .app-shell[data-show-move-pad='false'] .touch-pad--move {
   display: none;
+}
+
+/* Allow showing touch controls on desktop or during HUD Edit mode. */
+.app-shell[data-force-touch='true'] .touch-controls,
+.arena-view.is-editing-hud .touch-controls {
+  display: block;
+}
+
+.button--small {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+/* Controls & HUD Customizer Drawer + On-Screen Edit Mode */
+.controls-drawer {
+  position: absolute;
+  top: max(56px, calc(env(safe-area-inset-top) + 54px));
+  right: max(14px, env(safe-area-inset-right));
+  z-index: 12;
+  width: min(350px, calc(100vw - 28px));
+  max-height: calc(100dvh - 84px);
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid rgba(255, 224, 130, 0.28);
+  border-radius: 14px;
+  background: rgba(15, 22, 30, 0.92);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  color: #f5f3ed;
+}
+
+.controls-drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.controls-drawer__title {
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+}
+
+.controls-drawer__badge {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #9ef3ce;
+  opacity: 0.85;
+}
+
+.controls-drawer__body {
+  display: grid;
+  gap: 12px;
+}
+
+.controls-section {
+  display: grid;
+  gap: 6px;
+}
+
+.controls-section--inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.controls-section__label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #c9dddd;
+}
+
+.controls-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.controls-chip,
+.controls-seg {
+  appearance: none;
+  border: 1px solid rgba(245, 243, 237, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6ecec;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+
+.controls-chip.is-selected,
+.controls-seg.is-selected {
+  border-color: #ffda79;
+  background: rgba(255, 218, 121, 0.2);
+  color: #fff6d6;
+  font-weight: 600;
+}
+
+.controls-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.controls-segmented .controls-seg {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+.controls-sliders {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.controls-slider {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: #d6e2e2;
+}
+
+.controls-slider input[type='range'] {
+  width: 100%;
+  accent-color: #f5b858;
+}
+
+.controls-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #e2e8ea;
+  cursor: pointer;
+}
+
+.controls-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
+.controls-advanced {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 8px;
+  font-size: 12px;
+  color: #b7c9cc;
+}
+
+.controls-advanced summary {
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+
+.controls-advanced select {
+  width: 100%;
+}
+
+.hud-edit-banner {
+  position: absolute;
+  top: max(58px, calc(env(safe-area-inset-top) + 56px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 218, 121, 0.6);
+  border-radius: 999px;
+  background: rgba(15, 22, 30, 0.94);
+  color: #fff2c6;
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.hud-edit-banner__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.arena-view.is-editing-hud .touch-pad,
+.arena-view.is-editing-hud .skill-bar {
+  outline: 2px dashed rgba(255, 218, 121, 0.9);
+  outline-offset: 4px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.arena-view.is-editing-hud .is-dragging-hud {
+  outline-color: #9ef3ce;
+  cursor: grabbing;
 }
 
 .arena-hint {
@@ -1527,7 +1730,7 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
     left: auto;
     grid-template-columns: repeat(2, 58px);
     gap: 8px;
-    transform: none;
+    transform: translate(var(--hud-skills-x, 0px), var(--hud-skills-y, 0px));
   }
 
   /* When the right fire pad is hidden, drop the skill buttons straight into the
@@ -1557,6 +1760,100 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
     font-size: 10px;
     white-space: normal;
   }
+}
+
+/* Orientation-aware skill bar layout presets (placed after coarse/mobile defaults
+   so explicit user preset choices override default mobile placement). */
+.app-shell[data-hud-preset='thumb-cluster'] .skill-bar {
+  top: auto;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(28px, env(safe-area-inset-bottom));
+  left: auto;
+  grid-template-columns: repeat(2, auto);
+  grid-auto-flow: row;
+  gap: 12px;
+  transform: translate(var(--hud-skills-x, 0px), var(--hud-skills-y, 0px));
+}
+
+.app-shell[data-hud-preset='thumb-cluster'][data-show-fire-pad='true'] .skill-bar {
+  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 134px);
+}
+
+.app-shell[data-hud-preset='thumb-cluster'][data-touch-handedness='left'] .skill-bar {
+  right: auto;
+  left: max(20px, env(safe-area-inset-left));
+}
+
+.app-shell[data-hud-preset='thumb-cluster'] .skill-slot {
+  width: calc(68px * var(--touch-scale));
+  height: calc(68px * var(--touch-scale));
+}
+
+.app-shell[data-hud-preset='bottom-bar'] .skill-bar {
+  top: auto;
+  right: auto;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: 50%;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  gap: 8px;
+  transform: translate(calc(-50% + var(--hud-skills-x, 0px)), var(--hud-skills-y, 0px));
+}
+
+.app-shell[data-hud-preset='bottom-bar'] .skill-slot {
+  width: calc(62px * var(--touch-scale));
+  height: calc(62px * var(--touch-scale));
+}
+
+.app-shell[data-hud-preset='compact-strip'] .skill-bar {
+  top: auto;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: auto;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  gap: 6px;
+  transform: translate(var(--hud-skills-x, 0px), var(--hud-skills-y, 0px));
+}
+
+.app-shell[data-hud-preset='compact-strip'][data-show-fire-pad='true'] .skill-bar {
+  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 134px);
+}
+
+.app-shell[data-hud-preset='compact-strip'][data-touch-handedness='left'] .skill-bar {
+  right: auto;
+  left: max(18px, env(safe-area-inset-left));
+}
+
+.app-shell[data-hud-preset='compact-strip'] .skill-slot {
+  width: calc(50px * var(--touch-scale));
+  height: calc(50px * var(--touch-scale));
+  padding: 4px;
+}
+
+.app-shell[data-hud-preset='compact-strip'] .skill-slot__name {
+  font-size: 9px;
+}
+
+.app-shell[data-hud-preset='side-rail'] .skill-bar {
+  top: 50%;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: auto;
+  left: auto;
+  grid-template-columns: auto;
+  grid-auto-flow: row;
+  gap: 8px;
+  transform: translate(var(--hud-skills-x, 0px), calc(-50% + var(--hud-skills-y, 0px)));
+}
+
+.app-shell[data-hud-preset='side-rail'][data-touch-handedness='left'] .skill-bar {
+  right: auto;
+  left: max(16px, env(safe-area-inset-left));
+}
+
+.app-shell[data-hud-preset='side-rail'] .skill-slot {
+  width: calc(58px * var(--touch-scale));
+  height: calc(58px * var(--touch-scale));
 }
 
 @media (max-width: 940px) {

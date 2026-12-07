@@ -1,6 +1,6 @@
 import type { PlayerInput } from '../engine/protocol';
 import type { UiProfileId } from './profiles';
-import { getProfileBehavior } from './profileRegistry';
+import { getProfileBehavior, type ProfileBehavior } from './profileRegistry';
 
 type InputListener = (input: PlayerInput) => void;
 
@@ -37,7 +37,8 @@ export class InputController {
   private queuedSlotPresses: number[] = [];
   private queuedSlotReleases: number[] = [];
   private interval?: number;
-  private activeProfileId: UiProfileId = 'desktop-kbm';
+  private activeBehavior: ProfileBehavior = getProfileBehavior('desktop-kbm');
+  private touchControlsPaused = false;
 
   constructor(
     private readonly target: HTMLCanvasElement,
@@ -114,7 +115,16 @@ export class InputController {
   }
 
   setControlProfile(profileId: UiProfileId): void {
-    this.activeProfileId = profileId;
+    this.activeBehavior = getProfileBehavior(profileId);
+  }
+
+  setControlBehavior(behavior: ProfileBehavior): void {
+    this.activeBehavior = behavior;
+  }
+
+  setTouchControlsPaused(paused: boolean): void {
+    this.touchControlsPaused = paused;
+    if (paused) this.reset(true);
   }
 
   getTouchMove(): Vec2 {
@@ -197,7 +207,7 @@ export class InputController {
     let moveX: number;
     let moveY: number;
 
-    const behavior = getProfileBehavior(this.activeProfileId);
+    const behavior = this.activeBehavior;
     const firePadIsSteer = behavior.firePadRole === 'tank-steer';
     if (firePadIsSteer) {
       // Right pad is repurposed as horizontal steering; left pad is vertical-only.
@@ -334,6 +344,7 @@ export class InputController {
   };
 
   private readonly onJoystickPointerDown = (event: PointerEvent): void => {
+    if (this.touchControlsPaused) return;
     this.joystickPointerId = event.pointerId;
     this.controls?.joystick.setPointerCapture(event.pointerId);
     this.updateJoystick(event);
@@ -356,11 +367,12 @@ export class InputController {
   };
 
   private readonly onFirePointerDown = (event: PointerEvent): void => {
+    if (this.touchControlsPaused) return;
     this.firePointerId = event.pointerId;
     this.firePressed = true;
     this.controls?.firePad.setPointerCapture(event.pointerId);
     this.updateFire(event);
-    if (getProfileBehavior(this.activeProfileId).firePadRole !== 'tank-steer') {
+    if (this.activeBehavior.firePadRole !== 'tank-steer') {
       this.queueSlotPress(0);
     }
   };
@@ -376,7 +388,7 @@ export class InputController {
       return;
     }
     this.updateFire(event);
-    if (getProfileBehavior(this.activeProfileId).firePadRole !== 'tank-steer') {
+    if (this.activeBehavior.firePadRole !== 'tank-steer') {
       this.rememberTouchAim();
       this.queueCast(0);
       this.queueSlotRelease(0);
@@ -392,6 +404,7 @@ export class InputController {
   };
 
   private readonly onSkillPointerDown = (event: PointerEvent): void => {
+    if (this.touchControlsPaused) return;
     const button = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
     const slot = button ? slotFromElement(button) : undefined;
     if (!button || slot === undefined) {
@@ -447,7 +460,7 @@ export class InputController {
 
   private updateJoystick(event: PointerEvent): void {
     const stick = this.readPadVector(event, this.controls?.joystick);
-    const constraint = getProfileBehavior(this.activeProfileId).joystickConstraint;
+    const constraint = this.activeBehavior.joystickConstraint;
     if (constraint === 'tank-steering') {
       stick.value.x = 0;
       stick.offset.x = 0;
@@ -473,7 +486,7 @@ export class InputController {
 
   private updateFire(event: PointerEvent): void {
     const stick = this.readPadVector(event, this.controls?.firePad);
-    if (getProfileBehavior(this.activeProfileId).firePadRole === 'tank-steer') {
+    if (this.activeBehavior.firePadRole === 'tank-steer') {
       stick.value.y = 0;
       stick.offset.y = 0;
       this.touchAim = stick.value;
