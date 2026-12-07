@@ -38,8 +38,10 @@ describe('profile registry', () => {
     expect(getProfileBehavior('tank-touch').joystickConstraint).toBe('tank-steering');
   });
 
-  it('orthogonal-touch has cardinal joystick constraint', () => {
+  it('orthogonal-touch has cardinal joystick constraint, platform-buttons uses horizontal-drop, and platform-touch stays unconstrained', () => {
     expect(getProfileBehavior('orthogonal-touch').joystickConstraint).toBe('cardinal');
+    expect(getProfileBehavior('platform-buttons').joystickConstraint).toBe('horizontal-drop');
+    expect(getProfileBehavior('platform-touch').joystickConstraint).toBe('none');
   });
 
   it('tap-fire and tank-single-tap both use the tap-fire pointer-world mode', () => {
@@ -71,7 +73,7 @@ describe('profile registry', () => {
   });
 
   it('coerces incompatible profiles to the expected rules-aware fallbacks', () => {
-    expect(coerceProfileToRules('mmo-touch', { movement: 'platform', aim: 'free' })).toBe('platform-touch');
+    expect(coerceProfileToRules('mmo-touch', { movement: 'platform', aim: 'free' })).toBe('platform-buttons');
     expect(coerceProfileToRules('mmo-touch', { movement: 'tank', aim: 'free' })).toBe('tank-touch');
     expect(coerceProfileToRules('mmo-touch', { movement: 'orthogonal', aim: 'free' })).toBe('orthogonal-touch');
     expect(coerceProfileToRules('tank-single-tap', { movement: 'tank', aim: 'facing' })).toBe('tank-touch');
@@ -97,7 +99,7 @@ describe('profile registry', () => {
   });
 
   it('profiles without overrides declare an empty overrides array', () => {
-    for (const id of ['desktop-kbm', 'mmo-touch', 'tank-touch', 'platform-touch', 'orthogonal-touch'] as const) {
+    for (const id of ['desktop-kbm', 'mmo-touch', 'tank-touch', 'platform-touch', 'platform-buttons', 'orthogonal-touch'] as const) {
       expect(getProfileBehavior(id).overrides.length).toBe(0);
     }
   });

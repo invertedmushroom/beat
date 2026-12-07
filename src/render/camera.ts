@@ -8,10 +8,22 @@ export type GameCameraSpec = {
   mode: CameraMode;
   /** World meters visible vertically when mode === 'follow-local' (default 14 m). */
   viewportWorldHeight?: number;
+  /** Minimum world meters visible horizontally on narrow/portrait viewports when mode === 'follow-local'. */
+  minViewportWorldWidth?: number;
   /** Smooth follow damping rate (1/s); 0 = rigid lock. */
   followDamping?: number;
-  /** Optional look-ahead along aim/velocity in world meters. */
+  /** Gentle vertical damping when settling onto a new grounded elevation (1/s). */
+  verticalFollowDamping?: number;
+  /** Vertical deadzone half-height in meters so normal jumps do not bob the camera. */
+  verticalDeadzoneMeters?: number;
+  /** Vertical framing bias in meters (negative places player slightly below screen center for headroom). */
+  verticalBiasMeters?: number;
+  /** Optional look-ahead along facing/run direction in world meters. */
   lookAheadMeters?: number;
+  /** Optional mouse edge-peek distance in world meters (only active near viewport edges). */
+  edgePeekMeters?: number;
+  /** Normalized inner viewport radius [0..1) where mouse movement does not shift camera (default 0.68). */
+  edgePeekDeadzone?: number;
 };
 
 export const DEFAULT_FOLLOW_VIEWPORT_HEIGHT = 14;
@@ -37,9 +49,13 @@ export function createCameraState(
 ): CameraState {
   const bounds: WorldBounds = 'arena' in rulesetOrBounds ? rulesetOrBounds.arena : rulesetOrBounds;
   const clampedZoom = Math.max(0.1, zoom);
+  const scaleByHeight = viewportHeight / Math.max(1, spec?.viewportWorldHeight ?? DEFAULT_FOLLOW_VIEWPORT_HEIGHT);
+  const scaleByWidth = spec?.minViewportWorldWidth
+    ? viewportWidth / Math.max(1, spec.minViewportWorldWidth)
+    : Infinity;
   const baseScale =
     spec?.mode === 'follow-local'
-      ? viewportHeight / Math.max(1, spec.viewportWorldHeight ?? DEFAULT_FOLLOW_VIEWPORT_HEIGHT)
+      ? Math.min(scaleByHeight, scaleByWidth)
       : Math.min(viewportWidth / (bounds.width + 4), viewportHeight / (bounds.height + 4));
   const scale = Math.max(0.001, baseScale * clampedZoom);
   const center = clampCameraCenter(bounds, viewportWidth, viewportHeight, scale, target ?? { x: 0, y: 0 });
@@ -71,6 +87,110 @@ export function computeLookAheadTarget(
     x: target.x + (direction.x / mag) * lookAheadMeters,
     y: target.y + (direction.y / mag) * lookAheadMeters,
   };
+}
+
+/**
+ * Computes a smooth camera peek offset that stays exactly (0, 0) while the pointer
+ * is inside the central deadzone, and eases in only near viewport edges.
+ */
+export function computeEdgePeekOffset(
+  pointerNorm: Vec2 | undefined,
+  maxPeekMeters: number,
+  deadzone = 0.68,
+): Vec2 {
+  if (!pointerNorm || !Number.isFinite(maxPeekMeters) || maxPeekMeters <= 0) {
+    return { x: 0, y: 0 };
+  }
+  const dz = Math.max(0, Math.min(0.95, deadzone));
+  const axis = (n: number) => {
+    const abs = Math.abs(n);
+    if (abs <= dz) return 0;
+    const t = Math.min(1, (abs - dz) / (1 - dz));
+    return Math.sign(n) * t * t * maxPeekMeters;
+  };
+  return { x: axis(pointerNorm.x), y: axis(pointerNorm.y) * 0.7 };
+}
+
+export type FollowTargetSample = {
+  x: number;
+  y: number;
+  vx?: number;
+  vy?: number;
+  facingDx?: number;
+  aimDx?: number;
+  aimDy?: number;
+};
+
+/**
+ * Ergonomic follow-local camera step:
+ * - Horizontal look-ahead follows facing/run direction (clamped cleanly for portrait screens).
+ * - Mouse look-ahead only engages near screen edges (never jitters in center).
+ * - Vertical deadzone suppresses jump bobbing and gently settles onto new grounded elevations.
+ */
+export function stepFollowCamera(
+  current: Vec2 | undefined,
+  player: FollowTargetSample,
+  visibleWidth: number,
+  dtSeconds: number,
+  spec: GameCameraSpec,
+  pointerNorm?: Vec2,
+): Vec2 {
+  const vx = player.vx ?? 0;
+  const vy = player.vy ?? 0;
+  const lookAhead = spec.lookAheadMeters ?? 0;
+  const edgePeek = computeEdgePeekOffset(pointerNorm, spec.edgePeekMeters ?? 0, spec.edgePeekDeadzone ?? 0.68);
+  const deadzone = spec.verticalDeadzoneMeters ?? 0;
+  const biasY = spec.verticalBiasMeters ?? 0;
+
+  let desiredX = player.x + edgePeek.x;
+  let desiredY = player.y + biasY + edgePeek.y;
+
+  if (lookAhead > 0) {
+    if (deadzone > 0) {
+      // Platformer horizontal framing: bias smoothly ahead of facing/run direction, never jump vy.
+      const facing = Math.abs(vx) > 0.35 ? Math.sign(vx) : (player.facingDx !== undefined && Math.abs(player.facingDx) > 0.1 ? Math.sign(player.facingDx) : 1);
+      const maxHorizontalAhead = visibleWidth > 0 ? Math.min(lookAhead, visibleWidth * 0.24) : lookAhead;
+      desiredX = player.x + facing * maxHorizontalAhead + edgePeek.x;
+    } else {
+      const velMag = Math.hypot(vx, vy);
+      if (velMag > 0.25) {
+        const ahead = computeLookAheadTarget(player, { x: vx, y: vy }, lookAhead);
+        desiredX = ahead.x + edgePeek.x;
+        desiredY = ahead.y + biasY + edgePeek.y;
+      }
+    }
+  }
+
+  if (!current) {
+    return { x: desiredX, y: desiredY };
+  }
+
+  const dt = Math.max(0, dtSeconds);
+  const horizDamping = spec.followDamping ?? 0;
+  const nextX = stepCameraFollow(current, { x: desiredX, y: current.y }, dt, horizDamping).x;
+
+  if (deadzone <= 0) {
+    const nextY = stepCameraFollow(current, { x: current.x, y: desiredY }, dt, horizDamping).y;
+    return { x: nextX, y: nextY };
+  }
+
+  const baseTargetY = player.y + biasY;
+  const settled = Math.abs(vy) < 0.2;
+  const offsetFromCam = baseTargetY - current.y;
+  let nextY = current.y;
+  if (Math.abs(offsetFromCam) > deadzone) {
+    // Player climbed or dropped past the vertical deadzone: track smoothly to keep them framed.
+    const edgeTargetY = baseTargetY - Math.sign(offsetFromCam) * deadzone + edgePeek.y;
+    nextY = stepCameraFollow(current, { x: current.x, y: edgeTargetY }, dt, horizDamping).y;
+  } else if (settled) {
+    // Gently settle camera onto the new standing platform elevation without jerking.
+    const vertDamping = spec.verticalFollowDamping ?? Math.max(1.5, horizDamping * 0.42);
+    nextY = stepCameraFollow(current, { x: current.x, y: baseTargetY + edgePeek.y }, dt, vertDamping).y;
+  } else if (Math.abs(edgePeek.y) > 0.01) {
+    nextY = stepCameraFollow(current, { x: current.x, y: current.y + edgePeek.y * 0.35 }, dt, Math.max(2, horizDamping * 0.4)).y;
+  }
+
+  return { x: nextX, y: nextY };
 }
 
 /**

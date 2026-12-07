@@ -46,6 +46,16 @@ describe('ui preferences', () => {
     });
   });
 
+  it('defaults Hide IP via TURN (relayOnly) to true and remembers trimmed displayName', () => {
+    expect(defaultUiPreferences().relayOnly).toBe(true);
+    expect(parseUiPreferences({}).relayOnly).toBe(true);
+    expect(parseUiPreferences({ relayOnly: false }).relayOnly).toBe(false);
+
+    const storage = new MemoryStorage();
+    saveUiPreferences({ ...defaultUiPreferences(), displayName: '  Captain Ada  ' }, storage);
+    expect(loadUiPreferences(storage).displayName).toBe('Captain Ada');
+  });
+
   it('saves and loads from storage without touching the rules fingerprint', () => {
     const storage = new MemoryStorage();
     const ruleset = createDefaultRuleset();

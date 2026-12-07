@@ -28,10 +28,10 @@ export function registerGame<TConfig>(descriptor: GameDescriptor<TConfig>, creat
   if ((games.get(descriptor.id)?.descriptor.version ?? 0) <= descriptor.version) games.set(descriptor.id, entry);
 }
 
-// Register built-in Arena Classic immediately.
-registerGame<Ruleset>(arenaClassicDescriptor, createArenaClassicClientModule);
+// Register built-in games; Floodgate Ferry is first so the main menu defaults to it.
 registerGame(singleCrossing, config => createPlatformerClient(config, singleCrossing.version));
 registerGame(platformer, createPlatformerClient);
+registerGame<Ruleset>(arenaClassicDescriptor, createArenaClassicClientModule);
 
 export function listGameDescriptors(): GameDescriptor[] {
   return [...games.values()].map((entry) => entry.descriptor);

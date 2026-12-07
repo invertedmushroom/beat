@@ -27,6 +27,7 @@ export type UiProfileId =
   | 'tank-single'
   | 'tank-single-tap'
   | 'platform-touch'
+  | 'platform-buttons'
   | 'orthogonal-touch'
   | 'custom';
 
@@ -155,6 +156,19 @@ const BUILTIN_PROFILES: Readonly<Record<Exclude<UiProfileId, 'custom'>, UiProfil
     handedness: 'right',
     hints: 'auto',
   },
+  'platform-buttons': {
+    id: 'platform-buttons',
+    movementWidget: 'leftStick',
+    aimWidget: 'skillDragOnly',
+    showFirePad: false,
+    showMovePad: true,
+    showJumpButton: false,
+    skillBarLayout: 'cluster-right',
+    widgetScale: 1.05,
+    widgetOpacity: 0.9,
+    handedness: 'right',
+    hints: 'auto',
+  },
   'orthogonal-touch': {
     id: 'orthogonal-touch',
     movementWidget: 'leftStick',
@@ -179,6 +193,7 @@ export const BUILTIN_PROFILE_IDS: readonly Exclude<UiProfileId, 'custom'>[] = Ob
   'tank-single',
   'tank-single-tap',
   'platform-touch',
+  'platform-buttons',
   'orthogonal-touch',
 ]);
 

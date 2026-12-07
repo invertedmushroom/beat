@@ -459,6 +459,12 @@ export class InputController {
         stick.value.x = 0;
         stick.offset.x = 0;
       }
+    } else if (constraint === 'horizontal-drop') {
+      // Allow free 360° knob travel (so tilting upward smoothly adjusts horizontal speed
+      // just like tilting downward), while suppressing upward moveY so stick-up never jumps.
+      if (stick.value.y < 0) {
+        stick.value.y = 0;
+      }
     }
     this.touchMove = stick.value;
     this.controls?.joystickKnob.style.setProperty('--knob-x', `${stick.offset.x}px`);

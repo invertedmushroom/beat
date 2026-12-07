@@ -5,10 +5,21 @@ import { isPlatformerFrame } from './state';
 export type PlatformerConfig = { levelId: string };
 export const platformer: GameDescriptor<PlatformerConfig> = {
   id: 'platformer', version: 2, name: 'Floodgate Ferry', tickRate: 30, maxPlayers: 2,
-  description: 'A co-op platformer for 1–2 players. Ride the ferry, climb the bellows gallery and cross the counterweight works.',
+  description: 'A co-op platformer for 1–2 players. Ride the ferry, climb the bellows gallery, cross the counterweight works, and unlock the sluice vault.',
   controlModes: { movement: 'platform', aim: 'free' },
   worldBounds: campaignBounds,
-  camera: { mode: 'follow-local', viewportWorldHeight: 13, followDamping: 9, lookAheadMeters: 1.6 },
+  camera: {
+    mode: 'follow-local',
+    viewportWorldHeight: 13,
+    minViewportWorldWidth: 11.5,
+    followDamping: 7.5,
+    verticalFollowDamping: 3.2,
+    verticalDeadzoneMeters: 2.8,
+    verticalBiasMeters: -0.6,
+    lookAheadMeters: 2.2,
+    edgePeekMeters: 2.2,
+    edgePeekDeadzone: 0.68,
+  },
   setupPicker: { label: 'Starting level', choices: startingLevels },
   createDefaultConfig: () => ({ levelId: firstLevel.id }),
   validateConfig(raw) {

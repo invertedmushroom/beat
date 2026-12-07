@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultRuleset } from '../engine/defaultRules';
 import {
+  computeEdgePeekOffset,
   computeLookAheadTarget,
   createCameraState,
   isCircleVisible,
   isRectVisible,
   stepCameraFollow,
+  stepFollowCamera,
   viewportToWorld,
   worldToViewport,
 } from './camera';
@@ -110,5 +112,45 @@ describe('camera transforms', () => {
 
     expect(isCircleVisible(camera, 5, 2, 0.5)).toBe(true);
     expect(isCircleVisible(camera, 60, 0, 0.5)).toBe(false);
+  });
+
+  it('suppresses vertical jump bobbing within deadzone, peeks only near mouse edges, and frames portrait ahead', () => {
+    const spec = {
+      mode: 'follow-local' as const,
+      viewportWorldHeight: 13,
+      minViewportWorldWidth: 11.5,
+      followDamping: 7.5,
+      verticalFollowDamping: 3.2,
+      verticalDeadzoneMeters: 2.8,
+      verticalBiasMeters: -0.6,
+      lookAheadMeters: 2.2,
+      edgePeekMeters: 2.2,
+      edgePeekDeadzone: 0.68,
+    };
+
+    // 1. Portrait phone (390x844) preserves at least 11.5 m horizontal view and frames rider ahead of center.
+    const portraitTarget = stepFollowCamera(undefined, { x: 0, y: 2.2, vx: 0, vy: 0, facingDx: 1 }, 11.5, 0, spec);
+    const portraitCam = createCameraState({ width: 96, height: 20 }, 390, 844, portraitTarget, 1, spec);
+    expect(390 / portraitCam.scale).toBeCloseTo(11.5, 4);
+    const riderScreen = worldToViewport(portraitCam, 0, 2.2);
+    // Rider should sit comfortably in the left ~35% of the portrait viewport, leaving >60% visible ahead.
+    expect(riderScreen.x).toBeLessThan(390 * 0.4);
+    expect(riderScreen.x).toBeGreaterThan(390 * 0.2);
+
+    // 2. Normal airborne jump inside verticalDeadzoneMeters (2.8 m) keeps camera Y steady (no jump bobbing).
+    const startCam = { x: portraitTarget.x, y: portraitTarget.y };
+    const midJump = stepFollowCamera(startCam, { x: 1.0, y: 0.3, vx: 4, vy: -8, facingDx: 1 }, 16, 1 / 30, spec);
+    expect(midJump.y).toBeCloseTo(startCam.y, 6);
+
+    // Climbing well beyond vertical deadzone smoothly tracks upward.
+    const highClimb = stepFollowCamera(startCam, { x: 1.0, y: -3.5, vx: 0, vy: -6, facingDx: 1 }, 16, 0.1, spec);
+    expect(highClimb.y).toBeLessThan(startCam.y - 0.3);
+
+    // 3. Mouse movement inside the inner 68% viewport deadzone causes zero camera peek; near edge peeks smoothly.
+    expect(computeEdgePeekOffset({ x: 0.5, y: -0.4 }, 2.2, 0.68)).toEqual({ x: 0, y: 0 });
+    expect(computeEdgePeekOffset({ x: -0.65, y: 0.65 }, 2.2, 0.68)).toEqual({ x: 0, y: 0 });
+    const rightEdgePeek = computeEdgePeekOffset({ x: 0.96, y: 0 }, 2.2, 0.68);
+    expect(rightEdgePeek.x).toBeGreaterThan(1.4);
+    expect(rightEdgePeek.y).toBe(0);
   });
 });

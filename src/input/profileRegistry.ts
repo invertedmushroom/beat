@@ -22,9 +22,10 @@ export type OverrideKey = 'single-stick-tank' | 'tap-move' | 'tap-fire';
 
 /** Visual + mechanical constraint applied to the left-side movement pad. */
 export type JoystickConstraint =
-  | 'none'           // analog 360-degree stick
-  | 'tank-steering'  // forward/back only (Y axis); X locked
-  | 'cardinal';      // dominant-axis lock (4-way gate)
+  | 'none'            // analog 360-degree stick
+  | 'tank-steering'   // forward/back only (Y axis); X locked
+  | 'cardinal'        // dominant-axis lock (4-way gate)
+  | 'horizontal-drop'; // left/right + down drop-through; suppresses upward jump on stick
 
 /**
  * Role of the right-side pad. `'aim-and-fire'` is the standard mmo-touch
@@ -154,6 +155,17 @@ const BEHAVIORS: Readonly<Record<Exclude<UiProfileId, 'custom'>, ProfileBehavior
     compatibleMovementModes: TWIN_STICK_AND_PLATFORM,
     compatibleAimModes: ALL_AIM_MODES,
   },
+  'platform-buttons': {
+    id: 'platform-buttons',
+    label: 'Platform: stick + buttons',
+    overrides: NONE,
+    joystickConstraint: 'horizontal-drop',
+    firePadRole: 'aim-and-fire',
+    pointerWorldMode: 'none',
+    disablesMouseAim: false,
+    compatibleMovementModes: TWIN_STICK_AND_PLATFORM,
+    compatibleAimModes: ALL_AIM_MODES,
+  },
   'orthogonal-touch': {
     id: 'orthogonal-touch',
     label: 'Touch: orthogonal stick',
@@ -194,7 +206,7 @@ export function coerceProfileToRules(profile: UiProfileId, rules: RulesShape): U
     return profile;
   }
   if (rules.movement === 'platform') {
-    return 'platform-touch';
+    return 'platform-buttons';
   }
   if (rules.movement === 'tank') {
     return 'tank-touch';

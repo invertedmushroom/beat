@@ -5,14 +5,12 @@ import { pressworks } from './pressworks';
 import { vault } from './vault';
 
 export const firstLevel = floodgate;
-const campaign = [floodgate, bellows, pressworks];
-const levels = [...campaign, vault];
+const levels = [floodgate, bellows, pressworks, vault];
 export const startingLevels = levels.map(({ id, name }) => ({ id, label: name, config: { levelId: id } }));
 // Every stage in this version uses one coordinate envelope on the wire and in archives.
 export const campaignBounds = { width: 148, height: 22 };
 export function successor(level: typeof firstLevel) {
-  const index = campaign.indexOf(level);
-  return index >= 0 ? campaign[index + 1] : undefined;
+  return levels[levels.indexOf(level) + 1];
 }
 for (const level of levels) {
   validatePlatformerLevel(level);

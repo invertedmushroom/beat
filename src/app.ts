@@ -19,6 +19,7 @@ import { PointerWorldAdapter } from './input/PointerWorldAdapter';
 import { BUILTIN_PROFILE_IDS, type UiProfileId } from './input/profiles';
 import { getControlProfileOptions, getProfileBehavior, type OverrideKey } from './input/profileRegistry';
 import { installTapFirePointerGesture } from './input/tapFirePointerGesture';
+import { applyTapMove, createTapMoveState, setTapMoveTarget, type TapMoveState } from './input/tapMove';
 import { HostMigrationCoordinator } from './net/hostMigration';
 import { SnapshotSmoother, type SnapshotSmoothingStats } from './net/snapshotSmoothing';
 import { HostSession, ClientSession, type NetDiagnostics } from './net/webrtc';
@@ -32,6 +33,7 @@ import {
   loadUiPreferences,
   loadUiPreferencesV2,
   resolveActiveProfileId,
+  resolveProfile,
   saveUiPreferences,
   saveUiPreferencesV2,
   type UiPreferences,
@@ -170,11 +172,10 @@ export class BeatApp {
   private uiPreferencesV2: UiPreferencesV2 = defaultUiPreferencesV2();
   private readonly capabilities: InputCapabilities = detectCapabilities();
   private activeControlProfile: UiProfileId = 'desktop-kbm';
-  private tapMoveTarget?: { x: number; y: number };
+  private readonly tapMoveState: TapMoveState = createTapMoveState();
   private pendingTapFire?: { worldX: number; worldY: number };
   private penHoverWorld?: { x: number; y: number };
   private unsubscribePointerWorld?: () => void;
-  private consecutiveStuckTicks = 0;
   private arenaHintTimer?: number;
   private labActorIds = new Set<string>();
   private labSpawnIndex = 0;
@@ -212,7 +213,7 @@ export class BeatApp {
       canOpenHotkey: () => (this.mode === 'host' || this.mode === 'client') && !this.matchMenu.open && !this.endMatchDialog.open,
       onComposerOpenChange: (open) => {
         if (open) {
-          this.tapMoveTarget = undefined;
+          this.clearTapMoveTarget();
           this.pendingTapFire = undefined;
           this.input.reset(true);
         }
@@ -238,10 +239,21 @@ export class BeatApp {
     this.unsubscribeInput = this.input.onInput((input) => this.handleInput(input));
     this.unsubscribeRooms = this.directory.subscribeRooms((rooms) => this.renderRooms(rooms));
     bindSettings(this.menuView, this.uiPreferences, preferences => {
-      this.uiPreferences = preferences;
-      saveUiPreferences(preferences);
+      this.uiPreferences = { ...preferences, displayName: this.uiPreferences.displayName };
+      saveUiPreferences(this.uiPreferences);
       this.applyUiPreferences();
     });
+    if (this.uiPreferences.displayName) {
+      this.displayNameInput.value = this.uiPreferences.displayName;
+    }
+    const persistDisplayName = () => {
+      const nextName = this.displayNameInput.value.trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
+      if (nextName === this.uiPreferences.displayName) return;
+      this.uiPreferences = { ...this.uiPreferences, displayName: nextName };
+      saveUiPreferences(this.uiPreferences);
+    };
+    this.displayNameInput.addEventListener('input', persistDisplayName);
+    this.displayNameInput.addEventListener('change', persistDisplayName);
     this.gameSelect.addEventListener('change', () => this.syncGameSelection());
     this.syncGameSelection();
     this.hostButton.addEventListener('click', () => void this.launchSelectedGame('host'));
@@ -633,8 +645,6 @@ export class BeatApp {
   private applyProfileOverrides(input: PlayerInput): PlayerInput {
     const behavior = getProfileBehavior(this.activeControlProfile);
     if (behavior.overrides.length === 0) {
-      // Keep stuck-tick counter quiet when no profile owns it.
-      this.consecutiveStuckTicks = 0;
       return input;
     }
     let current = input;
@@ -707,71 +717,28 @@ export class BeatApp {
     return { ...input, moveX, moveY };
   }
 
+  private clearTapMoveTarget(): void {
+    setTapMoveTarget(this.tapMoveState, undefined);
+    this.renderer.setTapTarget(undefined);
+  }
+
   /**
    * Overrides movement towards a stored world tap target. Caller (the override
    * dispatcher) only invokes this when the registry routes the active profile
    * to `'tap-move'`; this method assumes that and only checks for the target.
    */
   private applyTapMoveOverride(input: PlayerInput): PlayerInput {
-    if (!this.tapMoveTarget) {
-      this.consecutiveStuckTicks = 0;
-      return input;
-    }
     const renderSnapshot = window.__BEAT_RENDER_SNAPSHOT__;
     const player = renderSnapshot?.players.find((p) => p.playerId === this.localPlayerId)
-                   ?? this.lastSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
-    if (!player) {
-      return input;
-    }
-    const dx = this.tapMoveTarget.x - player.x;
-    const dy = this.tapMoveTarget.y - player.y;
-    const ARRIVAL_RADIUS = 0.4;
-
+      ?? this.lastSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
     const rules = this.ruleset;
-    const movementMode = this.activeControlModes()?.movement;
-    if (movementMode === 'platform' && Math.abs(dx) <= ARRIVAL_RADIUS && dy < -0.3) {
-      this.tapMoveTarget = undefined;
-      this.consecutiveStuckTicks = 0;
-      return { ...input, moveX: 0, moveY: -1 };
-    }
-
-    const dist = Math.hypot(dx, dy);
-    if (dist <= ARRIVAL_RADIUS) {
-      this.tapMoveTarget = undefined;
-      this.consecutiveStuckTicks = 0;
-      return { ...input, moveX: 0, moveY: 0 };
-    }
-    if (movementMode === 'platform') {
-      const isStuckThisFrame = Math.abs(player.vx) < 0.15;
-      if (isStuckThisFrame && Math.abs(dx) > ARRIVAL_RADIUS) {
-        this.consecutiveStuckTicks += 1;
-      } else {
-        this.consecutiveStuckTicks = 0;
-      }
-
-      const isStuck = this.consecutiveStuckTicks > 8;
-      const isClose = Math.abs(dx) < 1.5;
-      const shouldJump = (dy < -0.8 && isClose) || isStuck;
-      const moveX = Math.abs(dx) > ARRIVAL_RADIUS ? Math.sign(dx) : 0;
-      const moveY = shouldJump ? -1 : 0;
-      return { ...input, moveX, moveY };
-    } else if (movementMode === 'tank') {
-      const targetAngle = Math.atan2(dy, dx);
-      const currentAngle = Math.atan2(player.facingDy, player.facingDx);
-      let diff = targetAngle - currentAngle;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-
-      const turnSpeedDegrees = rules?.player.movement.turnSpeedDegrees ?? 180;
-      const tickRate = rules?.tickRate ?? 30;
-      const turnRadians = (turnSpeedDegrees * Math.PI) / 180 / tickRate;
-
-      const moveX = Math.min(1, Math.max(-1, diff / turnRadians));
-      const moveY = Math.abs(diff) > Math.PI / 3 ? 0 : -1;
-      return { ...input, moveX, moveY };
-    }
-
-    return { ...input, moveX: dx / dist, moveY: dy / dist };
+    const next = applyTapMove(this.tapMoveState, input, player, {
+      movementMode: this.activeControlModes()?.movement,
+      turnSpeedDegrees: rules?.player.movement.turnSpeedDegrees,
+      tickRate: rules?.tickRate,
+    });
+    this.renderer.setTapTarget(this.tapMoveState.target);
+    return next;
   }
 
   /**
@@ -950,7 +917,7 @@ export class BeatApp {
   private openMatchMenu(): void {
     if (this.mode === 'idle' || this.matchMenu.open) return;
     if (this.chat.isOpen()) this.chat.close(false);
-    this.tapMoveTarget = undefined;
+    this.clearTapMoveTarget();
     this.pendingTapFire = undefined;
     this.input.reset();
     this.handoffError = '';
@@ -1008,7 +975,7 @@ export class BeatApp {
     const wasReplay = this.mode === 'replay';
     this.replays.endSession();
     this.input.reset(Boolean(this.localPlayerId));
-    this.tapMoveTarget = undefined;
+    this.clearTapMoveTarget();
     this.pendingTapFire = undefined;
     this.penHoverWorld = undefined;
     this.renderer.setAimGhost(undefined);
@@ -1279,8 +1246,11 @@ export class BeatApp {
     shell.dataset.hudDensity = this.uiPreferences.hudDensity;
     shell.dataset.controlBucket = this.capabilities.bucket;
     const profileId = resolveActiveProfileId(this.uiPreferencesV2, this.capabilities.bucket, this.activeControlModes());
+    const profile = resolveProfile(this.uiPreferencesV2, profileId);
     this.controlProfileSelect.value = profileId;
     shell.dataset.controlProfile = profileId;
+    shell.dataset.showMovePad = String(profile.showMovePad);
+    shell.dataset.showFirePad = String(profile.showFirePad);
     this.applyControlProfile(profileId);
     const log = this.root.querySelector<HTMLDetailsElement>('#arena-log');
     if (log) {
@@ -1320,12 +1290,13 @@ export class BeatApp {
     this.activeControlProfile = profileId;
     this.unsubscribePointerWorld?.();
     this.unsubscribePointerWorld = undefined;
-    this.tapMoveTarget = undefined;
+    this.clearTapMoveTarget();
     this.pendingTapFire = undefined;
     if (behavior.pointerWorldMode === 'tap-target') {
       this.input.setClickToCastEnabled(false);
       const sub = this.pointerWorld.onIntent((intent) => {
-        this.tapMoveTarget = { x: intent.worldX, y: intent.worldY };
+        setTapMoveTarget(this.tapMoveState, { x: intent.worldX, y: intent.worldY });
+        this.renderer.setTapTarget(this.tapMoveState.target);
       });
       this.unsubscribePointerWorld = () => {
         sub();

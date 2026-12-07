@@ -1241,10 +1241,15 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   background: rgba(255, 230, 109, 0.28);
 }
 
-/* Tap-driven profiles drive fire/move from canvas taps; the on-screen
-   fire pad is irrelevant and would visually compete with the tap target. */
+/* Respect profile-declared touch pad visibility (hides right fire pad on
+   button-only / tap-driven profiles and left move pad on tap-move). */
+.app-shell[data-show-fire-pad='false'] .touch-pad--fire,
 .app-shell[data-control-profile='tap-fire'] .touch-pad--fire,
 .app-shell[data-control-profile='tap-move'] .touch-pad--fire {
+  display: none;
+}
+
+.app-shell[data-show-move-pad='false'] .touch-pad--move {
   display: none;
 }
 
@@ -1523,6 +1528,23 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
     grid-template-columns: repeat(2, 58px);
     gap: 8px;
     transform: none;
+  }
+
+  /* When the right fire pad is hidden, drop the skill buttons straight into the
+     comfortable bottom-right (or bottom-left for left-handed) thumb zone. */
+  .app-shell[data-show-fire-pad='false'] .skill-bar {
+    bottom: max(28px, env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+
+  .app-shell[data-show-fire-pad='false'][data-touch-handedness='left'] .skill-bar {
+    right: auto;
+    left: max(20px, env(safe-area-inset-left));
+  }
+
+  .app-shell[data-show-fire-pad='false'] .skill-slot {
+    width: calc(68px * var(--touch-scale));
+    height: calc(68px * var(--touch-scale));
   }
 
   .skill-slot {

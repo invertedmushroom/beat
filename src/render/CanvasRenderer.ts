@@ -1,9 +1,8 @@
 import type { EngineSnapshot } from '../engine/protocol';
 import type { GameClientModule } from '../games/types';
 import {
-  computeLookAheadTarget,
   createCameraState,
-  stepCameraFollow,
+  stepFollowCamera,
   viewportToWorld,
   worldToViewport,
   type CameraState,
@@ -43,6 +42,8 @@ export class CanvasRenderer {
   private holdFrameUntil = 0;
   private pendingHoldMs = 0;
   private aimGhost?: Vec2;
+  private tapTarget?: Vec2;
+  private pointerNorm?: Vec2;
   private predictionGhost?: { playerId: string; x: number; y: number };
 
   constructor(private readonly canvas: HTMLCanvasElement) {
@@ -53,6 +54,8 @@ export class CanvasRenderer {
     this.ctx = context;
     this.resize();
     window.addEventListener('resize', this.resize);
+    this.canvas.addEventListener?.('pointermove', this.onPointerMove);
+    this.canvas.addEventListener?.('pointerleave', this.onPointerLeave);
   }
 
   get activeGame(): GameClientModule | undefined {
@@ -108,6 +111,10 @@ export class CanvasRenderer {
 
   setPredictionGhost(ghost: { playerId: string; x: number; y: number } | undefined): void {
     this.predictionGhost = ghost;
+  }
+
+  setTapTarget(target: Vec2 | undefined): void {
+    this.tapTarget = target;
   }
 
   resizeNow(): void {
@@ -185,7 +192,23 @@ export class CanvasRenderer {
       cancelAnimationFrame(this.frame);
     }
     window.removeEventListener('resize', this.resize);
+    this.canvas.removeEventListener?.('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener?.('pointerleave', this.onPointerLeave);
   }
+
+  private readonly onPointerMove = (event: PointerEvent): void => {
+    if (event.pointerType !== 'mouse') return;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.pointerNorm = {
+      x: Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1)),
+      y: Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1)),
+    };
+  };
+
+  private readonly onPointerLeave = (): void => {
+    this.pointerNorm = undefined;
+  };
 
   private readonly resize = (): void => {
     const rect = this.canvas.getBoundingClientRect();
@@ -227,6 +250,22 @@ export class CanvasRenderer {
       renderTick: this.renderTickProvider?.(),
       visualTick: this.visualTickProvider?.(),
     });
+    if (this.tapTarget) {
+      const p = worldToViewport(camera, this.tapTarget.x, this.tapTarget.y);
+      const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.012);
+      const r = Math.max(8, camera.scale * 0.32 * pulse);
+      this.ctx.save();
+      this.ctx.strokeStyle = 'rgba(158, 243, 206, 0.85)';
+      this.ctx.lineWidth = 2;
+      this.ctx.beginPath();
+      this.ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      this.ctx.stroke();
+      this.ctx.fillStyle = 'rgba(158, 243, 206, 0.5)';
+      this.ctx.beginPath();
+      this.ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      this.ctx.fill();
+      this.ctx.restore();
+    }
 
     this.ctx.font = '12px ui-monospace, monospace';
     this.ctx.textAlign = 'left';
@@ -253,7 +292,9 @@ export class CanvasRenderer {
     if (width <= 0 || height <= 0) {
       return undefined;
     }
-    const target = this.cameraSpec.mode === 'follow-local' ? (this.cameraFollowPos ?? this.desiredCameraTarget()) : this.cameraTarget();
+    const target = this.cameraSpec.mode === 'follow-local'
+      ? (this.cameraFollowPos ?? this.followTargetAnchor(bounds, width, height))
+      : this.cameraTarget();
     return createCameraState(bounds, width, height, target, this.cameraZoom, this.cameraSpec);
   }
 
@@ -263,28 +304,34 @@ export class CanvasRenderer {
       throw new Error('camera unavailable without active game module');
     }
     if (this.cameraSpec.mode === 'follow-local') {
-      const desired = this.desiredCameraTarget();
-      if (desired) {
-        this.cameraFollowPos = stepCameraFollow(this.cameraFollowPos, desired, dtSeconds, this.cameraSpec.followDamping ?? 0);
+      const player = this.followedPlayer();
+      if (player) {
+        const probe = createCameraState(bounds, width, height, this.cameraFollowPos ?? player, this.cameraZoom, this.cameraSpec);
+        const visibleWidth = width / probe.scale;
+        this.cameraFollowPos = stepFollowCamera(
+          this.cameraFollowPos,
+          player,
+          visibleWidth,
+          dtSeconds,
+          this.cameraSpec,
+          this.pointerNorm,
+        );
       }
-      return createCameraState(bounds, width, height, this.cameraFollowPos ?? desired, this.cameraZoom, this.cameraSpec);
+      return createCameraState(bounds, width, height, this.cameraFollowPos ?? player, this.cameraZoom, this.cameraSpec);
     }
     return createCameraState(bounds, width, height, this.cameraTarget(), this.cameraZoom, this.cameraSpec);
   }
 
-  private desiredCameraTarget(): Vec2 | undefined {
-    const player = this.snapshot?.players.find((candidate) => candidate.playerId === this.localPlayerId && candidate.alive)
+  private followTargetAnchor(bounds: WorldBounds, width: number, height: number): Vec2 | undefined {
+    const player = this.followedPlayer();
+    if (!player) return this.cameraFollowPos;
+    const probe = createCameraState(bounds, width, height, player, this.cameraZoom, this.cameraSpec);
+    return stepFollowCamera(undefined, player, width / probe.scale, 0, this.cameraSpec, this.pointerNorm);
+  }
+
+  private followedPlayer() {
+    return this.snapshot?.players.find((candidate) => candidate.playerId === this.localPlayerId && candidate.alive)
       ?? this.snapshot?.players.find(candidate => candidate.alive);
-    if (!player) {
-      return this.cameraFollowPos;
-    }
-    const lookAhead = this.cameraSpec.lookAheadMeters ?? 0;
-    if (lookAhead <= 0) {
-      return { x: player.x, y: player.y };
-    }
-    const velocityMag = Math.hypot(player.vx, player.vy);
-    const direction = velocityMag > 0.25 ? { x: player.vx, y: player.vy } : { x: player.aimDx, y: player.aimDy };
-    return computeLookAheadTarget(player, direction, lookAhead);
   }
 
   private cameraTarget(): Vec2 | undefined {

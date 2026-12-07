@@ -8,7 +8,7 @@ import type { EngineSnapshot } from '../../engine/protocol';
 import { SnapshotEncoder, SnapshotDecoder } from '../../net/snapshotCodec';
 import { SnapshotSmoother } from '../../net/snapshotSmoothing';
 import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
-import { createGameClientModule, resolveSetupWorldBounds } from '../registry';
+import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } from '../registry';
 import { bellows } from './levels/bellows';
 import { pressworks } from './levels/pressworks';
 import { vault } from './levels/vault';
@@ -90,9 +90,32 @@ it('takes both riders through the gallery, over its spillway and through the tim
   expect((beforeGap.gameState as PlatformerState).riders[1].checkpoint).toBe('spillway');
   m.input('rider', 1, true);
   until(m, s => s.gameState?.levelId === 'pressworks');
-  const end = until(m, s => s.match.finished, 2000);
-  expect(end.players[1].x).toBeGreaterThan(65);
-  expect(end.gameState?.levelId).toBe('pressworks');
+  const intoVault = until(m, s => s.gameState?.levelId === 'vault', 2000);
+  expect(intoVault.match.finished).toBe(false);
+  expect(intoVault.players.map(p => p.x)).toEqual(vault.spawns.map(p => p.x));
+  // Floodgate Ferry is the default game in the lobby registry.
+  expect(listGameDescriptors()[0].id).toBe(platformer.id);
+
+  // Reaching vault-beacon with all Sluice Vault switches active completes the 4-stage campaign.
+  const vaultBase = match(undefined, vault.id);
+  vaultBase.add('rider', 40.5, 0.2);
+  const vSnap = vaultBase.sim.readSnapshot();
+  const vState = vSnap.gameState as PlatformerState;
+  const finishRun = match({
+    ...vSnap,
+    gameState: {
+      ...vState,
+      crates: {
+        ...vState.crates!,
+        'crate-west': { x: -20, y: 2.5, vx: 0, vy: 0 },
+        'crate-shelf': { x: -15, y: 2.5, vx: 0, vy: 0 },
+        'crate-chasm': { x: 19.5, y: -0.9, vx: 0, vy: 0 },
+      },
+    },
+  }, vault.id);
+  finishRun.input('rider', 1);
+  const finished = until(finishRun, s => s.match.finished, 40);
+  expect(finished.gameState?.levelId).toBe('vault');
 });
 
 it('replicates wide positions and restores a moving spring on its original cycle', () => {

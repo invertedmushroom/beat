@@ -18,6 +18,7 @@ describe('profile presets', () => {
     expect(BUILTIN_PROFILE_IDS).toContain('tank-single');
     expect(BUILTIN_PROFILE_IDS).toContain('tank-single-tap');
     expect(BUILTIN_PROFILE_IDS).toContain('platform-touch');
+    expect(BUILTIN_PROFILE_IDS).toContain('platform-buttons');
     expect(BUILTIN_PROFILE_IDS).toContain('orthogonal-touch');
   });
 
@@ -30,6 +31,19 @@ describe('profile presets', () => {
 
   it('custom profile defaults from mmo-touch but reports id=custom', () => {
     expect(defaultCustomProfile().id).toBe('custom');
+  });
+
+  it('platform-buttons uses left stick with right-side skill buttons while platform-touch retains the right fire pad', () => {
+    const buttons = getBuiltinProfile('platform-buttons');
+    expect(buttons.showMovePad).toBe(true);
+    expect(buttons.showFirePad).toBe(false);
+    expect(buttons.aimWidget).toBe('skillDragOnly');
+    expect(buttons.skillBarLayout).toBe('cluster-right');
+
+    const twin = getBuiltinProfile('platform-touch');
+    expect(twin.showMovePad).toBe(true);
+    expect(twin.showFirePad).toBe(true);
+    expect(twin.aimWidget).toBe('firePad');
   });
 });
 
@@ -59,8 +73,8 @@ describe('defaultProfileForCapabilities', () => {
 });
 
 describe('adaptProfileToRules', () => {
-  it('forces platform-touch when rules say platform', () => {
-    expect(adaptProfileToRules('mmo-touch', { movement: 'platform', aim: 'free' })).toBe('platform-touch');
+  it('defaults touch to platform-buttons when rules say platform', () => {
+    expect(adaptProfileToRules('mmo-touch', { movement: 'platform', aim: 'free' })).toBe('platform-buttons');
   });
 
   it('forces tank-touch when rules say tank', () => {
@@ -94,6 +108,7 @@ describe('adaptProfileToRules', () => {
 
   it('passes through when profile already matches rules', () => {
     expect(adaptProfileToRules('platform-touch', { movement: 'platform', aim: 'free' })).toBe('platform-touch');
+    expect(adaptProfileToRules('platform-buttons', { movement: 'platform', aim: 'free' })).toBe('platform-buttons');
     expect(adaptProfileToRules('tap-move', { movement: 'twinStick', aim: 'free' })).toBe('tap-move');
   });
 
