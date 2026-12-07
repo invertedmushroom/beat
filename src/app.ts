@@ -1295,7 +1295,10 @@ export class BeatApp {
     if (behavior.pointerWorldMode === 'tap-target') {
       this.input.setClickToCastEnabled(false);
       const sub = this.pointerWorld.onIntent((intent) => {
-        setTapMoveTarget(this.tapMoveState, { x: intent.worldX, y: intent.worldY });
+        const renderSnapshot = window.__BEAT_RENDER_SNAPSHOT__;
+        const player = renderSnapshot?.players.find((p) => p.playerId === this.localPlayerId)
+          ?? this.lastSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
+        setTapMoveTarget(this.tapMoveState, { x: intent.worldX, y: intent.worldY }, player);
         this.renderer.setTapTarget(this.tapMoveState.target);
       });
       this.unsubscribePointerWorld = () => {

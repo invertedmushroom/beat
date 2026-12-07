@@ -3,22 +3,36 @@ import type { Vec2 } from '../render/camera';
 
 export type TapMoveState = {
   target?: Vec2;
+  /** True only when the tap started directly overhead (explicit vertical hop intent). */
+  directJumpIntent: boolean;
   stuckTicks: number;
   ticksSinceJump: number;
+  ticksSinceGrounded: number;
+  jumpedSinceGround: boolean;
   totalTicks: number;
 };
 
 export function createTapMoveState(): TapMoveState {
   return {
     target: undefined,
+    directJumpIntent: false,
     stuckTicks: 0,
     ticksSinceJump: 99,
+    ticksSinceGrounded: 99,
+    jumpedSinceGround: false,
     totalTicks: 0,
   };
 }
 
-export function setTapMoveTarget(state: TapMoveState, target: Vec2 | undefined): void {
+export function setTapMoveTarget(
+  state: TapMoveState,
+  target: Vec2 | undefined,
+  player?: Pick<PlayerSnapshot, 'x' | 'y'>,
+): void {
   state.target = target ? { x: target.x, y: target.y } : undefined;
+  state.directJumpIntent = Boolean(
+    target && player && Math.abs(target.x - player.x) <= 1.2 && target.y < player.y - 0.85,
+  );
   state.stuckTicks = 0;
   state.ticksSinceJump = 99;
   state.totalTicks = 0;
@@ -32,18 +46,25 @@ export type TapMoveContext = {
 
 /**
  * Pure, stateful tap-to-move input override supporting twinStick, tank, and hardened
- * platformer traversal (rising-edge single/double/wall jumps, gap jumps, ledge drops,
- * and unreachable-target timeouts).
+ * platformer traversal:
+ * - Distinguishes floor-walk destinations (including head-height taps) from climb targets
+ *   so arriving at a floor spot never triggers a stray hop.
+ * - Uses grounded animation/velocity state and post-apex checks so single jumps that
+ *   already reach a wall/ledge never waste a double jump, while tall ledges still get an
+ *   apex-timed double jump.
+ * - Only triggers gap/coyote jumps when walking off a ledge, never when falling from an
+ *   intentional jump after re-tapping a distant floor spot.
  */
 export function applyTapMove(
   state: TapMoveState,
   input: PlayerInput,
-  player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy' | 'facingDx' | 'facingDy'> | undefined,
+  player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy' | 'facingDx' | 'facingDy' | 'anim'> | undefined,
   ctx: TapMoveContext,
 ): PlayerInput {
   if (!state.target) {
     state.stuckTicks = 0;
     state.totalTicks = 0;
+    if (player) trackGroundState(state, player);
     return input;
   }
   // Any explicit manual movement cancels the tap destination immediately.
@@ -57,6 +78,7 @@ export function applyTapMove(
 
   state.ticksSinceJump += 1;
   state.totalTicks += 1;
+  const grounded = trackGroundState(state, player);
 
   const dx = state.target.x - player.x;
   const dy = state.target.y - player.y;
@@ -64,22 +86,27 @@ export function applyTapMove(
 
   if (ctx.movementMode === 'platform') {
     const HORIZ_ARRIVAL = 0.45;
-    const groundedLike = Math.abs(player.vy) < 0.25;
-    const falling = player.vy > 0.45;
+    // Standing rider body spans ~0.7 m above center; require a tap clearly above head
+    // height before treating it as an elevated ledge climb.
+    const ELEVATED_THRESHOLD = -1.15;
+    const descending = !grounded && player.vy >= 0.4;
 
-    // 1. Horizontal arrival over or under the tapped point.
+    // 1. Horizontal arrival at the tapped column.
     if (Math.abs(dx) <= HORIZ_ARRIVAL) {
-      if (dy < -0.55) {
-        // Tap directly above: pulse a clean jump and clear once triggered.
+      if (state.directJumpIntent && dy < -0.75) {
+        // Explicit overhead tap: pulse a single clean jump and finish.
         setTapMoveTarget(state, undefined);
+        state.jumpedSinceGround = true;
+        state.ticksSinceJump = 0;
         return queueJumpPulse(input, 0);
       }
-      if (dy > 0.85 && groundedLike) {
+      if (dy > 0.85 && grounded) {
         // Tap directly below while standing: drop through one-way ledge.
         setTapMoveTarget(state, undefined);
         return { ...input, moveX: 0, moveY: 1 };
       }
-      if (Math.abs(dy) <= 1.25 || groundedLike) {
+      // Within standing/head envelope or grounded at target X: arrive cleanly with no stray hop!
+      if (dy >= ELEVATED_THRESHOLD || grounded) {
         setTapMoveTarget(state, undefined);
         return { ...input, moveX: 0, moveY: 0 };
       }
@@ -96,22 +123,28 @@ export function applyTapMove(
     const moveX = Math.abs(dx) > HORIZ_ARRIVAL ? Math.sign(dx) : 0;
 
     // 3. Tapped onto a lower floor nearby: drop through one-way ledge while steering horizontally.
-    if (dy > 1.0 && Math.abs(dx) < 1.8 && groundedLike) {
+    if (dy > 1.0 && Math.abs(dx) < 1.8 && grounded) {
       return { ...input, moveX, moveY: 1 };
     }
 
-    // 4. Rising-edge jump pulses (Slot 0) instead of latching moveY = -1:
-    //    - Elevated target within jump runway (grounded first jump OR falling double-jump)
-    //    - Unexpected fall across a gap while target is ahead and not below
-    //    - Blocked against a step or vertical wall
-    const wantsElevatedJump =
-      dy < -0.75 && Math.abs(dx) <= 3.6 && (groundedLike || (falling && dy < -1.05)) && state.ticksSinceJump >= 7;
+    // 4. Principled rising-edge jump pulses (Slot 0):
+    //    - Grounded climb: target is genuinely above head height within jump-arc runway.
+    //    - Apex-timed double jump: only after passing apex (descending) if still well below target.
+    //    - Walk-off gap jump: stepped off a ledge (grounded recently without jumping) toward a non-lower target.
+    //    - Obstacle / wall-climb jump: obstructed horizontally for several ticks (grounded or wall-sliding).
+    const wantsGroundedClimb =
+      grounded && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.8 && state.ticksSinceJump >= 7;
+    const wantsDoubleJump =
+      descending && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.5 && state.ticksSinceJump >= 10;
+    const walkedOffLedge = !grounded && !state.jumpedSinceGround && state.ticksSinceGrounded <= 5;
     const wantsGapJump =
-      player.vy > 1.2 && dy < 0.8 && Math.abs(dx) > 1.1 && state.ticksSinceJump >= 8;
-    const wantsObstacleJump = state.stuckTicks >= 5 && state.ticksSinceJump >= 9;
+      walkedOffLedge && player.vy > 0.9 && dy < 0.7 && Math.abs(dx) > 1.1 && state.ticksSinceJump >= 8;
+    const wantsObstacleJump =
+      state.stuckTicks >= 5 && (grounded || descending) && state.ticksSinceJump >= 10;
 
-    if (wantsElevatedJump || wantsGapJump || wantsObstacleJump) {
+    if (wantsGroundedClimb || wantsDoubleJump || wantsGapJump || wantsObstacleJump) {
       state.ticksSinceJump = 0;
+      state.jumpedSinceGround = true;
       return queueJumpPulse(input, moveX);
     }
 
@@ -141,6 +174,21 @@ export function applyTapMove(
   }
 
   return { ...input, moveX: dx / dist, moveY: dy / dist };
+}
+
+function trackGroundState(
+  state: TapMoveState,
+  player: Pick<PlayerSnapshot, 'vy' | 'anim'>,
+): boolean {
+  const airborneClip = player.anim?.clip === 'jump' || player.anim?.clip === 'fall';
+  const grounded = !airborneClip && Math.abs(player.vy) < 0.05;
+  if (grounded) {
+    state.ticksSinceGrounded = 0;
+    state.jumpedSinceGround = false;
+  } else {
+    state.ticksSinceGrounded += 1;
+  }
+  return grounded;
 }
 
 function queueJumpPulse(input: PlayerInput, moveX: number): PlayerInput {
