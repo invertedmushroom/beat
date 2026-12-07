@@ -110,7 +110,7 @@ export class CrateBody {
     if (this.heldBy || isBeingReeled) return;
     if (!this.collider.isEnabled()) this.collider.setEnabled(true);
     const pos = this.body.translation();
-    if (pos.y > bounds.height / 2 + 0.5 || overlapsAny(pos.x, pos.y, this.spec.width, this.spec.height, hazards)) {
+    if (pos.y > bounds.height / 2 + 0.4 || overlapsAny(pos.x, pos.y, this.spec.width, this.spec.height, hazards)) {
       this.respawn();
       return;
     }
@@ -118,13 +118,31 @@ export class CrateBody {
     const groundedLike = Math.abs(v.y) < 0.3;
     const nextVx = groundedLike ? (Math.abs(v.x) < 0.08 ? 0 : v.x * 0.84) : v.x * 0.99;
     const nextVy = Math.min(CRATE_MAX_FALL, v.y + CRATE_GRAVITY * dt);
-    const maxX = bounds.width / 2 - this.spec.width / 2 - 0.05;
-    if (Math.abs(pos.x) > maxX) {
-      this.body.setTranslation({ x: Math.max(-maxX, Math.min(maxX, pos.x)), y: pos.y }, true);
-      this.body.setLinvel({ x: 0, y: nextVy }, true);
+    this.body.setLinvel({ x: nextVx, y: nextVy }, true);
+    this.clampToBounds(bounds);
+  }
+
+  clampToBounds(bounds: WorldBounds) {
+    const pos = this.body.translation();
+    if (!this.heldBy && pos.y > bounds.height / 2 + 0.4) {
+      this.respawn();
       return;
     }
-    this.body.setLinvel({ x: nextVx, y: nextVy }, true);
+    const maxX = bounds.width / 2 - this.spec.width / 2 - 0.05;
+    const minY = -bounds.height / 2 + this.spec.height / 2 + 0.05;
+    const maxY = bounds.height / 2 - this.spec.height / 2 - 0.05;
+    const clampedX = Math.max(-maxX, Math.min(maxX, pos.x));
+    const clampedY = this.heldBy
+      ? Math.max(minY, Math.min(maxY, pos.y))
+      : Math.max(minY, pos.y);
+    if (clampedX !== pos.x || clampedY !== pos.y) {
+      const v = this.body.linvel();
+      this.body.setTranslation({ x: clampedX, y: clampedY }, true);
+      this.body.setLinvel({
+        x: clampedX !== pos.x ? 0 : v.x,
+        y: clampedY !== pos.y && v.y < 0 ? 0 : v.y,
+      }, true);
+    }
   }
 
   respawn() {

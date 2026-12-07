@@ -197,7 +197,7 @@ export class NpcActor {
     if (!this.collider.isEnabled()) this.collider.setEnabled(true);
 
     const pos = this.body.translation();
-    if (pos.y > level.worldBounds.height / 2 + 0.5 || overlapsAny(pos.x, pos.y, this.spec.width, this.spec.height, level.hazards)) {
+    if (pos.y > level.worldBounds.height / 2 + 0.4 || overlapsAny(pos.x, pos.y, this.spec.width, this.spec.height, level.hazards)) {
       this.respawn();
       return;
     }
@@ -208,6 +208,7 @@ export class NpcActor {
       const nextVx = groundedLike ? (Math.abs(v.x) < 0.08 ? 0 : v.x * 0.86) : v.x * 0.99;
       const nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
       this.body.setLinvel({ x: nextVx, y: nextVy }, true);
+      this.clampToBounds(level.worldBounds);
       return;
     }
     this.stunUntil = undefined;
@@ -216,6 +217,30 @@ export class NpcActor {
       this.stepWalker(tick, dt, level, switches, riders);
     } else {
       this.stepDrone(tick, dt, level, switches, riders, threats, hasLineOfSight, spawnBolt);
+    }
+    this.clampToBounds(level.worldBounds);
+  }
+
+  clampToBounds(bounds: PlatformerLevel['worldBounds']) {
+    const pos = this.body.translation();
+    if (!this.heldBy && pos.y > bounds.height / 2 + 0.4) {
+      this.respawn();
+      return;
+    }
+    const maxX = bounds.width / 2 - this.spec.width / 2 - 0.05;
+    const minY = -bounds.height / 2 + this.spec.height / 2 + 0.05;
+    const maxY = bounds.height / 2 - this.spec.height / 2 - 0.05;
+    const clampedX = Math.max(-maxX, Math.min(maxX, pos.x));
+    const clampedY = this.heldBy
+      ? Math.max(minY, Math.min(maxY, pos.y))
+      : Math.max(minY, pos.y);
+    if (clampedX !== pos.x || clampedY !== pos.y) {
+      const v = this.body.linvel();
+      this.body.setTranslation({ x: clampedX, y: clampedY }, true);
+      this.body.setLinvel({
+        x: clampedX !== pos.x ? 0 : v.x,
+        y: clampedY !== pos.y && v.y < 0 ? 0 : v.y,
+      }, true);
     }
   }
 

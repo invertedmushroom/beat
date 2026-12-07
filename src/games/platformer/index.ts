@@ -60,6 +60,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
         scene.respawn(rider, tick);
         events.emit(tick, 'hazard', p.x, p.y, rider.player.playerId);
       }
+      scene.clampDynamicBodies();
       for (const cue of scene.drainCues()) {
         events.emit(tick, cue.kind, cue.x, cue.y, cue.playerId);
       }

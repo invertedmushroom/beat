@@ -792,3 +792,57 @@ it('steers hover drones with Context Steering, fires lead-aimed bolts, and allow
   expect((grabbed.gameState as PlatformerState).npcs!['spire-sentinel'].heldBy).toBe('rider');
   expect(((grabbed.gameState as PlatformerState).npcs!['spire-sentinel'].stunUntil ?? 0)).toBeGreaterThan(grabbed.tick);
 });
+
+it('does not rocket a crate and NPC off screen on impact and produces a valid replay across late joins', () => {
+  const m = match(undefined, vault.id);
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: vault.id } };
+  const recorder = new ReplayRecorder({ version: 1, setup, source: 'host', recordedAt: 0 });
+  m.add('host', -33, 2.2);
+  for (let i = 0; i < 10; i++) recorder.record(m.advance(1));
+
+  // Late joiner enters mid-recording.
+  m.add('friend', -35, 2.2);
+  const beforeDrop = m.advance(4);
+  recorder.record(beforeDrop);
+
+  // Test crate landing on top of both walker and drone NPCs across throw angles/velocities.
+  const baseState = beforeDrop.gameState as PlatformerState;
+  let stunned = false;
+  for (const trial of [
+    { target: 'courtyard-beetle' as const, dx: 0, dy: -0.88, vx: -4.5, vy: 2.0 },
+    { target: 'courtyard-beetle' as const, dx: 0, dy: -0.88, vx: -6.0, vy: 2.5 },
+    { target: 'spire-sentinel' as const, dx: 0, dy: -0.86, vx: 4.5, vy: 3.5 },
+  ]) {
+    const npc = baseState.npcs![trial.target];
+    const dropMatch = match({
+      ...beforeDrop,
+      gameState: {
+        ...baseState,
+        crates: {
+          ...baseState.crates!,
+          'crate-west': { x: npc.x + trial.dx, y: npc.y + trial.dy, vx: trial.vx, vy: trial.vy },
+        },
+      },
+    }, vault.id);
+    for (let i = 0; i < 160; i++) {
+      const snap = dropMatch.advance(1);
+      const st = snap.gameState as PlatformerState;
+      const c = st.crates!['crate-west'];
+      const n = st.npcs![trial.target];
+      if ((n.stunUntil ?? 0) > snap.tick) stunned = true;
+      if (trial.target === 'spire-sentinel') recorder.record(snap);
+      expect(Math.abs(c.x)).toBeLessThanOrEqual(vault.worldBounds.width / 2);
+      expect(Math.abs(n.x)).toBeLessThanOrEqual(vault.worldBounds.width / 2);
+      expect(Math.abs(c.y)).toBeLessThanOrEqual(vault.worldBounds.height / 2);
+      expect(Math.abs(n.y)).toBeLessThanOrEqual(vault.worldBounds.height / 2);
+      expect(Math.abs(n.x - npc.x)).toBeLessThan(12);
+      expect(platformer.isSnapshotState!(snap)).toBe(true);
+    }
+  }
+  expect(stunned).toBe(true);
+
+  // Full recording (including late joiner + crate-on-drone impact) must import cleanly.
+  const clip = recorder.clip()!;
+  const parsed = parseReplay(serializeReplay(clip).buffer);
+  expect(parsed.frames.length).toBe(clip.frames.length);
+});

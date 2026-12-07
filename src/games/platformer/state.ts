@@ -75,8 +75,8 @@ function validTether(raw: unknown, level: PlatformerLevel): boolean {
   if (raw === undefined) return true;
   if (!record(raw)) return false;
   if (raw.kind !== 'crate' && raw.kind !== 'npc' && raw.kind !== 'anchor' && raw.kind !== 'miss') return false;
-  if (typeof raw.x !== 'number' || !Number.isFinite(raw.x) || Math.abs(raw.x) > level.worldBounds.width / 2) return false;
-  if (typeof raw.y !== 'number' || !Number.isFinite(raw.y) || Math.abs(raw.y) > level.worldBounds.height / 2) return false;
+  if (typeof raw.x !== 'number' || !Number.isFinite(raw.x) || Math.abs(raw.x) > level.worldBounds.width / 2 + 1) return false;
+  if (typeof raw.y !== 'number' || !Number.isFinite(raw.y) || Math.abs(raw.y) > level.worldBounds.height / 2 + 1) return false;
   if (!tick(raw.untilTick) || raw.untilTick < 0) return false;
   if (raw.kind === 'crate') return typeof raw.targetId === 'string' && (level.crates ?? []).some(c => c.id === raw.targetId);
   if (raw.kind === 'npc') return typeof raw.targetId === 'string' && (level.npcs ?? []).some(n => n.id === raw.targetId);

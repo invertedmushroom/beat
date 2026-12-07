@@ -349,20 +349,30 @@ export class PlatformerWorld {
     const hurt = new Set<Rider>();
     const dt = 1 / this.ctx.tickRate;
 
-    // 1. Thrown crates and fast-thrown stunned NPCs stun any NPC they hit.
+    // 1. Thrown crates and fast-thrown stunned NPCs stun active (non-stunned) NPCs once on impact.
     for (const crate of this.crates.values()) {
       if (crate.heldBy) continue;
       const cv = crate.body.linvel();
-      if (Math.hypot(cv.x, cv.y) < 3.5) continue;
       const cp = crate.body.translation();
       for (const npc of this.npcs.values()) {
-        if (npc.heldBy) continue;
+        if (npc.heldBy || npc.isStunned(tick)) continue;
+        const nv = npc.body.linvel();
+        const relVx = cv.x - nv.x;
+        const relVy = cv.y - nv.y;
+        if (Math.hypot(relVx, relVy) < 3.5) continue;
         const np = npc.body.translation();
         if (Math.abs(cp.x - np.x) <= (crate.spec.width + npc.spec.width) / 2 + 0.08
           && Math.abs(cp.y - np.y) <= (crate.spec.height + npc.spec.height) / 2 + 0.08) {
-          const wasStunned = npc.isStunned(tick);
-          npc.stun(tick, 150, Math.sign(cv.x || 1) * 4.5, -3.5);
-          if (!wasStunned) this.pendingCues.push({ kind: 'npcStun', x: np.x, y: np.y });
+          const hitFromAbove = cp.y < np.y - 0.15 && relVy > 1.8;
+          if (hitFromAbove) {
+            npc.stun(tick, 150, relVx * 0.25, Math.max(0, nv.y));
+            const deflectDir = Math.sign(cp.x - np.x) || Math.sign(relVx) || 1;
+            crate.body.setLinvel({ x: deflectDir * 2.2, y: -3.0 }, true);
+          } else {
+            npc.stun(tick, 150, Math.sign(relVx || 1) * 4.2, -2.5);
+            crate.body.setLinvel({ x: cv.x * 0.35, y: Math.min(cv.y, -1.2) }, true);
+          }
+          this.pendingCues.push({ kind: 'npcStun', x: np.x, y: np.y });
         }
       }
     }
@@ -370,16 +380,18 @@ export class PlatformerWorld {
     for (const attacker of npcList) {
       if (attacker.heldBy || !attacker.isStunned(tick)) continue;
       const av = attacker.body.linvel();
-      if (Math.hypot(av.x, av.y) < 4.5) continue;
       const ap = attacker.body.translation();
       for (const victim of npcList) {
-        if (victim === attacker || victim.heldBy) continue;
+        if (victim === attacker || victim.heldBy || victim.isStunned(tick)) continue;
+        const vv = victim.body.linvel();
+        const relVx = av.x - vv.x;
+        const relVy = av.y - vv.y;
+        if (Math.hypot(relVx, relVy) < 4.5) continue;
         const vp = victim.body.translation();
         if (Math.abs(ap.x - vp.x) <= (attacker.spec.width + victim.spec.width) / 2 + 0.08
           && Math.abs(ap.y - vp.y) <= (attacker.spec.height + victim.spec.height) / 2 + 0.08) {
-          const wasStunned = victim.isStunned(tick);
-          victim.stun(tick, 150, Math.sign(av.x || 1) * 5, -3.5);
-          if (!wasStunned) this.pendingCues.push({ kind: 'npcStun', x: vp.x, y: vp.y });
+          victim.stun(tick, 150, Math.sign(relVx || 1) * 4.5, -2.5);
+          this.pendingCues.push({ kind: 'npcStun', x: vp.x, y: vp.y });
         }
       }
     }
@@ -446,6 +458,11 @@ export class PlatformerWorld {
     }
     this.bolts = surviving;
     return [...hurt];
+  }
+
+  clampDynamicBodies() {
+    for (const crate of this.crates.values()) crate.clampToBounds(this.level.worldBounds);
+    for (const npc of this.npcs.values()) npc.clampToBounds(this.level.worldBounds);
   }
 
   private boltObstacleHit(origin: { x: number; y: number }, dir: { x: number; y: number }, range: number): number {
@@ -610,8 +627,11 @@ export class PlatformerWorld {
     }
 
     player.vx = delta.x / dt;
+    const minY = -this.level.worldBounds.height / 2 + CAPSULE_HALF_HEIGHT + 0.1;
+    const clampedY = Math.max(minY, pos.y + delta.y);
+    if (clampedY !== pos.y + delta.y && player.vy < 0) player.vy = 0;
     body.setNextKinematicTranslation({ x: Math.max(-this.level.worldBounds.width / 2 + 0.36,
-      Math.min(this.level.worldBounds.width / 2 - 0.36, nextX)), y: pos.y + delta.y });
+      Math.min(this.level.worldBounds.width / 2 - 0.36, nextX)), y: clampedY });
     cleanExpiredTimers(motor, tick);
     animate(player, motor.move, grounded && player.vy === 0, landed, tick);
   }
@@ -811,7 +831,8 @@ export class PlatformerWorld {
     }
     const nextX = Math.max(-this.level.worldBounds.width / 2 + 0.36,
       Math.min(this.level.worldBounds.width / 2 - 0.36, pos.x + delta.x));
-    body.setNextKinematicTranslation({ x: nextX, y: pos.y + delta.y });
+    const minY = -this.level.worldBounds.height / 2 + CAPSULE_HALF_HEIGHT + 0.1;
+    body.setNextKinematicTranslation({ x: nextX, y: Math.max(minY, pos.y + delta.y) });
     cleanExpiredTimers(motor, tick);
     animate(player, Math.sign(dx), false, false, tick);
   }
@@ -878,12 +899,16 @@ export class PlatformerWorld {
 
   private syncHeldCarry(rider: Rider, tick: number) {
     const next = rider.body.nextTranslation();
+    const halfW = this.level.worldBounds.width / 2;
+    const halfH = this.level.worldBounds.height / 2;
     if (rider.motor.heldCrate) {
       const crate = this.crates.get(rider.motor.heldCrate);
       if (!crate) {
         rider.motor.heldCrate = undefined;
       } else {
-        crate.followCarrier(next.x, next.y - CARRY_OFFSET_Y);
+        const cx = Math.max(-halfW + crate.spec.width / 2 + 0.05, Math.min(halfW - crate.spec.width / 2 - 0.05, next.x));
+        const cy = Math.max(-halfH + crate.spec.height / 2 + 0.05, next.y - CARRY_OFFSET_Y);
+        crate.followCarrier(cx, cy);
       }
     }
     if (rider.motor.heldNpc) {
@@ -891,7 +916,9 @@ export class PlatformerWorld {
       if (!npc) {
         rider.motor.heldNpc = undefined;
       } else {
-        npc.followCarrier(next.x, next.y - CARRY_OFFSET_Y, tick);
+        const nx = Math.max(-halfW + npc.spec.width / 2 + 0.05, Math.min(halfW - npc.spec.width / 2 - 0.05, next.x));
+        const ny = Math.max(-halfH + npc.spec.height / 2 + 0.05, next.y - CARRY_OFFSET_Y);
+        npc.followCarrier(nx, ny, tick);
       }
     }
   }
