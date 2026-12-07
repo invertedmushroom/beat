@@ -137,14 +137,20 @@ describe('camera transforms', () => {
     expect(riderScreen.x).toBeLessThan(390 * 0.4);
     expect(riderScreen.x).toBeGreaterThan(390 * 0.2);
 
-    // 2. Normal airborne jump inside verticalDeadzoneMeters (2.8 m) keeps camera Y steady (no jump bobbing).
+    // 2. Normal airborne jump (including exact zero-velocity apex!) inside deadzone keeps camera Y steady.
     const startCam = { x: portraitTarget.x, y: portraitTarget.y };
-    const midJump = stepFollowCamera(startCam, { x: 1.0, y: 0.3, vx: 4, vy: -8, facingDx: 1 }, 16, 1 / 30, spec);
+    const midJump = stepFollowCamera(startCam, { x: 1.0, y: 0.3, vx: 4, vy: -8, facingDx: 1, anim: { clip: 'jump' } }, 16, 1 / 30, spec);
     expect(midJump.y).toBeCloseTo(startCam.y, 6);
+    const jumpApex = stepFollowCamera(startCam, { x: 1.4, y: 0.2, vx: 4, vy: 0.0, facingDx: 1, anim: { clip: 'jump' } }, 16, 1 / 30, spec);
+    expect(jumpApex.y).toBeCloseTo(startCam.y, 6);
+
+    // Landing on a higher ledge (idle/land clip with vy=0) gently settles camera Y upward.
+    const landedHigh = stepFollowCamera(startCam, { x: 1.4, y: 0.2, vx: 0, vy: 0, facingDx: 1, anim: { clip: 'land' } }, 16, 0.1, spec);
+    expect(landedHigh.y).toBeLessThan(startCam.y - 0.1);
 
     // Climbing well beyond vertical deadzone smoothly tracks upward.
-    const highClimb = stepFollowCamera(startCam, { x: 1.0, y: -3.5, vx: 0, vy: -6, facingDx: 1 }, 16, 0.1, spec);
-    expect(highClimb.y).toBeLessThan(startCam.y - 0.3);
+    const highClimb = stepFollowCamera(startCam, { x: 1.0, y: -3.5, vx: 0, vy: -6, facingDx: 1, anim: { clip: 'jump' } }, 16, 0.1, spec);
+    expect(highClimb.y).toBeLessThan(startCam.y - 0.2);
 
     // 3. Mouse movement inside the inner 68% viewport deadzone causes zero camera peek; near edge peeks smoothly.
     expect(computeEdgePeekOffset({ x: 0.5, y: -0.4 }, 2.2, 0.68)).toEqual({ x: 0, y: 0 });

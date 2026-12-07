@@ -119,6 +119,7 @@ export type FollowTargetSample = {
   facingDx?: number;
   aimDx?: number;
   aimDy?: number;
+  anim?: { clip: string };
 };
 
 /**
@@ -175,16 +176,19 @@ export function stepFollowCamera(
   }
 
   const baseTargetY = player.y + biasY;
-  const settled = Math.abs(vy) < 0.2;
+  const airborneClip = player.anim?.clip === 'jump' || player.anim?.clip === 'fall';
+  // Never treat the zero-velocity apex of a jump as landed/settled.
+  const settled = !airborneClip && Math.abs(vy) < 0.05;
   const offsetFromCam = baseTargetY - current.y;
+  const vertDamping = spec.verticalFollowDamping ?? Math.max(1.5, horizDamping * 0.42);
   let nextY = current.y;
   if (Math.abs(offsetFromCam) > deadzone) {
-    // Player climbed or dropped past the vertical deadzone: track smoothly to keep them framed.
+    // Track climbs gently so high double-jumps never jerk upward; track drops responsively.
     const edgeTargetY = baseTargetY - Math.sign(offsetFromCam) * deadzone + edgePeek.y;
-    nextY = stepCameraFollow(current, { x: current.x, y: edgeTargetY }, dt, horizDamping).y;
+    const edgeDamping = offsetFromCam < 0 ? vertDamping : horizDamping;
+    nextY = stepCameraFollow(current, { x: current.x, y: edgeTargetY }, dt, edgeDamping).y;
   } else if (settled) {
     // Gently settle camera onto the new standing platform elevation without jerking.
-    const vertDamping = spec.verticalFollowDamping ?? Math.max(1.5, horizDamping * 0.42);
     nextY = stepCameraFollow(current, { x: current.x, y: baseTargetY + edgePeek.y }, dt, vertDamping).y;
   } else if (Math.abs(edgePeek.y) > 0.01) {
     nextY = stepCameraFollow(current, { x: current.x, y: current.y + edgePeek.y * 0.35 }, dt, Math.max(2, horizDamping * 0.4)).y;
