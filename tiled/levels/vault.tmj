@@ -1,0 +1,516 @@
+{
+  "type": "map",
+  "orientation": "orthogonal",
+  "nextlayerid": 6,
+  "nextobjectid": 26,
+  "width": 96,
+  "height": 20,
+  "tilewidth": 32,
+  "tileheight": 32,
+  "properties": [
+    {
+      "name": "levelId",
+      "type": "string",
+      "value": "vault"
+    },
+    {
+      "name": "name",
+      "type": "string",
+      "value": "Sluice Vault"
+    },
+    {
+      "name": "pixelsPerMeter",
+      "type": "float",
+      "value": 32
+    },
+    {
+      "name": "goalLocked",
+      "type": "string",
+      "value": "Weight both plates & hit the timed switch · 2 / Right-click to tether"
+    },
+    {
+      "name": "goalOpen",
+      "type": "string",
+      "value": "Vault unlocked · Zip to the upper beacon →"
+    },
+    {
+      "name": "skyZenith",
+      "type": "color",
+      "value": "#1e3247"
+    },
+    {
+      "name": "skyHorizon",
+      "type": "color",
+      "value": "#537b87"
+    },
+    {
+      "name": "skyGlow",
+      "type": "color",
+      "value": "#d8b77c"
+    }
+  ],
+  "layers": [
+    {
+      "id": 1,
+      "name": "Solids",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 1,
+          "name": "west-hall",
+          "type": "Solid",
+          "x": 0,
+          "y": 416,
+          "width": 1344,
+          "height": 128,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 2,
+          "name": "center-deck",
+          "type": "Solid",
+          "x": 1728,
+          "y": 416,
+          "width": 512,
+          "height": 128,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 3,
+          "name": "east-bay",
+          "type": "Solid",
+          "x": 2240,
+          "y": 416,
+          "width": 832,
+          "height": 128,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 4,
+          "name": "beacon-deck",
+          "type": "Solid",
+          "x": 2656,
+          "y": 356.8,
+          "width": 320,
+          "height": 16,
+          "rotation": 0,
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "OneWay",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 5,
+          "name": "shelf-ledge",
+          "type": "OneWay",
+          "x": 576,
+          "y": 321.92,
+          "width": 256,
+          "height": 8.96,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 6,
+          "name": "switch-shelf",
+          "type": "OneWay",
+          "x": 2092.8,
+          "y": 309.12,
+          "width": 134.4,
+          "height": 8.96,
+          "rotation": 0,
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Machinery",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": []
+    },
+    {
+      "id": 4,
+      "name": "Triggers",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 7,
+          "name": "west-plate",
+          "type": "Switch",
+          "x": 872,
+          "y": 380.8,
+          "width": 48,
+          "height": 35.2,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "mode",
+              "type": "string",
+              "value": "pressure"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "name": "east-plate",
+          "type": "Switch",
+          "x": 1032,
+          "y": 380.8,
+          "width": 48,
+          "height": 35.2,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "mode",
+              "type": "string",
+              "value": "pressure"
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "surge-switch",
+          "type": "Switch",
+          "x": 2136,
+          "y": 273.6,
+          "width": 48,
+          "height": 35.2,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "mode",
+              "type": "string",
+              "value": "timed"
+            },
+            {
+              "name": "durationTicks",
+              "type": "int",
+              "value": 210
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "name": "vault-gate",
+          "type": "Door",
+          "x": 1221.6,
+          "y": 265.6,
+          "width": 20.8,
+          "height": 150.4,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "opensWhen",
+              "type": "object",
+              "value": 7
+            },
+            {
+              "name": "opensWhen2",
+              "type": "object",
+              "value": 8
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "name": "surge-gate",
+          "type": "Door",
+          "x": 2207.2,
+          "y": 265.6,
+          "width": 20.8,
+          "height": 150.4,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "opensWhen",
+              "type": "object",
+              "value": 9
+            }
+          ]
+        },
+        {
+          "id": 20,
+          "name": "vault-mid",
+          "type": "Checkpoint",
+          "x": 1289.6,
+          "y": 364.8,
+          "width": 32,
+          "height": 48,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 21,
+          "name": "east-vault",
+          "type": "Checkpoint",
+          "x": 2304,
+          "y": 364.8,
+          "width": 32,
+          "height": 48,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 22,
+          "name": "chasm-water",
+          "type": "Hazard",
+          "x": 1344,
+          "y": 521.6,
+          "width": 384,
+          "height": 44.8,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 25,
+          "name": "vault-beacon",
+          "type": "Exit",
+          "x": 2854.4,
+          "y": 292.8,
+          "width": 51.2,
+          "height": 64,
+          "rotation": 0,
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Entities",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 23,
+          "name": "spawn-1",
+          "type": "Spawn",
+          "x": 224,
+          "y": 390.4,
+          "width": 0,
+          "height": 0,
+          "rotation": 0,
+          "point": true,
+          "visible": true,
+          "properties": [
+            {
+              "name": "order",
+              "type": "int",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "id": 24,
+          "name": "spawn-2",
+          "type": "Spawn",
+          "x": 272,
+          "y": 390.4,
+          "width": 0,
+          "height": 0,
+          "rotation": 0,
+          "point": true,
+          "visible": true,
+          "properties": [
+            {
+              "name": "order",
+              "type": "int",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "name": "crate-west",
+          "type": "Crate",
+          "x": 400.64,
+          "y": 384.64,
+          "width": 30.72,
+          "height": 30.72,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 14,
+          "name": "crate-shelf",
+          "type": "Crate",
+          "x": 688.64,
+          "y": 290.24,
+          "width": 30.72,
+          "height": 30.72,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 15,
+          "name": "crate-chasm",
+          "type": "Crate",
+          "x": 1872.64,
+          "y": 384.64,
+          "width": 30.72,
+          "height": 30.72,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 16,
+          "name": "chasm-ring",
+          "type": "Anchor",
+          "x": 1536,
+          "y": 294.4,
+          "width": 0,
+          "height": 0,
+          "rotation": 0,
+          "point": true,
+          "visible": true,
+          "properties": [
+            {
+              "name": "radius",
+              "type": "float",
+              "value": 0.45
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "name": "spire-ring",
+          "type": "Anchor",
+          "x": 2560,
+          "y": 275.2,
+          "width": 0,
+          "height": 0,
+          "rotation": 0,
+          "point": true,
+          "visible": true,
+          "properties": [
+            {
+              "name": "radius",
+              "type": "float",
+              "value": 0.45
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "name": "vault-feather",
+          "type": "Pickup",
+          "x": 1969.6,
+          "y": 321.6,
+          "width": 28.8,
+          "height": 28.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "kind",
+              "type": "string",
+              "value": "feather"
+            },
+            {
+              "name": "durationTicks",
+              "type": "int",
+              "value": 240
+            },
+            {
+              "name": "respawnTicks",
+              "type": "int",
+              "value": 180
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "name": "courtyard-beetle",
+          "type": "Npc",
+          "x": 593.6,
+          "y": 389.12,
+          "width": 28.8,
+          "height": 24.96,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "kind",
+              "type": "string",
+              "value": "walker"
+            },
+            {
+              "name": "patrolRadius",
+              "type": "float",
+              "value": 3.2
+            },
+            {
+              "name": "aggroRange",
+              "type": "float",
+              "value": 5.5
+            },
+            {
+              "name": "speed",
+              "type": "float",
+              "value": 2.6
+            }
+          ]
+        },
+        {
+          "id": 19,
+          "name": "spire-sentinel",
+          "type": "Npc",
+          "x": 2449.28,
+          "y": 295.68,
+          "width": 29.44,
+          "height": 23.04,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "kind",
+              "type": "string",
+              "value": "drone"
+            },
+            {
+              "name": "patrolRadius",
+              "type": "float",
+              "value": 3.5
+            },
+            {
+              "name": "aggroRange",
+              "type": "float",
+              "value": 10.5
+            },
+            {
+              "name": "speed",
+              "type": "float",
+              "value": 3.6
+            },
+            {
+              "name": "fireCooldownTicks",
+              "type": "int",
+              "value": 84
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

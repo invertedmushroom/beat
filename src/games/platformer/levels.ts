@@ -1,13 +1,12 @@
-import { validatePlatformerLevel } from '../levelSchema';
-import { floodgate } from './floodgate';
-import { bellows } from './bellows';
-import { pressworks } from './pressworks';
-import { vault } from './vault';
-import { caverns } from './caverns';
-import { gatekeeper } from './gatekeeper';
+import floodgate from '../../../tiled/levels/floodgate.tmj';
+import bellows from '../../../tiled/levels/bellows.tmj';
+import pressworks from '../../../tiled/levels/pressworks.tmj';
+import vault from '../../../tiled/levels/vault.tmj';
+import caverns from '../../../tiled/levels/caverns.tmj';
+import gatekeeper from '../../../tiled/levels/gatekeeper.tmj';
 
-export const firstLevel = floodgate;
 const levels = [floodgate, bellows, pressworks, vault, caverns, gatekeeper];
+export const firstLevel = levels[0];
 export const startingLevels = levels.map(({ id, name }) => ({ id, label: name, config: { levelId: id } }));
 // Every stage in this version uses one coordinate envelope on the wire and in archives.
 export const campaignBounds = { width: 148, height: 22 };
@@ -15,10 +14,11 @@ export function successor(level: typeof firstLevel) {
   return levels[levels.indexOf(level) + 1];
 }
 for (const level of levels) {
-  validatePlatformerLevel(level);
   if (level.worldBounds.width > campaignBounds.width || level.worldBounds.height > campaignBounds.height)
     throw new Error('Level exceeds the campaign coordinate range: ' + level.id);
 }
+if (new Set(levels.map(level => level.id)).size !== levels.length)
+  throw new Error('Platformer campaign maps must have distinct levelId values');
 
 export function findLevel(id: unknown) {
   return levels.find(level => level.id === id);

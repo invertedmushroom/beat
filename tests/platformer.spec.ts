@@ -4,7 +4,9 @@ import { parseReplay, ReplayRecorder, serializeReplay } from '../src/replay/arch
 import type { PlatformerState } from '../src/games/platformer/state';
 import { ferryX } from '../src/games/platformer/levelSchema';
 import { platformer } from '../src/games/platformer/descriptor';
-import { floodgate } from '../src/games/platformer/levels/floodgate';
+import { levelById, startingLevels } from '../src/games/platformer/levels';
+
+const floodgate = levelById('floodgate');
 
 async function start(page: Page, mode: 'Host' | 'Solo') {
   await page.getByRole('combobox', { name: 'Game', exact: true }).selectOption('platformer');
@@ -94,7 +96,7 @@ async function verifySuccessorReplay(browser: Browser, rider: Page, switchTick: 
   } finally { await fresh.close(); }
 }
 
-for (const levelId of ['floodgate', 'bellows', 'pressworks']) {
+for (const { id: levelId } of startingLevels) {
   test('starts solo and joins a hosted match directly at ' + levelId, async ({ page, context, browser }) => {
     await page.goto('/');
     const game = page.getByRole('combobox', { name: 'Game', exact: true });

@@ -1,4 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
+import { registerTiledLevelsForNode } from './tools/tiledModules';
+
+registerTiledLevelsForNode();
 
 export default defineConfig({
   testDir: './tests',

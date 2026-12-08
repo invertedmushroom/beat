@@ -1,0 +1,361 @@
+{
+  "type": "map",
+  "orientation": "orthogonal",
+  "nextlayerid": 6,
+  "nextobjectid": 16,
+  "width": 148,
+  "height": 22,
+  "tilewidth": 32,
+  "tileheight": 32,
+  "properties": [
+    {
+      "name": "levelId",
+      "type": "string",
+      "value": "pressworks"
+    },
+    {
+      "name": "name",
+      "type": "string",
+      "value": "Counterweight Works"
+    },
+    {
+      "name": "pixelsPerMeter",
+      "type": "float",
+      "value": 32
+    },
+    {
+      "name": "goalLocked",
+      "type": "string",
+      "value": "Cross the presses to throw the breaker"
+    },
+    {
+      "name": "goalOpen",
+      "type": "string",
+      "value": "Reach the last beacon →"
+    },
+    {
+      "name": "skyZenith",
+      "type": "color",
+      "value": "#28263b"
+    },
+    {
+      "name": "skyHorizon",
+      "type": "color",
+      "value": "#a7655e"
+    },
+    {
+      "name": "skyGlow",
+      "type": "color",
+      "value": "#e7a157"
+    }
+  ],
+  "layers": [
+    {
+      "id": 1,
+      "name": "Solids",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 1,
+          "name": "foundry-floor",
+          "type": "Solid",
+          "x": 0,
+          "y": 448,
+          "width": 4736,
+          "height": 128,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 2,
+          "name": "service-ramp",
+          "type": "Solid",
+          "x": 3186.4974,
+          "y": 451.8749,
+          "width": 288,
+          "height": 16,
+          "rotation": -14.3239448783,
+          "visible": true
+        },
+        {
+          "id": 3,
+          "name": "breaker-deck",
+          "type": "Solid",
+          "x": 3465.6,
+          "y": 380.8,
+          "width": 256,
+          "height": 76.8,
+          "rotation": 0,
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "OneWay",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": []
+    },
+    {
+      "id": 3,
+      "name": "Machinery",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 6,
+          "name": "intake-press",
+          "type": "Press",
+          "x": 1108.8,
+          "y": 246.4,
+          "width": 86.4,
+          "height": 44.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "stroke",
+              "type": "float",
+              "value": 6.4
+            },
+            {
+              "name": "cycleTicks",
+              "type": "int",
+              "value": 124
+            },
+            {
+              "name": "impactForce",
+              "type": "float",
+              "value": 80
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "name": "forge-press",
+          "type": "Press",
+          "x": 2348.8,
+          "y": 246.4,
+          "width": 102.4,
+          "height": 44.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "stroke",
+              "type": "float",
+              "value": 6.4
+            },
+            {
+              "name": "cycleTicks",
+              "type": "int",
+              "value": 96
+            },
+            {
+              "name": "impactForce",
+              "type": "float",
+              "value": 80
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "name": "exit-press",
+          "type": "Press",
+          "x": 4051.2,
+          "y": 246.4,
+          "width": 89.6,
+          "height": 44.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "stroke",
+              "type": "float",
+              "value": 6.4
+            },
+            {
+              "name": "cycleTicks",
+              "type": "int",
+              "value": 110
+            },
+            {
+              "name": "impactForce",
+              "type": "float",
+              "value": 80
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Triggers",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 4,
+          "name": "breaker",
+          "type": "Switch",
+          "x": 3561.6,
+          "y": 334.4,
+          "width": 44.8,
+          "height": 44.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "mode",
+              "type": "string",
+              "value": "latch"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "name": "shutter",
+          "type": "Door",
+          "x": 3860.8,
+          "y": 307.2,
+          "width": 22.4,
+          "height": 140.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "opensWhen",
+              "type": "object",
+              "value": 4
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "name": "west-bay",
+          "type": "Checkpoint",
+          "x": 976,
+          "y": 396.8,
+          "width": 32,
+          "height": 48,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 11,
+          "name": "central-bay",
+          "type": "Checkpoint",
+          "x": 2224,
+          "y": 396.8,
+          "width": 32,
+          "height": 48,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 12,
+          "name": "east-bay",
+          "type": "Checkpoint",
+          "x": 3920,
+          "y": 396.8,
+          "width": 32,
+          "height": 48,
+          "rotation": 0,
+          "visible": true
+        },
+        {
+          "id": 15,
+          "name": "foundry-beacon",
+          "type": "Exit",
+          "x": 4550.4,
+          "y": 384,
+          "width": 51.2,
+          "height": 64,
+          "rotation": 0,
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Entities",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "objects": [
+        {
+          "id": 13,
+          "name": "spawn-1",
+          "type": "Spawn",
+          "x": 160,
+          "y": 412.8,
+          "width": 0,
+          "height": 0,
+          "rotation": 0,
+          "point": true,
+          "visible": true,
+          "properties": [
+            {
+              "name": "order",
+              "type": "int",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "name": "spawn-2",
+          "type": "Spawn",
+          "x": 201.6,
+          "y": 412.8,
+          "width": 0,
+          "height": 0,
+          "rotation": 0,
+          "point": true,
+          "visible": true,
+          "properties": [
+            {
+              "name": "order",
+              "type": "int",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "name": "foundry-swift",
+          "type": "Pickup",
+          "x": 1713.6,
+          "y": 353.6,
+          "width": 28.8,
+          "height": 28.8,
+          "rotation": 0,
+          "visible": true,
+          "properties": [
+            {
+              "name": "kind",
+              "type": "string",
+              "value": "swift"
+            },
+            {
+              "name": "durationTicks",
+              "type": "int",
+              "value": 210
+            },
+            {
+              "name": "respawnTicks",
+              "type": "int",
+              "value": 180
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

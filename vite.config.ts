@@ -1,6 +1,23 @@
 import { defineConfig } from 'vitest/config';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { VitePWA } from 'vite-plugin-pwa';
+import { tiledLevelSource } from './tools/tiledModules';
+
+function tiledLevelPlugin() {
+  const importerPath = resolve(__dirname, 'src/games/platformer/tiled.ts').replace(/\\/g, '/');
+  return {
+    name: 'beat-tiled-tmj',
+    transform(code: string, id: string) {
+      const cleanId = id.split('?')[0];
+      if (!cleanId.endsWith('.tmj')) return null;
+      return {
+        code: tiledLevelSource(code, cleanId, importerPath),
+        map: null,
+      };
+    },
+  };
+}
 
 function deviceHttps(mode: string) {
   if (mode !== 'device-https') return undefined;
@@ -12,7 +29,8 @@ function deviceHttps(mode: string) {
 
 export default defineConfig(({ mode }) => ({
   base: './',
-  plugins: [VitePWA({
+  worker: { plugins: () => [tiledLevelPlugin()] },
+  plugins: [tiledLevelPlugin(), VitePWA({
     strategies: 'injectManifest',
     srcDir: 'src/pwa',
     filename: 'sw.ts',

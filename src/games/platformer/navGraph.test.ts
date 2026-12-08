@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { levelById, startingLevels } from './levels';
-import { caverns } from './levels/caverns';
-import { gatekeeper } from './levels/gatekeeper';
-import { vault } from './levels/vault';
 import { validatePlatformerLevel } from './levelSchema';
 import { buildPlatformerNavGraph, findNavPath, findTapNavPath, getPlatformerNavGraph, RIDER_TRAVERSAL_PROFILE } from './navGraph';
 import { npcTraversalProfile } from './npcs';
+
+const caverns = levelById('caverns');
+const gatekeeper = levelById('gatekeeper');
+const vault = levelById('vault');
 
 describe('platformer Link-Graph A*', () => {
   it('lets riders cross a floor hazard, keeps climbers clear, and respects closed doors', () => {

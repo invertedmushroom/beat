@@ -1,0 +1,220 @@
+{
+  "automappingRulesFile": "",
+  "commands": [],
+  "extensionsPath": "",
+  "folders": [
+    "levels"
+  ],
+  "propertyTypes": [
+    {
+      "id": 1,
+      "name": "SwitchMode",
+      "storageType": "string",
+      "type": "enum",
+      "values": ["latch", "pressure", "timed", "toggle"],
+      "valuesAsFlags": false
+    },
+    {
+      "id": 2,
+      "name": "NpcKind",
+      "storageType": "string",
+      "type": "enum",
+      "values": ["walker", "drone", "climber"],
+      "valuesAsFlags": false
+    },
+    {
+      "id": 3,
+      "name": "PickupKind",
+      "storageType": "string",
+      "type": "enum",
+      "values": ["swift", "feather"],
+      "valuesAsFlags": false
+    },
+    {
+      "color": "#ff314550",
+      "id": 10,
+      "members": [],
+      "name": "Solid",
+      "type": "class",
+      "useAs": ["object", "layer"]
+    },
+    {
+      "color": "#ff437377",
+      "id": 11,
+      "members": [],
+      "name": "OneWay",
+      "type": "class",
+      "useAs": ["object", "layer"]
+    },
+    {
+      "color": "#ffa35b33",
+      "id": 12,
+      "members": [],
+      "name": "BouncePad",
+      "type": "class",
+      "useAs": ["object", "layer"]
+    },
+    {
+      "color": "#ff9ef3ce",
+      "id": 13,
+      "members": [
+        { "name": "mode", "propertyType": "SwitchMode", "type": "string", "value": "latch" },
+        { "name": "durationTicks", "type": "int", "value": 180 }
+      ],
+      "name": "Switch",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff924d3c",
+      "id": 14,
+      "members": [
+        { "name": "opensWhen", "type": "object", "value": 0 },
+        { "name": "opensWhen2", "type": "object", "value": 0 }
+      ],
+      "name": "Door",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ffac6850",
+      "id": 15,
+      "members": [
+        { "name": "toX", "type": "float", "value": 0 },
+        { "name": "toTarget", "type": "object", "value": 0 },
+        { "name": "travelTicks", "type": "int", "value": 140 },
+        { "name": "dockTicks", "type": "int", "value": 45 },
+        { "name": "startsWhen", "type": "object", "value": 0 }
+      ],
+      "name": "Ferry",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff753f39",
+      "id": 16,
+      "members": [
+        { "name": "stroke", "type": "float", "value": 2.8 },
+        { "name": "cycleTicks", "type": "int", "value": 120 },
+        { "name": "impactForce", "type": "float", "value": 35 }
+      ],
+      "name": "Press",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff67e8f9",
+      "id": 17,
+      "members": [
+        { "name": "kind", "propertyType": "PickupKind", "type": "string", "value": "feather" },
+        { "name": "durationTicks", "type": "int", "value": 240 },
+        { "name": "respawnTicks", "type": "int", "value": 180 }
+      ],
+      "name": "Pickup",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ffd99a4e",
+      "id": 18,
+      "members": [
+        { "name": "mass", "type": "float", "value": 1.5 }
+      ],
+      "name": "Crate",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#fff5d061",
+      "id": 19,
+      "members": [
+        { "name": "radius", "type": "float", "value": 0.45 }
+      ],
+      "name": "Anchor",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff8b5cf6",
+      "id": 20,
+      "members": [
+        { "name": "kind", "propertyType": "NpcKind", "type": "string", "value": "climber" },
+        { "name": "patrolRadius", "type": "float", "value": 3.5 },
+        { "name": "aggroRange", "type": "float", "value": 12 },
+        { "name": "speed", "type": "float", "value": 3.2 },
+        { "name": "fireCooldownTicks", "type": "int", "value": 84 }
+      ],
+      "name": "Npc",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ffff5d6c",
+      "id": 21,
+      "members": [
+        { "name": "bossName", "type": "string", "value": "The Gatekeeper" },
+        { "name": "maxHp", "type": "int", "value": 6 },
+        { "name": "arenaMinX", "type": "float", "value": -14.8 },
+        { "name": "arenaMaxX", "type": "float", "value": 15.6 },
+        { "name": "triggerX", "type": "float", "value": -14.5 }
+      ],
+      "name": "Boss",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#fff1a65f",
+      "id": 22,
+      "members": [],
+      "name": "Checkpoint",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff28606b",
+      "id": 23,
+      "members": [],
+      "name": "Hazard",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ffffbe64",
+      "id": 24,
+      "members": [
+        { "name": "order", "type": "int", "value": 0 }
+      ],
+      "name": "Spawn",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff9ef3ce",
+      "id": 25,
+      "members": [
+        { "name": "requires", "type": "object", "value": 0 },
+        { "name": "requires2", "type": "object", "value": 0 }
+      ],
+      "name": "Exit",
+      "type": "class",
+      "useAs": ["object"]
+    },
+    {
+      "color": "#ff5b7e7f",
+      "id": 26,
+      "members": [
+        { "name": "levelId", "type": "string", "value": "custom-stage" },
+        { "name": "name", "type": "string", "value": "Custom Stage" },
+        { "name": "pixelsPerMeter", "type": "float", "value": 32 },
+        { "name": "goalLocked", "type": "string", "value": "Activate switches to open the exit" },
+        { "name": "goalOpen", "type": "string", "value": "Exit open · Reach the beacon →" },
+        { "name": "skyZenith", "type": "color", "value": "#ff161c2d" },
+        { "name": "skyHorizon", "type": "color", "value": "#ff284052" },
+        { "name": "skyGlow", "type": "color", "value": "#ff5b7e7f" }
+      ],
+      "name": "BeatMap",
+      "type": "class",
+      "useAs": ["map"]
+    }
+  ]
+}

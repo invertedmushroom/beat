@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import { importTiledLevel, type TiledMap } from './tiled';
+
+describe('Tiled platformer map importer', () => {
+  it('supports Tiled 8-digit #AARRGGBB colors, group layers, class fallback, Ferry toTarget markers, and ignores hidden objects', () => {
+    const map: TiledMap = {
+      type: 'map',
+      orientation: 'orthogonal',
+      width: 40,
+      height: 16,
+      tilewidth: 32,
+      tileheight: 32,
+      properties: [
+        { name: 'levelId', type: 'string', value: 'mini-dock' },
+        { name: 'name', type: 'string', value: 'Mini Dock' },
+        { name: 'skyZenith', type: 'color', value: '#ff101820' },
+        { name: 'skyHorizon', type: 'color', value: '#ff223344' },
+        { name: 'skyGlow', type: 'color', value: '#ff556677' },
+      ],
+      layers: [
+        {
+          name: 'World',
+          type: 'group',
+          layers: [
+            {
+              name: 'Solids',
+              type: 'objectgroup',
+              objects: [
+                { id: 1, name: 'floor', x: 0, y: 12 * 32, width: 40 * 32, height: 4 * 32 },
+                { id: 7, name: 'ramp', x: 12 * 32, y: 8 * 32, width: 4 * 32, height: 16, rotation: 90 },
+                { id: 99, name: 'hidden-wall', x: 10 * 32, y: 8 * 32, width: 64, height: 64, visible: false },
+              ],
+            },
+          ],
+        },
+        {
+          name: 'Objects',
+          type: 'objectgroup',
+          objects: [
+            { id: 2, name: 'spawn-a', class: 'Spawn', x: 4 * 32, y: 11 * 32, point: true },
+            { id: 3, name: 'lever', class: 'Switch', x: 8 * 32, y: 11 * 32, width: 32, height: 32 },
+            { id: 4, name: 'ferry-end', class: 'Marker', x: 28 * 32, y: 11 * 32, point: true },
+            {
+              id: 5,
+              name: 'boat',
+              class: 'Ferry',
+              x: 12 * 32,
+              y: 11 * 32,
+              width: 96,
+              height: 16,
+              properties: [
+                { name: 'startsWhen', type: 'object', value: 3 },
+                { name: 'toTarget', type: 'object', value: 4 },
+              ],
+            },
+            {
+              id: 6,
+              name: 'goal',
+              class: 'Exit',
+              x: 34 * 32,
+              y: 10 * 32,
+              width: 48,
+              height: 64,
+              properties: [{ name: 'requires', type: 'object', value: 3 }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const level = importTiledLevel(map);
+    expect(level.id).toBe('mini-dock');
+    expect(level.sky).toEqual(['#101820', '#223344', '#556677']);
+    expect(level.solids.map(s => s.id)).toEqual(['floor', 'ramp']);
+    expect(level.solids[1]).toMatchObject({ x: -8.25, y: 2, width: 4, height: 0.5 });
+    expect(level.solids[1].angle).toBeCloseTo(Math.PI / 2, 6);
+    expect(level.movingPlatforms[0].startsWhen).toBe('lever');
+    expect(level.movingPlatforms[0].toX).toBeCloseTo(8, 3);
+    expect(level.exit.requires).toEqual(['lever']);
+  });
+
+  it('throws clear errors for missing Exit, unresolved object references, and unknown classes', () => {
+    const base: TiledMap = {
+      width: 20,
+      height: 12,
+      tilewidth: 32,
+      tileheight: 32,
+      layers: [{
+        name: 'Objects',
+        type: 'objectgroup',
+        objects: [{ id: 1, name: 'sp', type: 'Spawn', x: 64, y: 128, point: true }],
+      }],
+    };
+    expect(() => importTiledLevel(base)).toThrow(/missing an Exit/i);
+
+    const badRef: TiledMap = {
+      ...base,
+      layers: [{
+        name: 'Objects',
+        type: 'objectgroup',
+        objects: [
+          { id: 1, name: 'sp', type: 'Spawn', x: 64, y: 128, point: true },
+          { id: 2, name: 'd1', type: 'Door', x: 128, y: 128, width: 32, height: 64, properties: [{ name: 'opensWhen', type: 'object', value: 999 }] },
+          { id: 3, name: 'ex', type: 'Exit', x: 512, y: 128, width: 32, height: 64 },
+        ],
+      }],
+    };
+    expect(() => importTiledLevel(badRef)).toThrow(/Unresolved Tiled object reference 999/);
+
+    const badClass: TiledMap = {
+      ...base,
+      layers: [{
+        name: 'Objects',
+        type: 'objectgroup',
+        objects: [{ id: 1, name: 'mystery', type: 'Dragon', x: 64, y: 128, width: 32, height: 32 }],
+      }],
+    };
+    expect(() => importTiledLevel(badClass)).toThrow(/Unknown Beat Tiled object class/);
+  });
+});

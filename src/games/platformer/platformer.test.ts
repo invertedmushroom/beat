@@ -11,21 +11,23 @@ import { applyTapMove, createTapMoveState, setTapMoveTarget } from '../../input/
 import { promotionRoster } from '../../net/promotionRoster';
 import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } from '../registry';
-import { bellows } from './levels/bellows';
-import { pressworks } from './levels/pressworks';
-import { vault } from './levels/vault';
-import { caverns } from './levels/caverns';
-import { gatekeeper } from './levels/gatekeeper';
+import { levelById } from './levels';
 import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
 import { platformerModule, singleCrossingModule } from '.';
-import { floodgate } from './levels/floodgate';
 import { ferryX, validatePlatformerLevel } from './levelSchema';
 import type { PlatformerState } from './state';
 import { createPlatformerPredictor } from './predictor';
 import { alignRemoteRiderX } from './render';
 import { NpcActor } from './npcs';
+
+const floodgate = levelById('floodgate');
+const bellows = levelById('bellows');
+const pressworks = levelById('pressworks');
+const vault = levelById('vault');
+const caverns = levelById('caverns');
+const gatekeeper = levelById('gatekeeper');
 
 const cleanup: (() => void)[] = [];
 beforeAll(initializeRapier);
