@@ -18,8 +18,8 @@ import {
   type PlatformerLevel,
   type Rect,
 } from './levelSchema';
-import { DRONE_CHARGE_TICKS } from './npcs';
-import { findTapNavPath } from './navGraph';
+import { DRONE_CHARGE_TICKS, npcTraversalProfile } from './npcs';
+import { findTapNavPath, getPlatformerNavGraph, type NavEdgeAction } from './navGraph';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
@@ -504,9 +504,81 @@ function drawGoal(c: Ctx, cam: CameraState, goal: string, readout: string) {
   c.fillText(readout, 24, top + 36, box - 20);
 }
 
+function readNavDebugMode(): 'rider' | 'climber' | undefined {
+  if (typeof location === 'undefined') return undefined;
+  const params = new URLSearchParams(location.search);
+  if (!params.has('navdebug')) return undefined;
+  return params.get('navdebug') === 'climber' ? 'climber' : 'rider';
+}
+
+const NAV_EDGE_COLORS: Record<NavEdgeAction, string> = {
+  walk: 'rgba(110, 215, 255, 0.35)',
+  jump: 'rgba(110, 245, 165, 0.55)',
+  doubleJump: 'rgba(255, 210, 90, 0.5)',
+  bouncePad: 'rgba(240, 125, 255, 0.65)',
+  drop: 'rgba(255, 155, 85, 0.45)',
+  oneWayDrop: 'rgba(255, 185, 110, 0.5)',
+};
+
+function drawNavDebug(
+  c: Ctx,
+  cam: CameraState,
+  level: PlatformerLevel,
+  state: PlatformerState,
+  tick: number,
+  mode: 'rider' | 'climber',
+) {
+  const climberSpec = mode === 'climber' ? level.npcs?.find(n => n.kind === 'climber') : undefined;
+  const graph = climberSpec
+    ? getPlatformerNavGraph(level, npcTraversalProfile(climberSpec))
+    : getPlatformerNavGraph(level);
+  c.save();
+  c.lineWidth = Math.max(1, cam.scale * 0.045);
+  for (let fromId = 0; fromId < graph.nodes.length; fromId++) {
+    const a = graph.nodes[fromId];
+    const pa = worldToViewport(cam, a.x, a.y);
+    for (const edge of graph.edges[fromId]) {
+      const b = graph.nodes[edge.to];
+      const pb = worldToViewport(cam, b.x, b.y);
+      const blocked = edge.doorIds.some(id => {
+        const door = graph.doorsById.get(id);
+        return door && !isDoorOpen(door, level, state.switches, tick);
+      });
+      c.strokeStyle = blocked ? 'rgba(255, 95, 95, 0.35)' : NAV_EDGE_COLORS[edge.action];
+      c.setLineDash(blocked || edge.action === 'doubleJump' ? [5, 4] : edge.action === 'oneWayDrop' || edge.action === 'drop' ? [2, 3] : []);
+      c.beginPath();
+      c.moveTo(pa.x, pa.y);
+      if (edge.action === 'jump' || edge.action === 'doubleJump' || edge.action === 'bouncePad') {
+        const ctrl = worldToViewport(cam, (a.x + b.x) / 2, Math.min(a.y, b.y) - 0.65);
+        c.quadraticCurveTo(ctrl.x, ctrl.y, pb.x, pb.y);
+      } else {
+        c.lineTo(pb.x, pb.y);
+      }
+      c.stroke();
+    }
+  }
+  c.setLineDash([]);
+  const r = Math.max(2.5, cam.scale * 0.09);
+  for (const node of graph.nodes) {
+    const p = worldToViewport(cam, node.x, node.y);
+    c.fillStyle = node.bouncePad ? '#f472b6' : node.oneWay ? '#9ef3ce' : '#e0f2fe';
+    c.beginPath();
+    c.arc(p.x, p.y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  c.fillStyle = 'rgba(15, 28, 38, 0.85)';
+  c.fillRect(14, cam.viewportHeight - 30, 178, 20);
+  c.fillStyle = '#9ef3ce';
+  c.font = 'bold 11px monospace';
+  c.textAlign = 'left';
+  c.fillText(`NAV DEBUG · ${climberSpec ? climberSpec.id : 'rider'} (${graph.nodes.length})`, 20, cam.viewportHeight - 16);
+  c.restore();
+}
+
 export function createPlatformerClient(config: PlatformerConfig, version = platformer.version): GameClientModule {
   const start = levelById(config.levelId);
   const atlas = new SpriteAtlas(new URL('./ferry-riders.atlas.png?no-inline', import.meta.url).href, manifest);
+  const navDebugMode = readNavDebugMode();
   return { id: platformer.id, version, camera: platformer.camera, worldBounds: start.worldBounds,
     skillSlots: [
       { name: 'Jump', color: '#9ef3ce' },
@@ -548,6 +620,7 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       const open = areExitSwitchesActive(level, state.switches, snapshot.tick);
       const drawTick = options.visualTick ?? snapshot.tick;
       drawLevel(c, cam, level, state, drawTick, open);
+      if (navDebugMode) drawNavDebug(c, cam, level, state, snapshot.tick, navDebugMode);
       drawTethers(c, cam, snapshot, state);
       drawRiders(c, cam, snapshot, state, level, atlas, options, drawTick);
       particles(c, cam, snapshot, drawTick);

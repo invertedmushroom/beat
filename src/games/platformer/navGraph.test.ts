@@ -3,7 +3,8 @@ import { levelById, startingLevels } from './levels';
 import { caverns } from './levels/caverns';
 import { vault } from './levels/vault';
 import { validatePlatformerLevel } from './levelSchema';
-import { buildPlatformerNavGraph, findNavPath, findTapNavPath, getPlatformerNavGraph } from './navGraph';
+import { buildPlatformerNavGraph, findNavPath, findTapNavPath, getPlatformerNavGraph, RIDER_TRAVERSAL_PROFILE } from './navGraph';
+import { npcTraversalProfile } from './npcs';
 
 describe('platformer Link-Graph A*', () => {
   it('lets riders cross a floor hazard, keeps climbers clear, and respects closed doors', () => {
@@ -113,5 +114,30 @@ describe('platformer Link-Graph A*', () => {
     const r1 = findNavPath(graph, { x: -41, y: 5.29 }, { x: -21, y: -2.31 }, {}, 0);
     const r2 = findNavPath(graph, { x: -41, y: 5.29 }, { x: -21, y: -2.31 }, {}, 0);
     expect(r1).toEqual(r2);
+  });
+
+  it('respects actor TraversalProfile speed/size/airJumps and caches graphs per profile', () => {
+    const stalkerSpec = caverns.npcs!.find(n => n.id === 'cavern-stalker')!;
+    const climberProfile = npcTraversalProfile(stalkerSpec);
+    const riderGraph = getPlatformerNavGraph(caverns, RIDER_TRAVERSAL_PROFILE);
+    const climberGraph = getPlatformerNavGraph(caverns, climberProfile);
+    expect(climberGraph).not.toBe(riderGraph);
+    expect(getPlatformerNavGraph(caverns, climberProfile)).toBe(climberGraph);
+
+    // Every jump/doubleJump step planned for cavern-stalker (3.3 m/s) stays within its real horizontal reach.
+    const route = findNavPath(climberGraph, stalkerSpec, { x: -18, y: -2.3 }, {}, 0);
+    expect(route).toBeDefined();
+    let prev = { x: stalkerSpec.x, y: stalkerSpec.y };
+    for (const wp of route!) {
+      if (wp.action === 'jump' || wp.action === 'doubleJump') {
+        expect(Math.abs(wp.x - prev.x)).toBeLessThan(3.4);
+      }
+      prev = wp;
+    }
+    expect(route![route!.length - 1].y).toBeLessThan(-1.8);
+
+    // A profile with airJumps: 0 emits no doubleJump edges.
+    const groundOnly = buildPlatformerNavGraph(caverns, { ...RIDER_TRAVERSAL_PROFILE, airJumps: 0 });
+    expect(groundOnly.edges.flat().some(e => e.action === 'doubleJump')).toBe(false);
   });
 });

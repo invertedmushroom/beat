@@ -24,6 +24,7 @@ import { ferryX, validatePlatformerLevel } from './levelSchema';
 import type { PlatformerState } from './state';
 import { createPlatformerPredictor } from './predictor';
 import { alignRemoteRiderX } from './render';
+import { NpcActor } from './npcs';
 
 const cleanup: (() => void)[] = [];
 beforeAll(initializeRapier);
@@ -1055,20 +1056,24 @@ it('runs A*-guided climber NPCs across Tidal Caverns tiers, supports stomp/tethe
   expect(openedRoute).toBeDefined();
   expect(openedRoute!.length).toBeGreaterThan(0);
 
-  // Let cavern-stalker pursue across the shaft toward the rider on upper-gallery without leaving bounds or drowning.
+  // Let cavern-stalker pursue across the shaft and actually land on upper-gallery in real Rapier physics.
   let movedTowardShaft = false;
-  let climbedUp = false;
-  for (let i = 0; i < 160; i++) {
+  let reachedUpperGallery = false;
+  let minY = Infinity;
+  let lastPos = { x: stalkerStart.x, y: stalkerStart.y };
+  for (let i = 0; i < 240; i++) {
     const snap = m.advance(1);
     const stalker = (snap.gameState as PlatformerState).npcs!['cavern-stalker'];
     expect(Math.abs(stalker.x)).toBeLessThanOrEqual(caverns.worldBounds.width / 2);
     expect(Math.abs(stalker.y)).toBeLessThanOrEqual(caverns.worldBounds.height / 2);
     expect(stalker.y).toBeLessThan(8.5);
+    minY = Math.min(minY, stalker.y);
+    lastPos = { x: stalker.x, y: stalker.y };
     if (stalker.x > stalkerStart.x + 2.5) movedTowardShaft = true;
-    if (stalker.y < stalkerStart.y - 1.0) climbedUp = true;
+    if (stalker.y < -1.85 && stalker.x < -14) reachedUpperGallery = true;
   }
   expect(movedTowardShaft).toBe(true);
-  expect(climbedUp).toBe(true);
+  expect(reachedUpperGallery, JSON.stringify({ minY, lastPos })).toBe(true);
 
   // Stomp + tether-grab + Codec v4 & checkpoint parity for climber NPCs (no extra wire-state keys).
   const stompMatch = match(undefined, caverns.id);
@@ -1224,4 +1229,42 @@ it('prevents climber wall-glue and bounce-pad lip snagging, and lets stunned sta
     if (stalker.y < 1.8 && stalker.x > 30.5) reachedLedge = true;
   }
   expect(reachedLedge).toBe(true);
+});
+
+it('backs off A* replanning and patrols safely when a climber target is behind a closed gate', () => {
+  // Rider sits just west of closed sanctum-gate (x = 25), inside sanctum-stalker's aggroRange (10).
+  const m = match(undefined, caverns.id);
+  m.add('rider', 24.0, 5.29);
+  const startSnap = m.advance(4);
+  const startX = (startSnap.gameState as PlatformerState).npcs!['sanctum-stalker'].x;
+  let minX = startX;
+  let maxX = startX;
+  for (let i = 0; i < 60; i++) {
+    const snap = m.advance(1);
+    const stalker = (snap.gameState as PlatformerState).npcs!['sanctum-stalker'];
+    minX = Math.min(minX, stalker.x);
+    maxX = Math.max(maxX, stalker.x);
+    // Stays safely up on sanctum-ledge instead of throwing itself at the closed gate.
+    expect(stalker.y).toBeLessThan(2.0);
+    expect(stalker.x).toBeGreaterThan(31.0);
+  }
+  // Actively patrols on its home ledge while destination is unreachable.
+  expect(maxX - minX).toBeGreaterThan(1.0);
+
+  // Direct oracle on failed-search cooldown: 60 ticks behind closed sanctum-gate triggers 3-4 searches (not 60),
+  // and opening the gate immediately wakes the climber out of cooldown on the next tick.
+  const world = new RAPIER.World({ x: 0, y: 0 });
+  cleanup.push(() => world.free());
+  const spec = caverns.npcs!.find(n => n.id === 'sanctum-stalker')!;
+  const actor = new NpcActor({ rapier: RAPIER, world }, spec, { x: 32.0, y: 1.09, vx: 0, vy: 0, facing: -1 });
+  const rider = [{ id: 'r', x: 24.0, y: 5.29, vx: 0, vy: 0 }];
+  for (let tick = 1; tick <= 60; tick++) {
+    actor.step(tick, 1 / 30, caverns, {}, rider, [], false, () => false, () => {});
+  }
+  expect(actor.navSearchCount).toBeGreaterThanOrEqual(2);
+  expect(actor.navSearchCount).toBeLessThanOrEqual(4);
+  const beforeOpen = actor.navSearchCount;
+  // Open sanctum-gate right in the middle of cooldown -> must replan immediately on tick 61.
+  actor.step(61, 1 / 30, caverns, { 'grotto-plate': 61 }, rider, [], false, () => false, () => {});
+  expect(actor.navSearchCount).toBe(beforeOpen + 1);
 });

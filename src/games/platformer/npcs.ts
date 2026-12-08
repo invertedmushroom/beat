@@ -12,7 +12,7 @@ import {
 } from '../../engine/contextSteering';
 import type { GameInitContext } from '../types';
 import { isDoorOpen, type NpcSpec, type PlatformerLevel, type Rect } from './levelSchema';
-import { findNavPath, getPlatformerNavGraph, type NavWaypoint } from './navGraph';
+import { findNavPath, getPlatformerNavGraph, type NavWaypoint, type TraversalProfile } from './navGraph';
 import type { BoltState, NpcState, NpcStates } from './state';
 
 type Context = Pick<GameInitContext, 'world' | 'rapier'>;
@@ -22,10 +22,28 @@ export type MovingThreat = { x: number; y: number; vx: number; vy: number; radiu
 const GRAVITY = 28;
 const MAX_FALL = 16;
 const MAX_NPC_SPEED = 18;
+const CLIMBER_JUMP_SPEED = 10.5;
+const CLIMBER_AIR_JUMP_SPEED = 9.6;
+const CLIMBER_PAD_JUMP_SPEED = 16.0;
+const NAV_REPLAN_TICKS = 12;
+const NAV_FAILED_COOLDOWN_TICKS = 18;
 export const DRONE_CHARGE_TICKS = 14;
 export const DRONE_BOLT_SPEED = 11.5;
 const DRONE_BOLT_LIFETIME = 75;
 const STUN_DURATION_TICKS = 150;
+
+export function npcTraversalProfile(spec: NpcSpec): TraversalProfile {
+  return {
+    halfWidth: spec.width / 2,
+    halfHeight: spec.height / 2,
+    runSpeed: spec.speed ?? 3.4,
+    gravity: GRAVITY,
+    jumpSpeed: CLIMBER_JUMP_SPEED,
+    airJumpSpeed: CLIMBER_AIR_JUMP_SPEED,
+    airJumps: 1,
+    padJumpSpeed: CLIMBER_PAD_JUMP_SPEED,
+  };
+}
 
 export class NpcActor {
   readonly body: RAPIER.RigidBody;
@@ -41,15 +59,21 @@ export class NpcActor {
   private ignoreRiderUntil = -10;
   private readonly steerMemory = new Float64Array(CONTEXT_SLOTS);
   private readonly contextMap = createContextMap();
+  private readonly traversalProfile: TraversalProfile;
   private navPath: NavWaypoint[] = [];
   private navIndex = 0;
   private navReplannedAt = -999;
+  private navUnreachableUntil = -999;
+  private lastDoorMask = -1;
   private lastJumpTick = -20;
   private usedAirJump = false;
   private stuckTicks = 0;
+  /** Transient counter for diagnostics/tests; never replicated in wire snapshots. */
+  navSearchCount = 0;
 
   constructor(private readonly ctx: Context, readonly spec: NpcSpec, restored?: NpcState) {
     const { world, rapier } = ctx;
+    this.traversalProfile = npcTraversalProfile(spec);
     const x = restored?.x ?? spec.x;
     const y = restored?.y ?? spec.y;
     this.facing = restored?.facing ?? -1;
@@ -131,6 +155,8 @@ export class NpcActor {
     this.navPath = [];
     this.navIndex = 0;
     this.navReplannedAt = -999;
+    this.navUnreachableUntil = -999;
+    this.lastDoorMask = -1;
     this.lastJumpTick = -20;
     this.usedAirJump = false;
     this.stuckTicks = 0;
@@ -200,6 +226,8 @@ export class NpcActor {
     this.navPath = [];
     this.navIndex = 0;
     this.navReplannedAt = -999;
+    this.navUnreachableUntil = -999;
+    this.lastDoorMask = -1;
     this.lastJumpTick = -20;
     this.usedAirJump = false;
     this.stuckTicks = 0;
@@ -363,25 +391,51 @@ export class NpcActor {
     if (!destination) {
       this.navPath = [];
       this.navIndex = 0;
+      this.navUnreachableUntil = -999;
       this.stuckTicks = 0;
       this.stepWalker(tick, dt, level, switches, []);
       return;
     }
 
-    // Replan deterministic A* route on grounded cadence (never mid-air while executing an active jump/pad waypoint,
-    // which would snap startId onto the pad before landing and steer away from it).
-    if ((grounded && tick - this.navReplannedAt >= 12) || this.navIndex >= this.navPath.length || this.stuckTicks >= 10) {
-      const graph = getPlatformerNavGraph(level);
-      const planned = findNavPath(graph, pos, destination, switches, tick, { allowDoubleJump: true });
+    // Track dynamic door state so opening a gate immediately wakes a climber out of failed-search cooldown.
+    let doorMask = 0;
+    for (let i = 0; i < level.doors.length; i++) {
+      if (isDoorOpen(level.doors[i], level, switches, tick)) doorMask |= 1 << i;
+    }
+    const doorsChanged = this.lastDoorMask !== -1 && doorMask !== this.lastDoorMask;
+    this.lastDoorMask = doorMask;
+    if (doorsChanged) this.navUnreachableUntil = -999;
+
+    // Replan deterministic A* route using this NPC's own traversal capabilities.
+    // Never replan mid-air during an active jump/pad maneuver, and apply a cooldown when unreachable
+    // so blocked targets don't trigger A* on every 30 Hz tick.
+    const hasPath = this.navPath.length > 0;
+    const shouldReplan = doorsChanged
+      || (hasPath
+        ? (grounded && (tick - this.navReplannedAt >= NAV_REPLAN_TICKS || this.navIndex >= this.navPath.length)) || this.stuckTicks >= 10
+        : tick >= this.navUnreachableUntil);
+    if (shouldReplan) {
+      const graph = getPlatformerNavGraph(level, this.traversalProfile);
+      const planned = findNavPath(graph, pos, destination, switches, tick, { allowDoubleJump: this.traversalProfile.airJumps > 0 });
+      this.navSearchCount += 1;
       this.navPath = planned ?? [];
       this.navIndex = 0;
       this.navReplannedAt = tick;
+      this.navUnreachableUntil = planned ? -999 : tick + NAV_FAILED_COOLDOWN_TICKS;
       if (this.stuckTicks >= 10) this.stuckTicks = 0;
+    }
+
+    // Pathfinding failure is a gameplay state: patrol safely on the current ledge instead of walking into closed gates.
+    if (this.navPath.length === 0) {
+      this.stepWalker(tick, dt, level, switches, []);
+      return;
     }
 
     while (this.navIndex < this.navPath.length) {
       const wp = this.navPath[this.navIndex];
       const nextAction = this.navPath[this.navIndex + 1]?.action;
+      const upwardStep = wp.action === 'jump' || wp.action === 'doubleJump' || wp.action === 'bouncePad';
+      const belowTolY = upwardStep ? 0.35 : 0.95;
       if (nextAction === 'bouncePad') {
         // Require actually landing near the bounce-pad center before triggering launch so the arc clears overhangs.
         if (onBouncePad(level, pos.x, feetY) && Math.abs(wp.x - pos.x) <= 0.45) {
@@ -389,10 +443,14 @@ export class NpcActor {
         } else {
           break;
         }
-      } else if (Math.abs(wp.x - pos.x) <= 0.65 && Math.abs(wp.y - pos.y) <= 0.95) {
-        this.navIndex += 1;
       } else {
-        break;
+        // Don't jump 0.65 m early before reaching a takeoff edge; wait until close to the launch node.
+        const tolX = nextAction === 'jump' || nextAction === 'doubleJump' ? 0.25 : 0.65;
+        if (Math.abs(wp.x - pos.x) <= tolX && pos.y - wp.y <= belowTolY && wp.y - pos.y <= 0.95) {
+          this.navIndex += 1;
+        } else {
+          break;
+        }
       }
     }
 
@@ -408,8 +466,11 @@ export class NpcActor {
     writeDirectionalInterest(this.contextMap, desiredDir, 0, 1);
 
     // Mask out-of-bounds, closed doors, and water hazards (allow intentional cliff drops/jumps).
+    const nextStep = this.navPath[this.navIndex + 1]?.action;
+    const approachingLaunch = action === 'walk' && (nextStep === 'jump' || nextStep === 'doubleJump' || nextStep === 'drop');
+    const floorLead = approachingLaunch ? 0.1 : 0.36;
     for (const dir of [-1, 1] as const) {
-      const probeX = pos.x + dir * (this.spec.width / 2 + 0.36);
+      const probeX = pos.x + dir * (this.spec.width / 2 + floorLead);
       const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.42);
       const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
       const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
@@ -438,18 +499,19 @@ export class NpcActor {
     const onPad = onBouncePad(level, pos.x, feetY);
     const wantsPadLaunch = onPad && (action === 'bouncePad' || dy < -1.0) && tick - this.lastJumpTick >= 8;
     const wantsTakeoff = (action === 'jump' || action === 'doubleJump') && grounded && tick - this.lastJumpTick >= 8;
-    const wantsAirJump = action === 'doubleJump' && !grounded && !this.usedAirJump && v.y >= 0.25 && dy < -0.5 && tick - this.lastJumpTick >= 8;
+    const needsDoubleBoost = dy < -0.35 || (Math.abs(dx) > 0.55 && pos.y >= goalY - 0.55);
+    const wantsAirJump = action === 'doubleJump' && !grounded && !this.usedAirJump && v.y >= 0.25 && needsDoubleBoost && tick - this.lastJumpTick >= 8;
     const wantsLipStepHop = grounded && Math.abs(vx) > 0.5 && tick - this.lastJumpTick >= 8
       && (bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2) || this.stuckTicks >= 5);
 
     if (wantsPadLaunch) {
-      nextVy = -16.0;
+      nextVy = -CLIMBER_PAD_JUMP_SPEED;
       this.lastJumpTick = tick;
     } else if (wantsTakeoff) {
-      nextVy = -10.5;
+      nextVy = -CLIMBER_JUMP_SPEED;
       this.lastJumpTick = tick;
     } else if (wantsAirJump) {
-      nextVy = -9.6;
+      nextVy = -CLIMBER_AIR_JUMP_SPEED;
       this.usedAirJump = true;
       this.lastJumpTick = tick;
     } else if (wantsLipStepHop) {
