@@ -275,4 +275,34 @@ describe('platformer tap-to-move hardening', () => {
     expect(steer.slotPresses).toEqual([]);
     expect(steer.moveX).toBe(1);
   });
+
+  it('walks the final offset without a stray hop after landing on an upper jump waypoint', () => {
+    const state = createTapMoveState();
+    setTapMoveTarget(
+      state,
+      { x: 3.5, y: 0.4 },
+      { x: 1.8, y: 2.0 },
+      [{ x: 3.5, y: 0.4, action: 'jump' }],
+    );
+
+    // Takeoff from lower floor fires exactly one jump.
+    const takeoff = applyTapMove(state, neutralInput(), { x: 1.8, y: 2.0, vx: 3, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 0 } }, { movementMode: 'platform' });
+    expect(takeoff.slotPresses).toEqual([0]);
+
+    // Advance airborne ticks so ticksSinceJump >= 7 when landing.
+    for (let i = 1; i <= 8; i++) {
+      applyTapMove(state, neutralInput(), { x: 1.8 + i * 0.14, y: 0.6, vx: 3, vy: i < 5 ? -3 : 2, facingDx: 1, facingDy: 0, anim: { clip: i < 5 ? 'jump' : 'fall', startTick: 1 } }, { movementMode: 'platform' });
+    }
+
+    // Land on the upper platform 0.55 m short of the final waypoint (outside 0.45 m arrival tolerance):
+    // must walk cleanly to x = 3.5 without firing a second stray jump!
+    const landedShort = applyTapMove(state, neutralInput(), { x: 2.95, y: 0.4, vx: 3, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 9 } }, { movementMode: 'platform' });
+    expect(landedShort.moveX).toBe(1);
+    expect(landedShort.slotPresses).toEqual([]);
+
+    const arrived = applyTapMove(state, neutralInput(), { x: 3.4, y: 0.4, vx: 3, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 10 } }, { movementMode: 'platform' });
+    expect(arrived.moveX).toBe(0);
+    expect(arrived.slotPresses).toEqual([]);
+    expect(state.target).toBeUndefined();
+  });
 });

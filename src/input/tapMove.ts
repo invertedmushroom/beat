@@ -312,10 +312,17 @@ function followPlannedPlatformWaypoints(
   // Advance past any already-reached waypoints.
   while (state.waypointIndex < state.waypoints.length) {
     const wp = state.waypoints[state.waypointIndex];
+    const nextAction = state.waypoints[state.waypointIndex + 1]?.action;
+    const mustLandHere =
+      nextAction === 'jump'
+      || nextAction === 'doubleJump'
+      || nextAction === 'oneWayDrop'
+      || nextAction === 'bouncePad';
+    if (mustLandHere && !grounded) break;
     const isFinal = state.waypointIndex === state.waypoints.length - 1;
     const tolX = isFinal ? 0.45 : 0.65;
     const isUpwardJump = wp.action === 'jump' || wp.action === 'doubleJump';
-    const belowTolY = isUpwardJump ? 0.35 : (wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05);
+    const belowTolY = isUpwardJump ? (grounded ? 0.35 : 0.08) : (wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05);
     const aboveTolY = wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05;
     const dyFromWp = player.y - wp.y;
     if (Math.abs(wp.x - player.x) <= tolX && dyFromWp <= belowTolY && -dyFromWp <= aboveTolY) {
@@ -364,13 +371,14 @@ function followPlannedPlatformWaypoints(
   }
 
   if (wp.action === 'drop' || wp.action === 'walk' || wp.action === 'bouncePad') {
-    // If airborne and dropping strictly below a walk waypoint's floor height while still horizontally short
-    // (impossible on a continuous solid floor; happens over a chasm after tether or coyote walk-off), jump once.
+    // If starting airborne over a chasm (e.g. after tether zip) and dropping well below a walk waypoint's
+    // floor height while still horizontally short, jump once. Never fire on post-climb walk waypoints.
     if (
       wp.action === 'walk'
+      && state.waypointIndex === 0
       && !grounded
       && player.vy > 1.0
-      && dy <= -0.15
+      && dy <= -0.45
       && Math.abs(dx) > 1.2
       && state.waypointJumpAttempts < 1
       && state.ticksSinceJump >= 6
@@ -384,8 +392,11 @@ function followPlannedPlatformWaypoints(
   }
 
   const descending = !grounded && player.vy >= 0.35;
+  // Once we have already jumped and landed on the target's elevation (dy >= -0.35),
+  // walk the remaining horizontal distance instead of firing a stray extra jump at the end.
+  const stillNeedsTakeoff = dy < -0.35 || (state.waypointJumpAttempts === 0 && Math.abs(dx) > 1.2);
   if (wp.action === 'jump') {
-    if (grounded && state.ticksSinceJump >= 7) {
+    if (grounded && stillNeedsTakeoff && state.ticksSinceJump >= 7) {
       if (state.waypointJumpAttempts >= 2) {
         setTapMoveTarget(state, undefined);
         return { ...input, moveX: 0, moveY: 0 };
@@ -399,7 +410,7 @@ function followPlannedPlatformWaypoints(
   }
 
   // wp.action === 'doubleJump': takeoff jump on ground, then optimal apex-timed second jump.
-  if (grounded && state.ticksSinceJump >= 7) {
+  if (grounded && stillNeedsTakeoff && state.ticksSinceJump >= 7) {
     if (state.waypointJumpAttempts >= 2) {
       setTapMoveTarget(state, undefined);
       return { ...input, moveX: 0, moveY: 0 };

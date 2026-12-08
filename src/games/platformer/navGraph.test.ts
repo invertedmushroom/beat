@@ -140,4 +140,27 @@ describe('platformer Link-Graph A*', () => {
     const groundOnly = buildPlatformerNavGraph(caverns, { ...RIDER_TRAVERSAL_PROFILE, airJumps: 0 });
     expect(groundOnly.edges.flat().some(e => e.action === 'doubleJump')).toBe(false);
   });
+
+  it('drops off platform edges instead of jumping downward when a safe lower floor exists', () => {
+    const graph = getPlatformerNavGraph(caverns);
+    const downRoutes = [
+      // shaft-step-1 right edge -> floor beside cavern-gate
+      findNavPath(graph, { x: -9.35, y: 3.45 }, { x: -6.4, y: 5.29 }, {}, 0),
+      // low-ceiling -> floor beside cavern-gate
+      findNavPath(graph, { x: -16.0, y: 1.49 }, { x: -6.4, y: 5.29 }, {}, 0),
+      // sump-bridge -> east cavern floor
+      findNavPath(graph, { x: 5.0, y: 2.95 }, { x: 11.0, y: 5.29 }, {}, 0),
+    ];
+    for (const route of downRoutes) {
+      expect(route).toBeDefined();
+      expect(route!.some(w => w.action === 'drop' || w.action === 'oneWayDrop'), JSON.stringify(route)).toBe(true);
+      expect(route!.some(w => w.action === 'jump' || w.action === 'doubleJump'), JSON.stringify(route)).toBe(false);
+    }
+
+    // Bounce-pad arc sampling must prune corner-clipping arcs into sanctum-ledge interior nodes (e.g. x = 34).
+    const padNode = graph.nodes.find(n => n.bouncePad && n.surfaceId === 'chimney-pad')!;
+    const padTargets = graph.edges[padNode.id].filter(e => e.action === 'bouncePad').map(e => graph.nodes[e.to]);
+    expect(padTargets.length).toBe(1);
+    expect(padTargets[0].x).toBeLessThan(32.5);
+  });
 });

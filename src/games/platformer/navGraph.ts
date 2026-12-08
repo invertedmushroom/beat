@@ -271,7 +271,10 @@ export function buildPlatformerNavGraph(
     for (const id of span.nodeIds) spanByNode.set(id, span);
   }
 
-  // 2. Cross-surface links: flush walk/ramp connections, drops, one-way drops, jumps, double-jumps, bounce pads.
+  const hasDropLeft = new Set<number>();
+  const hasDropRight = new Set<number>();
+
+  // 2. Cross-surface links (Pass A): flush walk/ramp connections, one-way drops, edge drops, and bounce pads.
   for (const a of nodes) {
     const spanA = spanByNode.get(a.id);
     for (const b of nodes) {
@@ -299,6 +302,8 @@ export function buildPlatformerNavGraph(
       ) {
         const doorIds = crossedDoors(a, b, level.doors, profile);
         addEdge(a.id, b.id, 'oneWayDrop', Math.hypot(dx, dy) + 0.5, doorIds);
+        if (dx <= 0.25) hasDropLeft.add(a.id);
+        if (dx >= -0.25) hasDropRight.add(a.id);
         continue;
       }
 
@@ -307,10 +312,23 @@ export function buildPlatformerNavGraph(
       const steppingOffRight = a.rightEdge && dx > 0.2;
       const maxDropDx = Math.min(4.0, profile.runSpeed * Math.sqrt((2 * Math.max(0.35, dy)) / profile.gravity) * 0.9 + 0.45);
       if ((steppingOffLeft || steppingOffRight) && dy > 0.35 && dy <= 10.0 && absDx <= maxDropDx) {
-        const arcPoints = sampleDropArc(a, b);
-        if (arcClearOfSolids(arcPoints, level.solids, level.hazards, profile) && !arcBlockedByOneWayDescent(arcPoints, a.y, level.oneWay, b.surfaceId, profile)) {
-          const doorIds = arcCrossedDoors(arcPoints, level.doors, profile);
+        // Walk horizontally off the lip before curving downward so the drop arc doesn't self-clip the starting ledge corner.
+        const edgeX = steppingOffLeft
+          ? (spanA ? spanA.minX - profile.halfWidth - 0.06 : a.x)
+          : (spanA ? spanA.maxX + profile.halfWidth + 0.06 : a.x);
+        const dropStart = steppingOffLeft
+          ? { x: Math.max(b.x, Math.min(a.x, edgeX)), y: a.y }
+          : { x: Math.min(b.x, Math.max(a.x, edgeX)), y: a.y };
+        const arcPoints = sampleDropArc(dropStart, b);
+        if (
+          corridorClear(a, dropStart, level, profile, a.surfaceId)
+          && arcClearOfSolids(arcPoints, level.solids, level.hazards, profile)
+          && !arcBlockedByOneWayDescent(arcPoints, a.y, level.oneWay, b.surfaceId, profile)
+        ) {
+          const doorIds = arcCrossedDoors([a, dropStart, ...arcPoints, b], level.doors, profile);
           addEdge(a.id, b.id, 'drop', Math.hypot(dx, dy) + 0.6, doorIds);
+          if (steppingOffLeft) hasDropLeft.add(a.id);
+          if (steppingOffRight) hasDropRight.add(a.id);
           continue;
         }
       }
@@ -327,12 +345,33 @@ export function buildPlatformerNavGraph(
           continue;
         }
       }
+    }
+  }
 
-      // Never generate a downward jump/doubleJump landing underneath the starting platform's own footprint
-      // (a jump from on top of a solid or one-way ledge lands back on it; use oneWayDrop or edge drop instead).
+  // 2. Cross-surface links (Pass B): upward/level jumps and double-jumps, plus gap-clearing downward jumps only when no safe edge drop exists.
+  for (const a of nodes) {
+    const spanA = spanByNode.get(a.id);
+    for (const b of nodes) {
+      if (a.id === b.id || a.surfaceId === b.surfaceId) continue;
+      if (edges[a.id].some(e => e.to === b.id)) continue;
+      const dx = b.x - a.x;
+      const absDx = Math.abs(dx);
+      const dy = b.y - a.y; // positive = b is lower, negative = b is higher
+
+      // Never generate a downward jump/doubleJump landing underneath the starting platform's own footprint.
       const blockedByOwnFloor = dy > 0.35 && spanA !== undefined
         && b.x >= spanA.minX - profile.halfWidth && b.x <= spanA.maxX + profile.halfWidth;
       if (blockedByOwnFloor) continue;
+
+      // Prefer clean edge drops / one-way drops whenever descending to a lower platform;
+      // only allow a downward jump from a platform edge when walking off that side has no safe drop landing (e.g. a chasm/hazard).
+      if (dy > 0.35) {
+        const steppingOffLeft = a.leftEdge && dx < -0.2;
+        const steppingOffRight = a.rightEdge && dx > 0.2;
+        const needsGapJumpDown = (steppingOffLeft && !hasDropLeft.has(a.id))
+          || (steppingOffRight && !hasDropRight.has(a.id));
+        if (!needsGapJumpDown) continue;
+      }
 
       // 2e. Single jump (validated by ballistic reach + ceiling-clearance arc sampling!).
       const rise = -dy;
@@ -349,8 +388,17 @@ export function buildPlatformerNavGraph(
       // 2f. Double jump (higher cost so A* prefers walking/single-jumping whenever possible).
       if (profile.airJumps > 0 && rise <= maxDoubleRise && absDx <= maxHorizontalReach(doubleVy, dy, profile)) {
         const peakY = Math.min(a.y, b.y) - 0.48;
-        const arcPoints = sampleJumpArc(a, b, peakY);
-        if (arcClearOfSolids(arcPoints, level.solids, level.hazards, profile) && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId, profile)) {
+        let arcPoints = sampleJumpArc(a, b, peakY);
+        let clear = arcClearOfSolids(arcPoints, level.solids, level.hazards, profile)
+          && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId, profile);
+        // When climbing out from under an overhang via double-jump, the rider jumps horizontally out into
+        // the shaft before firing the second jump upward (late-apex Bezier).
+        if (!clear && dy < -0.5 && absDx >= 1.5) {
+          arcPoints = sampleJumpArc(a, b, peakY, 0.72);
+          clear = arcClearOfSolids(arcPoints, level.solids, level.hazards, profile)
+            && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId, profile);
+        }
+        if (clear) {
           const doorIds = arcCrossedDoors(arcPoints, level.doors, profile);
           addEdge(a.id, b.id, 'doubleJump', Math.hypot(dx, dy) + 2.4, doorIds);
         }
@@ -611,11 +659,15 @@ function collectSampleXs(
     return [(minX + maxX) / 2];
   }
   const raw: number[] = [left, right];
-  // Add points of interest near switches, doors, and exits on this elevation.
+  // Add points of interest near switches, doors, exits, and drop-off landings directly below overhead ledge edges.
+  const overheadEdges = [...level.solids, ...level.oneWay]
+    .filter(r => (r.angle ?? 0) === 0 && r.y - r.height / 2 < standY - 0.35 && standY - (r.y - r.height / 2) <= 10.0)
+    .flatMap(r => [r.x - r.width / 2 - 0.65, r.x + r.width / 2 + 0.65]);
   const poiXs = [
     ...level.switches.filter(s => Math.abs(s.y - standY) < 1.6).map(s => s.x),
     ...level.doors.filter(d => Math.abs(d.y - standY) < 2.6).flatMap(d => [d.x - 0.9, d.x + 0.9]),
     ...(Math.abs(level.exit.y - standY) < 1.6 ? [level.exit.x] : []),
+    ...overheadEdges,
   ];
   for (const x of poiXs) {
     if (x > left + 0.25 && x < right - 0.25) raw.push(x);
@@ -675,7 +727,7 @@ function corridorClear(a: Vec2, b: Vec2, level: PlatformerLevel, profile: Traver
 
 function sampleDropArc(a: Vec2, b: Vec2): Vec2[] {
   const pts: Vec2[] = [];
-  const samples = 6;
+  const samples = Math.max(8, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.25));
   for (let i = 1; i < samples; i++) {
     const t = i / samples;
     pts.push({
@@ -686,12 +738,13 @@ function sampleDropArc(a: Vec2, b: Vec2): Vec2[] {
   return pts;
 }
 
-function sampleJumpArc(a: Vec2, b: Vec2, peakY: number): Vec2[] {
+function sampleJumpArc(a: Vec2, b: Vec2, peakY: number, apexBias = 0.5): Vec2[] {
   // Smooth quadratic Bezier with control point elevated so curve apex hits peakY.
-  const ctrlX = (a.x + b.x) / 2;
+  const ctrlX = a.x + (b.x - a.x) * apexBias;
   const ctrlY = 2 * peakY - 0.5 * (a.y + b.y);
+  const approxLen = Math.hypot(ctrlX - a.x, ctrlY - a.y) + Math.hypot(b.x - ctrlX, b.y - ctrlY);
   const pts: Vec2[] = [];
-  const samples = 7;
+  const samples = Math.max(10, Math.ceil(approxLen / 0.25));
   for (let i = 1; i < samples; i++) {
     const t = i / samples;
     const inv = 1 - t;

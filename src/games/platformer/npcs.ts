@@ -24,7 +24,7 @@ const MAX_FALL = 16;
 const MAX_NPC_SPEED = 18;
 const CLIMBER_JUMP_SPEED = 10.5;
 const CLIMBER_AIR_JUMP_SPEED = 9.6;
-const CLIMBER_PAD_JUMP_SPEED = 16.0;
+const CLIMBER_PAD_JUMP_SPEED = 16.8;
 const NAV_REPLAN_TICKS = 12;
 const NAV_FAILED_COOLDOWN_TICKS = 18;
 export const DRONE_CHARGE_TICKS = 14;
@@ -66,6 +66,7 @@ export class NpcActor {
   private navUnreachableUntil = -999;
   private lastDoorMask = -1;
   private lastJumpTick = -20;
+  private waypointJumped = false;
   private usedAirJump = false;
   private stuckTicks = 0;
   /** Transient counter for diagnostics/tests; never replicated in wire snapshots. */
@@ -158,6 +159,7 @@ export class NpcActor {
     this.navUnreachableUntil = -999;
     this.lastDoorMask = -1;
     this.lastJumpTick = -20;
+    this.waypointJumped = false;
     this.usedAirJump = false;
     this.stuckTicks = 0;
     this.collider.setEnabled(!this.heldBy);
@@ -229,6 +231,7 @@ export class NpcActor {
     this.navUnreachableUntil = -999;
     this.lastDoorMask = -1;
     this.lastJumpTick = -20;
+    this.waypointJumped = false;
     this.usedAirJump = false;
     this.stuckTicks = 0;
     this.collider.setEnabled(true);
@@ -420,6 +423,7 @@ export class NpcActor {
       this.navSearchCount += 1;
       this.navPath = planned ?? [];
       this.navIndex = 0;
+      this.waypointJumped = false;
       this.navReplannedAt = tick;
       this.navUnreachableUntil = planned ? -999 : tick + NAV_FAILED_COOLDOWN_TICKS;
       if (this.stuckTicks >= 10) this.stuckTicks = 0;
@@ -437,9 +441,14 @@ export class NpcActor {
       const upwardStep = wp.action === 'jump' || wp.action === 'doubleJump' || wp.action === 'bouncePad';
       const belowTolY = upwardStep ? 0.35 : 0.95;
       if (nextAction === 'bouncePad') {
-        // Require actually landing near the bounce-pad center before triggering launch so the arc clears overhangs.
-        if (onBouncePad(level, pos.x, feetY) && Math.abs(wp.x - pos.x) <= 0.45) {
+        // Walk all the way to the safe launch side of the bounce pad (away from the overhanging upper ledge)
+        // so approaching from either left or right clears the upper platform edge cleanly.
+        const nextWp = this.navPath[this.navIndex + 1];
+        const safeSide = nextWp && nextWp.x > wp.x ? pos.x <= wp.x + 0.05 : nextWp && nextWp.x < wp.x ? pos.x >= wp.x - 0.05 : true;
+        if (onBouncePad(level, pos.x, feetY) && safeSide && Math.abs(wp.x - pos.x) <= 0.35) {
           this.navIndex += 1;
+          this.waypointJumped = false;
+          this.steerMemory.fill(0);
         } else {
           break;
         }
@@ -448,6 +457,8 @@ export class NpcActor {
         const tolX = nextAction === 'jump' || nextAction === 'doubleJump' ? 0.25 : 0.65;
         if (Math.abs(wp.x - pos.x) <= tolX && pos.y - wp.y <= belowTolY && wp.y - pos.y <= 0.95) {
           this.navIndex += 1;
+          this.waypointJumped = false;
+          if (nextAction === 'jump' || nextAction === 'doubleJump') this.steerMemory.fill(0);
         } else {
           break;
         }
@@ -455,9 +466,15 @@ export class NpcActor {
     }
 
     const wp = this.navPath[this.navIndex];
-    const goalX = wp ? wp.x : destination.x;
-    const goalY = wp ? wp.y : destination.y;
-    const action = wp?.action ?? 'walk';
+    const padUnder = bouncePadAt(level, pos.x, feetY);
+    const padNeedsCentering = Boolean(
+      padUnder
+      && wp?.action === 'bouncePad'
+      && ((wp.x > padUnder.x && pos.x > padUnder.x + 0.05) || (wp.x < padUnder.x && pos.x < padUnder.x - 0.05)),
+    );
+    const goalX = padNeedsCentering ? padUnder!.x : (wp ? wp.x : destination.x);
+    const goalY = padNeedsCentering ? pos.y : (wp ? wp.y : destination.y);
+    const action = padNeedsCentering ? 'walk' : (wp?.action ?? 'walk');
     const dx = goalX - pos.x;
     const dy = goalY - pos.y;
 
@@ -496,19 +513,23 @@ export class NpcActor {
     this.stuckTicks = stalledHorizontally ? this.stuckTicks + 1 : 0;
 
     // Execute Link-Graph vertical actions (bouncePad, jump, doubleJump, oneWayDrop, and low-lip step-hop).
-    const onPad = onBouncePad(level, pos.x, feetY);
-    const wantsPadLaunch = onPad && (action === 'bouncePad' || dy < -1.0) && tick - this.lastJumpTick >= 8;
-    const wantsTakeoff = (action === 'jump' || action === 'doubleJump') && grounded && tick - this.lastJumpTick >= 8;
+    const onPad = padUnder !== undefined;
+    const wantsPadLaunch = onPad && action === 'bouncePad' && tick - this.lastJumpTick >= 8;
+    const stillNeedsTakeoff = dy < -0.35 || (!this.waypointJumped && Math.abs(dx) > 1.2);
+    const wantsTakeoff = (action === 'jump' || action === 'doubleJump') && grounded && stillNeedsTakeoff && tick - this.lastJumpTick >= 8;
     const needsDoubleBoost = dy < -0.35 || (Math.abs(dx) > 0.55 && pos.y >= goalY - 0.55);
     const wantsAirJump = action === 'doubleJump' && !grounded && !this.usedAirJump && v.y >= 0.25 && needsDoubleBoost && tick - this.lastJumpTick >= 8;
-    const wantsLipStepHop = grounded && Math.abs(vx) > 0.5 && tick - this.lastJumpTick >= 8
+    const wantsLipStepHop = !onPad && grounded && Math.abs(vx) > 0.5 && tick - this.lastJumpTick >= 8
       && (bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2) || this.stuckTicks >= 5);
 
     if (wantsPadLaunch) {
+      this.steerMemory.fill(0);
+      vx = desiredDir * baseSpeed;
       nextVy = -CLIMBER_PAD_JUMP_SPEED;
       this.lastJumpTick = tick;
     } else if (wantsTakeoff) {
       nextVy = -CLIMBER_JUMP_SPEED;
+      this.waypointJumped = true;
       this.lastJumpTick = tick;
     } else if (wantsAirJump) {
       nextVy = -CLIMBER_AIR_JUMP_SPEED;
@@ -685,11 +706,15 @@ function hasFloorAt(level: PlatformerLevel, x: number, feetY: number): boolean {
   return level.solids.some(check) || level.oneWay.some(check) || level.bouncePads.some(check);
 }
 
-function onBouncePad(level: PlatformerLevel, x: number, feetY: number): boolean {
-  return level.bouncePads.some(pad => {
+function bouncePadAt(level: PlatformerLevel, x: number, feetY: number): Rect | undefined {
+  return level.bouncePads.find(pad => {
     const top = pad.y - pad.height / 2;
     return Math.abs(x - pad.x) <= pad.width / 2 + 0.2 && Math.abs(feetY - top) <= 0.3;
   });
+}
+
+function onBouncePad(level: PlatformerLevel, x: number, feetY: number): boolean {
+  return bouncePadAt(level, x, feetY) !== undefined;
 }
 
 function bouncePadLipAhead(level: PlatformerLevel, x: number, feetY: number, dir: number, halfW: number): boolean {

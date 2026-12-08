@@ -566,12 +566,38 @@ function drawNavDebug(
     c.arc(p.x, p.y, r, 0, Math.PI * 2);
     c.fill();
   }
-  c.fillStyle = 'rgba(15, 28, 38, 0.85)';
-  c.fillRect(14, cam.viewportHeight - 30, 178, 20);
+  const legend: Array<{ label: string; color: string; dash: number[] }> = [
+    { label: 'walk', color: '#6ed7ff', dash: [] },
+    { label: 'jump', color: '#6ef5a5', dash: [] },
+    { label: '2x', color: '#ffd25a', dash: [4, 3] },
+    { label: 'pad', color: '#f07dff', dash: [] },
+    { label: 'drop', color: '#ff9b55', dash: [2, 2] },
+    { label: 'gate', color: '#ff5f5f', dash: [4, 3] },
+  ];
+  const boxW = Math.min(cam.viewportWidth - 28, 390);
+  const boxY = cam.viewportHeight - 44;
+  c.fillStyle = 'rgba(15, 28, 38, 0.88)';
+  c.fillRect(14, boxY, boxW, 34);
   c.fillStyle = '#9ef3ce';
   c.font = 'bold 11px monospace';
   c.textAlign = 'left';
-  c.fillText(`NAV DEBUG · ${climberSpec ? climberSpec.id : 'rider'} (${graph.nodes.length})`, 20, cam.viewportHeight - 16);
+  c.fillText(`NAV DEBUG · ${climberSpec ? climberSpec.id : 'rider'} (${graph.nodes.length})`, 20, boxY + 13);
+  let lx = 20;
+  c.font = '10px monospace';
+  c.lineWidth = 2;
+  for (const item of legend) {
+    if (lx + 54 > 14 + boxW) break;
+    c.strokeStyle = item.color;
+    c.setLineDash(item.dash);
+    c.beginPath();
+    c.moveTo(lx, boxY + 25);
+    c.lineTo(lx + 14, boxY + 25);
+    c.stroke();
+    c.setLineDash([]);
+    c.fillStyle = '#d7e7ea';
+    c.fillText(item.label, lx + 17, boxY + 28);
+    lx += 22 + c.measureText(item.label).width + 8;
+  }
   c.restore();
 }
 

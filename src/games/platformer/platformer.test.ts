@@ -95,7 +95,7 @@ function playTap(m: ReturnType<typeof match>, target: { x: number; y: number }, 
     m.sim.submitInput(rider.playerId, input);
     frames.push(m.advance(1));
   }
-  return { frames, jumps };
+  return { frames, jumps, route };
 }
 
 it.each([-1, 1])('runs up to a distant diagonal tap and jumps once near the target, direction %i', direction => {
@@ -1267,4 +1267,117 @@ it('backs off A* replanning and patrols safely when a climber target is behind a
   // Open sanctum-gate right in the middle of cooldown -> must replan immediately on tick 61.
   actor.step(61, 1 / 30, caverns, { 'grotto-plate': 61 }, rider, [], false, () => false, () => {});
   expect(actor.navSearchCount).toBe(beforeOpen + 1);
+});
+
+it('does not fire an extra jump after landing on an upper floor when targeting a distant point along that floor', () => {
+  // 1. In Tidal Caverns, climb from shaft-step-2 (-11, -0.35) to a distant point on upper-gallery (-30, -2.31):
+  const c3 = match(undefined, caverns.id);
+  c3.add('rider', -11, -0.35);
+  c3.advance(10);
+  const r3 = playTap(c3, { x: -30, y: -2.31 }, 160);
+  const end3 = r3.frames.at(-1)!.players[0];
+  let galleryJumps = 0;
+  let reachedGallery = false;
+  const jumpFrames3: Array<[number, number, number]> = [];
+  for (let i = 1; i < r3.frames.length; i++) {
+    const prev = r3.frames[i - 1].players[0];
+    const cur = r3.frames[i].players[0];
+    if (prev.y <= -2.1 && prev.x <= -14.2) reachedGallery = true;
+    if (cur.vy < -5 && prev.vy >= -0.5) {
+      jumpFrames3.push([i, Number(prev.x.toFixed(2)), Number(prev.y.toFixed(2))]);
+      if (reachedGallery) galleryJumps++;
+    }
+  }
+  expect(end3.y, JSON.stringify({ end3: [end3.x, end3.y], jumpFrames3 })).toBeCloseTo(-2.31, 1);
+  expect(end3.x).toBeLessThan(-28.5);
+  expect(galleryJumps, JSON.stringify({ jumps: r3.jumps, galleryJumps, jumpFrames3 })).toBe(0);
+
+  // 2. In Tidal Caverns, climb from floor (-10, 5.29) to a distant point on upper-gallery (-30, -2.31)
+  // (using a snapshot with cavern-stalker stunned out of the way so we measure pure traversal).
+  const c2Base = match(undefined, caverns.id);
+  c2Base.add('rider', -10, 5.29);
+  const c2Snap = c2Base.advance(6);
+  const c2State = c2Snap.gameState as PlatformerState;
+  const c2 = match({
+    ...c2Snap,
+    gameState: {
+      ...c2State,
+      npcs: {
+        ...c2State.npcs!,
+        'cavern-stalker': { x: -31, y: 1.75, vx: 0, vy: 0, facing: -1, stunUntil: 999 },
+      },
+    },
+  }, caverns.id);
+  const r2 = playTap(c2, { x: -30, y: -2.31 }, 200);
+  const end2 = r2.frames.at(-1)!.players[0];
+  let upperJumps2 = 0;
+  let reachedUpper2 = false;
+  const jumpFrames2: Array<[number, number, number]> = [];
+  for (let i = 1; i < r2.frames.length; i++) {
+    const prev = r2.frames[i - 1].players[0];
+    const cur = r2.frames[i].players[0];
+    if (prev.y <= -2.1 && prev.x <= -14.2) reachedUpper2 = true;
+    if (cur.vy < -5 && prev.vy >= -0.5) {
+      jumpFrames2.push([i, Number(prev.x.toFixed(2)), Number(prev.y.toFixed(2))]);
+      if (reachedUpper2) upperJumps2++;
+    }
+  }
+  expect(end2.y, JSON.stringify({ end2: [end2.x, end2.y], jumpFrames2, route: r2.route })).toBeCloseTo(-2.31, 1);
+  expect(end2.x).toBeLessThan(-28.5);
+  expect(upperJumps2, JSON.stringify({ jumps: r2.jumps, upperJumps2, jumpFrames2 })).toBe(0);
+
+  // 3. In Tidal Caverns, climb from floor (-10, 5.29) to a distant point on low-ceiling (-26, 1.49):
+  const c1 = match({
+    ...c2Snap,
+    gameState: {
+      ...c2State,
+      npcs: {
+        ...c2State.npcs!,
+        'cavern-stalker': { x: -31, y: 5.2, vx: 0, vy: 0, facing: -1, stunUntil: 999 },
+      },
+    },
+  }, caverns.id);
+  const r1 = playTap(c1, { x: -26, y: 1.49 }, 160);
+  const end1 = r1.frames.at(-1)!.players[0];
+  let upperJumps1 = 0;
+  let reachedUpper1 = false;
+  const jumpFrames1: Array<[number, number, number]> = [];
+  for (let i = 1; i < r1.frames.length; i++) {
+    const prev = r1.frames[i - 1].players[0];
+    const cur = r1.frames[i].players[0];
+    if (prev.y <= 1.6 && prev.x <= -15.2) reachedUpper1 = true;
+    if (cur.vy < -5 && prev.vy >= -0.5) {
+      jumpFrames1.push([i, Number(prev.x.toFixed(2)), Number(prev.y.toFixed(2))]);
+      if (reachedUpper1) upperJumps1++;
+    }
+  }
+  expect(end1.y, JSON.stringify({ end1: [end1.x, end1.y], jumpFrames1 })).toBeCloseTo(1.49, 1);
+  expect(end1.x).toBeLessThan(-24.5);
+  expect(upperJumps1, JSON.stringify({ jumps: r1.jumps, upperJumps1, jumpFrames1 })).toBe(0);
+
+  // 4. sanctum-stalker approaching chimney-pad from the RIGHT (x = 34.5, y = 5.61) walks to the safe side of the pad
+  // and launches cleanly onto sanctum-ledge without bonking the underside corner.
+  const padRightBase = match(undefined, caverns.id);
+  padRightBase.add('rider', 37.0, 0.79);
+  const prSnap = padRightBase.advance(2);
+  const prState = prSnap.gameState as PlatformerState;
+  const padRight = match({
+    ...prSnap,
+    gameState: {
+      ...prState,
+      npcs: {
+        ...prState.npcs!,
+        'sanctum-stalker': { x: 34.5, y: 5.61, vx: 0, vy: 0, facing: -1 },
+      },
+    },
+  }, caverns.id);
+  let reachedFromRight = false;
+  const trace: Array<[number, number, number]> = [];
+  for (let i = 0; i < 150; i++) {
+    const s = padRight.advance(1);
+    const stalker = (s.gameState as PlatformerState).npcs!['sanctum-stalker'];
+    if (i % 10 === 0 || stalker.y < 3.0) trace.push([i, Number(stalker.x.toFixed(2)), Number(stalker.y.toFixed(2))]);
+    if (stalker.y < 1.5 && stalker.x > 31.0) reachedFromRight = true;
+  }
+  expect(reachedFromRight, JSON.stringify(trace.slice(0, 20))).toBe(true);
 });
