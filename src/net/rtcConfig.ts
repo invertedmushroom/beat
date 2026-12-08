@@ -120,6 +120,10 @@ async function loadRtcConfig(): Promise<RTCConfiguration> {
 export async function getRtcConfig(options: { relayOnly?: boolean } = {}): Promise<RTCConfiguration> {
   cachedRtcConfig ??= loadRtcConfig();
   const base = await cachedRtcConfig;
+  if (options.relayOnly && !hasTurnServer(base)) {
+    cachedRtcConfig = undefined;
+    throw new Error('Hide IP via TURN relay is enabled, but no TURN relay is available. Configure a relay or turn off Hide IP in Settings to use a direct connection.');
+  }
   return options.relayOnly ? { ...base, iceTransportPolicy: 'relay' } : { ...base };
 }
 

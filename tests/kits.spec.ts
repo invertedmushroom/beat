@@ -1,3 +1,4 @@
+import { openArenaHome } from './fixtures/arenaHome';
 import { expect, type Page, test } from '@playwright/test';
 import type { Ruleset } from '../src/engine/protocol';
 
@@ -6,7 +7,7 @@ async function rules(page: Page): Promise<Ruleset> {
 }
 
 test('match kits rebuild swaps and chips, then preserve manual customization', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Choose match / experiment', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Library' })).toHaveAttribute('aria-selected', 'true');
   const duel = page.locator('[data-kit-match="duel"]');
@@ -50,7 +51,7 @@ test('match kits rebuild swaps and chips, then preserve manual customization', a
 
 test('mobile bouncy relic kit hosts shared rules and a moving ball', async ({ page: host, context }, testInfo) => {
   await host.setViewportSize({ width: 390, height: 844 });
-  await host.goto('/');
+  await openArenaHome(host);
   const roomName = `Bouncy kit ${Date.now()}`;
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
@@ -107,7 +108,7 @@ test('mobile bouncy relic kit hosts shared rules and a moving ball', async ({ pa
 });
 
 test('editing JSON detaches a kit without replacing the draft', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Choose match / experiment', exact: true }).click();
   await page.locator('[data-kit-match="duel"]').click();
   await page.getByRole('button', { name: 'Customize / JSON', exact: true }).click();
@@ -133,7 +134,7 @@ test('editing JSON detaches a kit without replacing the draft', async ({ page })
 });
 
 test('one library keeps original experiments and mutator/swap options active', async ({ page }, testInfo) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await expect(page.getByRole('heading', { name: 'Quick presets' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Choose match / experiment' }).click();
   await expect(page.getByRole('tab', { name: 'Presets', exact: true })).toHaveCount(0);
@@ -169,7 +170,7 @@ test('one library keeps original experiments and mutator/swap options active', a
 
 test('streamlined abilities and mechanics tabs edit match kits without dead inputs', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Choose match / experiment' }).click();
   await page.locator('[data-kit-match="duel"]').click();
 
@@ -210,7 +211,7 @@ test('streamlined abilities and mechanics tabs edit match kits without dead inpu
 });
 
 test('ability nodes explain edited rules, open triggers, and launch the loadout in Lab', async ({ page }, testInfo) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Choose match / experiment' }).click();
   await page.locator('[data-kit-match="duel"]').click();
   await page.getByRole('checkbox', { name: /Combo Mechanics/ }).check();
@@ -246,7 +247,7 @@ test('ability nodes explain edited rules, open triggers, and launch the loadout 
 });
 
 test('movement packages and mechanic addons preserve custom rules and respect invalid drafts', async ({ page }, testInfo) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Choose match / experiment' }).click();
   await page.locator('[data-kit-match="duel"]').click();
   await page.getByRole('button', { name: 'Change / tune movement' }).click();

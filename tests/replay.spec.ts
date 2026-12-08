@@ -1,3 +1,4 @@
+import { openArenaHome } from './fixtures/arenaHome';
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createDefaultRuleset } from '../src/engine/defaultRules';
@@ -5,7 +6,7 @@ import type { EngineSnapshot } from '../src/engine/protocol';
 import { parseReplay, ReplayRecorder, replayTickRate, serializeReplay } from '../src/replay/archive';
 
 test('client recordings retain aligned ghosts and show a predicted dash before delayed input reaches the host', async ({ page: host, context }, testInfo) => {
-  await host.goto('/');
+  await openArenaHome(host);
   const roomName = `Ghost ${Date.now()}`;
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);

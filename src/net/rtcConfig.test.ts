@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { describeRtcConfig, getRtcConfig, hasTurnServer } from './rtcConfig';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describeRtcConfig, hasTurnServer } from './rtcConfig';
 
 describe('rtcConfig relay-only privacy mode', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it('sets iceTransportPolicy=relay without mutating the cached default config', async () => {
+    vi.resetModules();
+    vi.stubEnv('VITE_ICE_SERVERS_URL', '');
+    vi.stubEnv('VITE_TURN_URLS', 'turn:relay.example.test');
+    const { getRtcConfig } = await import('./rtcConfig');
     const standard = await getRtcConfig();
     const relayOnly = await getRtcConfig({ relayOnly: true });
     const after = await getRtcConfig();
@@ -10,6 +16,18 @@ describe('rtcConfig relay-only privacy mode', () => {
     expect(standard.iceTransportPolicy).toBeUndefined();
     expect(relayOnly.iceTransportPolicy).toBe('relay');
     expect(after.iceTransportPolicy).toBeUndefined();
+  });
+
+  it('rejects relay-only sessions without TURN and lets a later attempt load a relay', async () => {
+    vi.resetModules();
+    vi.stubEnv('VITE_ICE_SERVERS_URL', '');
+    vi.stubEnv('VITE_TURN_URLS', '');
+    vi.stubEnv('VITE_TURN_URL', '');
+    const { getRtcConfig } = await import('./rtcConfig');
+    expect((await getRtcConfig()).iceTransportPolicy).toBeUndefined();
+    await expect(getRtcConfig({ relayOnly: true })).rejects.toThrow('no TURN relay is available');
+    vi.stubEnv('VITE_TURN_URLS', 'turn:relay.example.test');
+    expect((await getRtcConfig({ relayOnly: true })).iceTransportPolicy).toBe('relay');
   });
 
   it('describes relay-only mode clearly with and without TURN servers', () => {

@@ -1,3 +1,4 @@
+import { openArenaHome } from './fixtures/arenaHome';
 import { expect, test } from '@playwright/test';
 
 test('solo and host launch the selected module while preserving the Arena draft', async ({ context, page }) => {
@@ -12,7 +13,7 @@ test('solo and host launch the selected module while preserving the Arena draft'
   await context.route('**/src/engine/worker.ts*', route => route.fulfill({
     contentType: 'application/javascript', body: "import '/tests/fixtures/rng.worker.ts';",
   }));
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Choose match / experiment' }).click();
   await page.getByRole('tab', { name: 'Advanced JSON' }).click();
   await page.locator('#rules-json').fill('{"unfinished":');

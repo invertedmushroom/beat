@@ -13,6 +13,10 @@ function restorePlayers(scene: PlatformerWorld, restored: EngineSnapshot, state:
     if (!motor) throw new Error('Missing platformer rider state');
     scene.add({ ...p, local: false }, p, motor);
   }
+  // An intentional handoff can prune a carrier from the player roster.
+  for (const actor of [...scene.crates.values(), ...scene.npcs.values()]) {
+    if (actor.heldBy && !scene.riders.has(actor.heldBy)) actor.setHeld(undefined);
+  }
 }
 
 type NextLevel = (current: PlatformerLevel) => PlatformerLevel | undefined;

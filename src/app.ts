@@ -641,8 +641,8 @@ export class BeatApp {
       this.setStatus(`joining: ${room.name}`);
     } catch (error: unknown) {
       if (this.clientSession !== client) return;
-      this.log(`join failed: ${readError(error)}`);
       this.stopActiveMode();
+      this.setStatus(`Could not join room: ${readError(error)}`);
     }
   }
 
@@ -1349,20 +1349,18 @@ export class BeatApp {
       const sub = this.pointerWorld.onIntent((intent) => {
         const snapshot = window.__BEAT_RENDER_SNAPSHOT__ ?? this.lastSnapshot;
         const player = snapshot?.players.find((p) => p.playerId === this.localPlayerId);
-        const hasNavPlanner = typeof this.activeClientGame?.planNavPath === 'function';
-        const waypoints = player && snapshot
-          ? this.activeClientGame?.planNavPath?.(
+        const waypoints = player && snapshot && this.activeClientGame?.planNavPath
+          ? this.activeClientGame.planNavPath(
               { x: player.x, y: player.y },
               { x: intent.worldX, y: intent.worldY },
               snapshot,
-            )
+            ) ?? []
           : undefined;
         setTapMoveTarget(
           this.tapMoveState,
           { x: intent.worldX, y: intent.worldY },
           player,
           waypoints,
-          { unreachableHint: hasNavPlanner && !waypoints },
         );
         this.renderer.setTapTarget(this.tapMoveState.target);
       });

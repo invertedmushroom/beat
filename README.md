@@ -6,7 +6,7 @@
 
 Beat is a playground for multiplayer physics games that run in the browser.
 Play **Arena Classic** to try a combat kit or tinker with its rules. In **Floodgate Ferry**,
-play solo or with a friend to open gates, ride ferries and cross three stages.
+play solo or with a friend to open gates, ride ferries and cross five stages.
 
 One player's browser hosts the match and runs the Rapier2D simulation. Other players
 connect over WebRTC. You can also add a game to this repo as a TypeScript module.
@@ -26,7 +26,8 @@ connect over WebRTC. You can also add a game to this repo as a TypeScript module
   combos. Open the Lab to try your rules against a dummy before hosting a match.
 - **Floodgate Ferry.** Throw the switch and catch the ferry in the first stage, jump
   the spillway in Bellows Gallery, then cross the presses in Counterweight Works.
-  The game picker lets you start on any of the three stages.
+  Sluice Vault and Tidal Caverns add crates, tether targets and enemies. The game
+  picker lets you start on any stage.
 
 ![Beat's match builder with Duel, King of the Hill and Relic Push cards and the current arena configuration](docs/images/workbench.png)
 
@@ -40,17 +41,20 @@ when configured, at full charge. On phones, the selected control profile determi
 how the movement stick and aim buttons behave.
 
 In Floodgate Ferry, move with **A/D** or **Left/Right** and jump with **W**, **Up** or
-**Space**. Drag the
-movement stick sideways to walk. Push it up or tap the other pad to jump.
+**Space**. On a phone, drag the stick sideways to walk and tap **Jump** to jump.
+For up-to-jump movement and a second jump pad, choose **Platform touch** in **Controls**.
+With **Tap to move**, tap near floor height to walk. Tap open air above and to one
+side to run toward that spot and jump as you approach it. Tap a ledge to follow a
+route to it. You can also walk straight into water.
 
 ## How rooms work
 
 One browser hosts each room and owns its simulation. Other browsers send inputs to
 that host and receive authoritative snapshots. SpacetimeDB provides the room directory,
 host identity, join ledger and WebRTC signaling (signaling rows are restricted by
-row-level security to their recipient). A TURN service relays WebRTC traffic when direct
-connectivity needs help; direct peer-to-peer WebRTC exposes your public IP to the room
-host unless **Settings → Hide IP via TURN relay** is enabled on a TURN-configured deployment.
+row-level security to their recipient). **Settings → Hide IP via TURN relay** is on by
+default and requires a configured TURN relay. Turning it off allows direct connections
+and can expose your public IP to other peers in the room.
 
 In a SpacetimeDB room, **Menu → Leave and pass hosting** transfers the running match
 to an eligible player. If the host disconnects, the room can elect a successor.

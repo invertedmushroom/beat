@@ -296,10 +296,6 @@ export class HudCustomizerFeature {
     const aimMode = controlModes?.aim;
 
     this.profileSelect.value = profileId;
-    for (const option of this.profileSelect.options) {
-      const optId = option.value as UiProfileId;
-      option.disabled = Boolean(controlModes) && !isProfileCompatibleWithRules(optId, controlModes!);
-    }
     const orientationLabel = orientation === 'portrait' ? 'Portrait' : 'Landscape';
     this.orientationBadge.textContent = movementMode
       ? `Match: ${MOVEMENT_RULE_LABELS[movementMode]} · ${orientationLabel}`
@@ -372,6 +368,17 @@ export class HudCustomizerFeature {
       this.selectProfileId(value);
       this.callbacks.focusCanvas();
     });
+    this.listen(this.profileSelect, 'click', () => {
+      // Selecting the current option closes the native picker without a change event.
+      if (CSS.supports('selector(select:open)') && !this.profileSelect.matches(':open')) this.callbacks.focusCanvas();
+    });
+    this.listen(this.arenaView, 'pointerdown', event => {
+      if (!this.drawerOpen || !(event.target instanceof HTMLCanvasElement)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.arenaView.setPointerCapture((event as PointerEvent).pointerId);
+      this.close();
+    }, true);
 
     this.listen(this.drawer, 'click', (event) => {
       const target = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>('button') : null;

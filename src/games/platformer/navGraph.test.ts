@@ -3,9 +3,31 @@ import { levelById, startingLevels } from './levels';
 import { caverns } from './levels/caverns';
 import { vault } from './levels/vault';
 import { validatePlatformerLevel } from './levelSchema';
-import { buildPlatformerNavGraph, findNavPath, getPlatformerNavGraph } from './navGraph';
+import { buildPlatformerNavGraph, findNavPath, findTapNavPath, getPlatformerNavGraph } from './navGraph';
 
 describe('platformer Link-Graph A*', () => {
+  it('lets riders cross a floor hazard, keeps climbers clear, and respects closed doors', () => {
+    const level = {
+      ...vault, oneWay: [], bouncePads: [], switches: [], doors: [],
+      solids: [{ id: 'floor', x: 0, y: 1, width: 20, height: 2 }],
+      hazards: [{ id: 'spikes', x: 0, y: -0.5, width: 0.2, height: 1 }],
+    };
+    const left = { x: -7, y: -0.71 };
+    const right = { x: 7, y: -0.71 };
+    const graph = buildPlatformerNavGraph(level);
+    expect(findTapNavPath(level, left, right, {}, 10)?.at(-1)?.x).toBeCloseTo(right.x, 0);
+    expect(findNavPath(graph, left, right, {}, 10)).toBeUndefined();
+    expect(findNavPath(graph, left, { x: -4, y: left.y }, {}, 10)).toBeDefined();
+
+    const gateGraph = getPlatformerNavGraph(caverns);
+    const besideGate = { x: -6.4, y: 5.29 };
+    const insideGate = { x: -5.7, y: 5.29 };
+    expect(findNavPath(gateGraph, besideGate, insideGate, {}, 10)).toBeUndefined();
+    expect(findNavPath(gateGraph, besideGate, insideGate, { 'echo-switch': 5 }, 10)?.at(-1)?.x).toBe(insideGate.x);
+    const approach = findNavPath(gateGraph, { x: -10, y: 5.29 }, insideGate, {}, 10);
+    expect(approach?.at(-1)?.x).toBe(besideGate.x);
+  });
+
   it('routes around low-ceiling overhangs via the vertical shaft in Tidal Caverns', () => {
     const graph = getPlatformerNavGraph(caverns);
     // Start directly underneath low-ceiling (-24, width 18 -> [-33, -15], y = 3.0) and target echo-switch on upper-gallery (-30, -2.55).

@@ -7,6 +7,8 @@ import { createSeededRng } from '../../engine/prng';
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SnapshotEncoder, SnapshotDecoder } from '../../net/snapshotCodec';
 import { SnapshotSmoother } from '../../net/snapshotSmoothing';
+import { applyTapMove, createTapMoveState, setTapMoveTarget } from '../../input/tapMove';
+import { promotionRoster } from '../../net/promotionRoster';
 import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } from '../registry';
 import { bellows } from './levels/bellows';
@@ -73,6 +75,145 @@ function until(m: ReturnType<typeof match>, condition: (s: EngineSnapshot) => bo
   expect(condition(s), JSON.stringify({ tick: s.tick, players: s.players.map(p => [p.x, p.y]), state: s.gameState })).toBe(true);
   return s;
 }
+
+function playTap(m: ReturnType<typeof match>, target: { x: number; y: number }, ticks: number) {
+  const frame = m.sim.readSnapshot();
+  const client = createGameClientModule({ gameId: platformer.id, version: platformer.version, config: { levelId: frame.gameState!.levelId } });
+  const controls = createTapMoveState();
+  const rider = frame.players[0];
+  const route = client.planNavPath!(rider, target, frame);
+  setTapMoveTarget(controls, target, rider, route ?? []);
+  const frames = [];
+  let jumps = 0;
+  for (let i = 0; i < ticks; i++) {
+    const input = applyTapMove(controls, {
+      sequence: rider.lastInputSequence + i + 1, moveX: 0, moveY: 0, aimDx: 1, aimDy: 0, sampledAtMs: 0,
+      castSlots: [], slotPresses: [], slotReleases: [],
+    }, m.sim.readSnapshot().players[0], { movementMode: 'platform' });
+    if (input.slotPresses.includes(0)) jumps++;
+    m.sim.submitInput(rider.playerId, input);
+    frames.push(m.advance(1));
+  }
+  return { frames, jumps };
+}
+
+it.each([-1, 1])('runs up to a distant diagonal tap and jumps once near the target, direction %i', direction => {
+  const m = match(undefined, bellows.id);
+  m.add('rider', -52, 1.9);
+  const rider = m.advance(20).players[0];
+  const target = { x: rider.x + direction * 8, y: rider.y - 2 };
+  const { frames, jumps } = playTap(m, target, 70);
+  expect(Math.sign(frames[0].players[0].vx)).toBe(direction);
+  expect(frames[0].players[0].vy).toBe(0);
+  const takeoff = frames.find(s => s.players[0].vy < -1)!.players[0];
+  const remaining = (target.x - takeoff.x) * direction;
+  expect(remaining).toBeGreaterThan(0.5);
+  expect(remaining).toBeLessThan(2);
+  const apex = frames.reduce((a, b) => a.players[0].y < b.players[0].y ? a : b).players[0];
+  expect(Math.abs(apex.x - target.x)).toBeLessThan(0.5);
+  expect(jumps).toBe(1);
+});
+
+it('jumps promptly for a nearby diagonal tap and walks for a distant tap around head height', () => {
+  const m = match();
+  m.add('rider', -13, 1.9);
+  const rider = m.advance(20).players[0];
+  const walk = playTap(m, { x: rider.x + 3, y: rider.y - 1 }, 28);
+  expect(walk.jumps).toBe(0);
+  const arrived = walk.frames.at(-1)!.players[0];
+  expect(arrived.x).toBeGreaterThan(rider.x + 2.5);
+  const jump = playTap(m, { x: arrived.x - 1, y: arrived.y - 2 }, 24);
+  expect(jump.frames[0].players[0].vy).toBeLessThan(-1);
+  expect(jump.frames[0].players[0].vx).toBeLessThan(0);
+  expect(jump.jumps).toBe(1);
+});
+it('lets a rider walk into the tapped Bellows drain and respawn', () => {
+  const m = match(undefined, bellows.id);
+  m.add('rider', 6, 2.2);
+  m.advance(12);
+  const { frames, jumps } = playTap(m, bellows.hazards[0], 70);
+  expect(frames.some(s => s.players[0].respawnTick > 0)).toBe(true);
+  expect(jumps).toBe(0);
+});
+
+it('supports mid-air sideways double-jump tap and refuses high taps behind a closed cavern gate', () => {
+  // 1. Jump straight up, then tap diagonally up-right mid-air -> fires a clean sideways double-jump.
+  const m = match(undefined, bellows.id);
+  m.add('rider', -52, 1.9);
+  const grounded = m.advance(20).players[0];
+  playTap(m, { x: grounded.x, y: grounded.y - 2.0 }, 8);
+  const midAir = m.sim.readSnapshot().players[0];
+  expect(midAir.y).toBeLessThan(grounded.y - 0.5);
+  const dbl = playTap(m, { x: midAir.x + 4, y: midAir.y - 1.6 }, 25);
+  expect(dbl.jumps).toBe(1);
+  expect(dbl.frames.some(s => s.players[0].x > midAir.x + 1.5 && s.players[0].y < midAir.y - 1.0)).toBe(true);
+
+  // 2. Grounded high tap behind closed cavern-gate in Tidal Caverns -> stays put with 0 jumps.
+  const c = match(undefined, caverns.id);
+  c.add('rider', -10, 5.2);
+  const before = c.advance(15).players[0];
+  const blocked = playTap(c, { x: -1.5, y: 2.5 }, 30);
+  expect(blocked.jumps).toBe(0);
+  expect(Math.abs(blocked.frames.at(-1)!.players[0].x - before.x)).toBeLessThan(0.2);
+});
+
+it.each([
+  ['far deck tap', { x: 8, y: 2.29 }],
+  ['mid-air right tap', { x: 6.5, y: -0.3 }],
+  ['mid-air up-right tap', { x: 6.5, y: -1.8 }],
+] as const)('crosses the Sluice Vault chasm by tethering chasm-ring then %s', (_label, tapTarget) => {
+  const m = match(undefined, vault.id);
+  m.add('rider', -6.2, 2.2);
+  m.advance(8);
+  const start = m.sim.readSnapshot().players[0];
+  const dx = 0 - start.x;
+  const dy = -0.8 - (start.y - 0.15);
+  const len = Math.hypot(dx, dy);
+  m.input('rider', 0, false, 0, { aimDx: dx / len, aimDy: dy / len, slotPresses: [1], slotReleases: [1] });
+  // Advance until the rider has zipped right near chasm-ring over the 12 m chasm.
+  until(m, s => s.players[0].x > -1.2 && s.players[0].y < 0.2, 25);
+  const { frames } = playTap(m, tapTarget, 65);
+  const end = frames.at(-1)!.players[0];
+  expect(frames.every(s => s.players[0].respawnTick === 0)).toBe(true);
+  expect(end.x).toBeGreaterThanOrEqual(6.0);
+  expect(end.y).toBeCloseTo(2.29, 1);
+});
+
+it('climbs onto Sluice Vault switch-shelf via tap-to-move from a crate underneath or with feather buff', () => {
+  // 1. Standing on top of crate-chasm placed under switch-shelf -> tap surge-switch climbs onto switch-shelf.
+  const base = match(undefined, vault.id);
+  base.add('rider', 17.8, 1.33);
+  const snap = base.sim.readSnapshot();
+  const st = snap.gameState as PlatformerState;
+  const fromCrate = match({
+    ...snap,
+    gameState: {
+      ...st,
+      crates: {
+        ...st.crates!,
+        'crate-chasm': { x: 17.8, y: 2.52, vx: 0, vy: 0 },
+      },
+    },
+  }, vault.id);
+  fromCrate.advance(6);
+  const crateRun = playTap(fromCrate, { x: 19.5, y: -0.9 }, 70);
+  expect(crateRun.frames.some(s => (s.gameState as PlatformerState).switches['surge-switch'] !== undefined)).toBe(true);
+
+  // 2. With vault-feather active on center-deck floor -> tap surge-switch climbs onto switch-shelf.
+  const withFeather = match(undefined, vault.id);
+  withFeather.add('rider', 14, 0.5);
+  withFeather.advance(4); // pick up vault-feather
+  const fSnap = withFeather.sim.readSnapshot();
+  const fState = fSnap.gameState as PlatformerState;
+  expect((fState.riders[0].featherUntil ?? 0)).toBeGreaterThan(fSnap.tick);
+  const floorRun = match({
+    ...fSnap,
+    players: [{ ...fSnap.players[0], x: 17.8, y: 2.29, vx: 0, vy: 0 }],
+  }, vault.id);
+  floorRun.advance(4);
+  const featherClimb = playTap(floorRun, { x: 19.5, y: -0.9 }, 80);
+  expect(featherClimb.frames.some(s => (s.gameState as PlatformerState).switches['surge-switch'] !== undefined)).toBe(true);
+});
 
 it('takes both riders through the gallery, over its spillway and through the timed presses to the final beacon', () => {
   const m = match(); m.add('keeper', -17.3, 1.8); m.add('rider', -2.35, 2.2);
@@ -572,6 +713,30 @@ it('applies temporary swift and feather pickups, tracks respawn cooldown, and su
   p.input('rider', 1);
   const running = p.advance(4);
   expect(running.players[0].vx).toBeGreaterThan(8.0);
+});
+
+it('drops only the departing carrier’s object when a successor restores the room', () => {
+  const m = match(undefined, vault.id);
+  m.add('porter', -32, 2.2);
+  m.add('keeper', -24, 2.2);
+  const snapshot = m.sim.readSnapshot();
+  const state = snapshot.gameState as PlatformerState;
+  state.riders.find(r => r.playerId === 'porter')!.heldCrate = 'crate-west';
+  state.riders.find(r => r.playerId === 'keeper')!.heldNpc = 'courtyard-beetle';
+  Object.assign(state.crates!['crate-west'], { heldBy: 'porter', x: -32, y: 1 });
+  Object.assign(state.npcs!['courtyard-beetle'], { heldBy: 'keeper', x: -24, y: 1, stunUntil: 80 });
+
+  for (const [departing, successor] of [['porter', 'keeper'], ['keeper', 'porter']]) {
+    const ongoing = match(snapshot, vault.id);
+    ongoing.sim.removePlayer(departing);
+    const roster = promotionRoster(snapshot, successor, successor, departing);
+    const promoted = match(roster.snapshot, vault.id);
+    expect(promoted.sim.readSnapshot().gameState).toEqual(ongoing.sim.readSnapshot().gameState);
+    const resumed = promoted.advance(3).gameState as PlatformerState;
+    const released = departing === 'porter' ? resumed.crates!['crate-west'] : resumed.npcs!['courtyard-beetle'];
+    expect(released.heldBy).toBeUndefined();
+    expect(released.y).toBeGreaterThan(1);
+  }
 });
 
 it('tethers, carries overhead, throws, and pushes dynamic crates with checkpoint & codec parity', () => {

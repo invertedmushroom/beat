@@ -90,6 +90,7 @@ test('precaches unopened simulation/prediction bundles and runs practice offline
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('#device-context')).toContainText('Offline');
+  await page.locator('#game-select').selectOption('arena-classic');
   await page.getByRole('button', { name: 'Solo', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(5);
   await page.getByRole('button', { name: 'Menu', exact: true }).click();
@@ -137,6 +138,9 @@ test('leaves API and missing-asset errors intact and never caches ICE credential
 
 test('defers a real A→B update through live play, cancel and a second tab, then advances the app', async ({ page, context, delivery }) => {
   await ready(page, delivery.url);
+  await page.locator('#game-select').selectOption('arena-classic');
+  await page.getByText('Settings', { exact: true }).click();
+  await page.getByLabel('Hide IP via TURN relay', { exact: false }).uncheck();
   await page.evaluate(async () => { await (await caches.open('another-app')).put('/keep', new Response('keep')); });
   await page.getByRole('button', { name: 'Host', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(3);
@@ -228,8 +232,8 @@ test('exposes phone install and wake controls with optional browser capabilities
   await page.getByRole('button', { name: 'Solo', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__BEAT_SNAPSHOT__?.tick ?? 0)).toBeGreaterThan(3);
   await expect(page.getByRole('button', { name: 'Allow screen sleep', exact: true })).toBeVisible();
-  const picker = await page.getByLabel('Control profile').boundingBox();
-  expect(picker!.x).toBeGreaterThanOrEqual(0);
-  expect(picker!.x + picker!.width).toBeLessThanOrEqual(390);
+  const controls = await page.getByRole('button', { name: 'Controls', exact: true }).boundingBox();
+  expect(controls!.x).toBeGreaterThanOrEqual(0);
+  expect(controls!.x + controls!.width).toBeLessThanOrEqual(390);
   await page.screenshot({ path: test.info().outputPath('phone-arena-device.png') });
 });

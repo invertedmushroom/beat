@@ -1,5 +1,8 @@
+import { openArenaHome } from './fixtures/arenaHome';
 import type * as LocalDirectoryModule from '../src/rooms/localDirectory';
 import { expect, type Page, test } from '@playwright/test';
+
+const mobileTest = test.extend({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
 test('solo mode initializes Rapier and advances snapshots without console noise', async ({ page }) => {
   const consoleMessages: string[] = [];
@@ -10,7 +13,7 @@ test('solo mode initializes Rapier and advances snapshots without console noise'
   });
   page.on('pageerror', (error) => consoleMessages.push(error.message));
 
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Solo' }).click();
   await expect
     .poll(async () =>
@@ -49,9 +52,8 @@ test('solo mode initializes Rapier and advances snapshots without console noise'
   expect(consoleMessages.filter((line) => /rawintegrationparameters_new|deprecated parameters|Cannot read/.test(line))).toEqual([]);
 });
 
-test('mobile viewport can move and fire with touch controls', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+mobileTest('mobile viewport can move and fire with touch controls', async ({ page }) => {
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Solo' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
 
@@ -89,7 +91,7 @@ test('mobile viewport can move and fire with touch controls', async ({ page }) =
 });
 
 test('keyboard movement resets on browser focus loss', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Solo' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
 
@@ -108,7 +110,7 @@ test('keyboard movement resets on browser focus loss', async ({ page }) => {
 });
 
 test('charged skills telegraph and auto-release on desktop', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Solo' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
   const beforeDashX = await page.evaluate(() => window.__BEAT_SNAPSHOT__?.players[0]?.x ?? 0);
@@ -140,9 +142,8 @@ test('charged skills telegraph and auto-release on desktop', async ({ page }) =>
   await expect.poll(async () => page.locator('.skill-slot[data-slot="3"]').evaluate((node) => node.classList.contains('is-ready-flash'))).toBeTruthy();
 });
 
-test('mobile charged skill can be aimed by drag hold', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+mobileTest('mobile charged skill can be aimed by drag hold', async ({ page }) => {
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Solo' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(1);
 
@@ -174,7 +175,7 @@ test('mobile charged skill can be aimed by drag hold', async ({ page }) => {
 });
 
 test('tank movement mode turns body and fires along facing', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openAdvancedJson(page);
   const patchedRules = await page.locator('#rules-json').evaluate((node) => {
     const rules = JSON.parse((node as HTMLTextAreaElement).value) as {
@@ -232,7 +233,7 @@ test('tank movement mode turns body and fires along facing', async ({ page }) =>
 });
 
 test('rules inspector validates mechanics examples and updates hash', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openWorkbench(page);
   await expect(page.locator('#rules-validation-line')).toContainText('valid');
   await expect(page.locator('#rules-inspector')).toContainText('Center Relic');
@@ -253,7 +254,7 @@ test('rules inspector validates mechanics examples and updates hash', async ({ p
 });
 
 test('workbench edits platform controls and local preferences persist', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openWorkbench(page);
   await page.getByRole('tab', { name: 'Player' }).click();
   await expect(page.locator('#workbench-platform-gravity')).toBeHidden();
@@ -299,7 +300,7 @@ test('workbench edits platform controls and local preferences persist', async ({
 });
 
 test('workbench keyboard tabs edit structured fields and starts play', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openWorkbench(page);
 
   await page.getByRole('tab', { name: 'Player' }).focus();
@@ -349,7 +350,7 @@ test('workbench keyboard tabs edit structured fields and starts play', async ({ 
 });
 
 test('advanced JSON wrapper and invalid edits preserve last accepted rules', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openAdvancedJson(page);
   const baseJson = await page.locator('#rules-json').inputValue();
   const baseRules = JSON.parse(baseJson) as Record<string, unknown>;
@@ -395,7 +396,7 @@ test('advanced JSON wrapper and invalid edits preserve last accepted rules', asy
 });
 
 test('relic push objective scores and ends a match', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openWorkbench(page);
   await page.getByRole('tab', { name: 'Match', exact: true }).click();
   await page.locator('#workbench-score-limit').fill('1');
@@ -419,7 +420,7 @@ test('relic push objective scores and ends a match', async ({ page }) => {
 });
 
 test('lab spawns rules-authored actors and explains mechanics in trace', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Lab' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(2);
   await expect
@@ -449,7 +450,7 @@ test('lab spawns rules-authored actors and explains mechanics in trace', async (
 });
 
 test('lab bench controls spawn NPC AI, pause, clear trace, and reset actors', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await page.getByRole('button', { name: 'Lab' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(2);
 
@@ -489,7 +490,7 @@ test('lab bench controls spawn NPC AI, pause, clear trace, and reset actors', as
 });
 
 test('lab physics preset materializes bodies and tethers actors', async ({ page }) => {
-  await page.goto('/');
+  await openArenaHome(page);
   await openWorkbench(page);
   await page.getByRole('button', { name: 'Experiments', exact: true }).click();
   await page.locator('[data-experiment="physics-preset"]').click();
@@ -533,9 +534,8 @@ test('lab physics preset materializes bodies and tethers actors', async ({ page 
     .toBeGreaterThan(0.7);
 });
 
-test('mobile touch can fire a physics ability', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+mobileTest('mobile touch can fire a physics ability', async ({ page }) => {
+  await openArenaHome(page);
   await usePreset(page, 'Physics');
   await page.getByRole('button', { name: 'Lab' }).click();
   await expect.poll(async () => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players.length ?? 0)).toBe(2);
@@ -559,7 +559,7 @@ test('mobile touch can fire a physics ability', async ({ page }) => {
 
 test('host and client both see physics bodies and tethers', async ({ context, page: host }) => {
   const roomName = `Physics Sync ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await usePreset(host, 'Physics');
@@ -594,7 +594,7 @@ test('host and client both see physics bodies and tethers', async ({ context, pa
 
 test('host and client sync platform movement', async ({ context, page: host }) => {
   const roomName = `Platform Sync ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await usePreset(host, 'Platform');
@@ -630,7 +630,7 @@ test('host and client sync platform movement', async ({ context, page: host }) =
 
 test('mechanics status combo is visible in multiplayer combat', async ({ context, page: host }) => {
   const roomName = `Mechanics Lab ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await openAdvancedJson(host);
@@ -681,7 +681,7 @@ test('mechanics status combo is visible in multiplayer combat', async ({ context
 
 test('host and client both see configured session NPCs without changing room player count', async ({ context, page: host }) => {
   const roomName = `NPC Session ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await openAdvancedJson(host);
@@ -717,7 +717,7 @@ test('host and client both see configured session NPCs without changing room pla
 
 test('authored effects are visible in multiplayer combat', async ({ context, page: host }) => {
   const roomName = `Effects Lab ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await openAdvancedJson(host);
@@ -801,7 +801,7 @@ test('authored effects are visible in multiplayer combat', async ({ context, pag
 
 test('opening the host menu keeps the match live until the host confirms ending it', async ({ context, page: host }) => {
   const roomName = `Host Leave Lab ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await host.getByRole('button', { name: 'Host' }).click();
@@ -844,7 +844,7 @@ test('host handoff preserves actor ownership and resolves an in-flight melee at 
     contentType: 'application/javascript',
     body: "import { LocalRoomDirectory } from '/src/rooms/localDirectory.ts'; export function createRoomDirectory() { return { directory: new LocalRoomDirectory(), label: 'local' }; }",
   }));
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Original');
   await openAdvancedJson(host);
   await host.locator('#rules-json').evaluate(node => {
@@ -897,7 +897,7 @@ test('host handoff preserves actor ownership and resolves an in-flight melee at 
 
 test('client reload rejoins the reserved player slot', async ({ context, page: host }) => {
   const roomName = `Reload Rejoin ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await host.getByRole('button', { name: 'Host' }).click();
@@ -939,7 +939,7 @@ test('multiplayer movement survives dropped snapshot packets', async ({ context,
   });
 
   const roomName = `Drop Lab ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await host.getByRole('button', { name: 'Host' }).click();
@@ -984,7 +984,7 @@ test('busy join recovers fragmented keyframes despite repeatable snapshot loss',
     };
   });
   const roomName = `Fragment Loss ${Date.now()}`;
-  await host.goto('/');
+  await openArenaHome(host);
   await host.locator('#display-name').fill('Host');
   await host.locator('#room-name').fill(roomName);
   await openAdvancedJson(host);

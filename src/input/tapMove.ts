@@ -9,10 +9,8 @@ export type TapMoveState = {
   waypointIndex: number;
   waypointTicks: number;
   waypointJumpAttempts: number;
-  /** True only when the tap started directly overhead (explicit vertical hop intent). */
-  directJumpIntent: boolean;
-  /** True when the active game provides a nav graph that reported the tap as unreachable. */
-  unreachableHint: boolean;
+  jumpTapPhase?: 'approach' | 'airJump' | 'steer';
+  allowChasmAirJump: boolean;
   stuckTicks: number;
   noProgressTicks: number;
   bestDistToGoal: number;
@@ -32,8 +30,7 @@ export function createTapMoveState(): TapMoveState {
     waypointIndex: 0,
     waypointTicks: 0,
     waypointJumpAttempts: 0,
-    directJumpIntent: false,
-    unreachableHint: false,
+    allowChasmAirJump: false,
     stuckTicks: 0,
     noProgressTicks: 0,
     bestDistToGoal: Infinity,
@@ -50,20 +47,20 @@ export function createTapMoveState(): TapMoveState {
 export function setTapMoveTarget(
   state: TapMoveState,
   target: Vec2 | undefined,
-  player?: Pick<PlayerSnapshot, 'x' | 'y'> & { respawnTick?: number },
+  player?: Pick<PlayerSnapshot, 'x' | 'y'> & Partial<Pick<PlayerSnapshot, 'vy' | 'anim'>> & { respawnTick?: number },
+  // An empty route means the game could not reach the tap. Omit it for games without a planner.
   waypoints?: readonly GameNavWaypoint[],
-  options?: { unreachableHint?: boolean },
 ): void {
-  state.target = target ? { x: target.x, y: target.y } : undefined;
-  state.directJumpIntent = Boolean(
-    target && player && Math.abs(target.x - player.x) <= 1.2 && target.y < player.y - 0.85,
+  const airborne = isTapAirborne(state, player);
+  state.jumpTapPhase = target && player ? classifyJumpTap(target, player, airborne, waypoints) : undefined;
+  state.allowChasmAirJump = Boolean(
+    airborne && waypoints?.length === 0 && (state.jumpTapPhase === 'steer' || state.jumpTapPhase === 'airJump'),
   );
-  // Explicit overhead vertical tap uses direct hop instead of snapping to a horizontal floor node.
-  state.waypoints = !state.directJumpIntent && waypoints && waypoints.length > 0 ? waypoints : [];
+  state.target = target && (waypoints?.length !== 0 || state.jumpTapPhase) ? { ...target } : undefined;
+  state.waypoints = state.jumpTapPhase ? [] : waypoints ?? [];
   state.waypointIndex = 0;
   state.waypointTicks = 0;
   state.waypointJumpAttempts = 0;
-  state.unreachableHint = Boolean(target && options?.unreachableHint && state.waypoints.length === 0);
   state.stuckTicks = 0;
   state.noProgressTicks = 0;
   state.bestDistToGoal = Infinity;
@@ -74,6 +71,51 @@ export function setTapMoveTarget(
     state.lastPlayerPos = { x: player.x, y: player.y };
     if (player.respawnTick !== undefined) state.lastRespawnTick = player.respawnTick;
   }
+}
+
+function isTapAirborne(
+  state: TapMoveState,
+  player?: Partial<Pick<PlayerSnapshot, 'vy' | 'anim'>>,
+): boolean {
+  if (!player) return false;
+  if (player.anim?.clip === 'jump' || player.anim?.clip === 'fall') return true;
+  if (player.vy !== undefined) return Math.abs(player.vy) >= 0.05;
+  return state.ticksSinceGrounded > 0 && state.ticksSinceGrounded < 99;
+}
+
+function classifyJumpTap(
+  target: Vec2,
+  player: Vec2,
+  airborne: boolean,
+  route?: readonly GameNavWaypoint[],
+): 'approach' | 'airJump' | 'steer' | undefined {
+  const absDx = Math.abs(target.x - player.x);
+  const rise = player.y - target.y;
+  const overhead = absDx <= 1.2;
+  const minRise = airborne || overhead ? 0.85 : 1.65;
+
+  // An empty route from a nav planner means no walk/jump floor path (e.g. closed gate or wide grapple chasm).
+  // Reject grounded run-ups into closed gates, while always allowing mid-air steering / double-jumps over chasms.
+  if (route && route.length === 0) {
+    if (!airborne) return undefined;
+    return rise > 0.85 ? 'airJump' : 'steer';
+  }
+
+  if (rise <= minRise) return undefined;
+
+  if (!route) {
+    if (airborne) return 'airJump';
+    return overhead ? 'approach' : undefined;
+  }
+
+  const landing = route.at(-1)!;
+  // Follow a route to a tapped upper ledge. A floor node snapped underneath open air is incidental.
+  const reachesTappedLedge = landing.y < player.y - 0.85
+    && Math.abs(landing.y - target.y) <= 1.5
+    && Math.abs(landing.x - target.x) <= 2.5;
+  if (reachesTappedLedge) return undefined;
+
+  return airborne ? 'airJump' : 'approach';
 }
 
 export type TapMoveContext = {
@@ -87,7 +129,7 @@ export type TapMoveContext = {
  * platformer traversal:
  * - When the active game provides an A* Link-Graph route (`waypoints`), follows exact
  *   walk / drop / oneWayDrop / jump / doubleJump / bouncePad actions across multi-tier caves.
- * - Falls back cleanly to local physics-aware heuristics when no graph route is provided.
+ * - Uses local movement heuristics for games without a planner.
  */
 export function applyTapMove(
   state: TapMoveState,
@@ -141,6 +183,7 @@ export function applyTapMove(
 
   if (ctx.movementMode === 'platform') {
     const HORIZ_ARRIVAL = 0.45;
+    if (state.jumpTapPhase) return steerJumpTap(state, input, dx, dy, player.vx, player.vy, grounded);
     // Standing rider body spans ~0.7 m above center; require a tap clearly above head
     // height before treating it as an elevated ledge climb.
     const ELEVATED_THRESHOLD = -1.15;
@@ -148,13 +191,6 @@ export function applyTapMove(
 
     // 1. Horizontal arrival at the tapped column.
     if (Math.abs(dx) <= HORIZ_ARRIVAL) {
-      if (state.directJumpIntent && dy < -0.75) {
-        // Explicit overhead tap: pulse a single clean jump and finish.
-        setTapMoveTarget(state, undefined);
-        state.jumpedSinceGround = true;
-        state.ticksSinceJump = 0;
-        return queueJumpPulse(input, 0);
-      }
       if (dy > 0.85 && grounded) {
         // Tap directly below while standing: drop through one-way ledge.
         setTapMoveTarget(state, undefined);
@@ -191,15 +227,15 @@ export function applyTapMove(
 
     // 4. Principled rising-edge jump pulses (Slot 0):
     const wantsGroundedClimb =
-      !state.unreachableHint && grounded && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.8 && state.ticksSinceJump >= 7;
+      grounded && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.8 && state.ticksSinceJump >= 7;
     const wantsDoubleJump =
-      !state.unreachableHint && descending && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.5 && state.ticksSinceJump >= 10;
+      descending && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.5 && state.ticksSinceJump >= 10;
     const walkedOffLedge = !grounded && !state.jumpedSinceGround && state.ticksSinceGrounded <= 5;
     const wantsGapJump =
-      !state.unreachableHint && walkedOffLedge && player.vy > 0.9 && dy < 0.7 && Math.abs(dx) > 1.1 && state.ticksSinceJump >= 8;
+      walkedOffLedge && player.vy > 0.9 && dy < 0.7 && Math.abs(dx) > 1.1 && state.ticksSinceJump >= 8;
     // Allow at most one exploratory step-hop when no nav graph exists; never hop repeatedly against closed gates.
     const wantsObstacleJump =
-      !state.unreachableHint && state.obstacleJumpsUsed < 1 && state.stuckTicks >= 5 && grounded && state.ticksSinceJump >= 10;
+      state.obstacleJumpsUsed < 1 && state.stuckTicks >= 5 && grounded && state.ticksSinceJump >= 10;
 
     if (wantsGroundedClimb || wantsDoubleJump || wantsGapJump || wantsObstacleJump) {
       if (wantsObstacleJump) state.obstacleJumpsUsed += 1;
@@ -236,6 +272,37 @@ export function applyTapMove(
   return { ...input, moveX: dx / dist, moveY: dy / dist };
 }
 
+function steerJumpTap(
+  state: TapMoveState,
+  input: PlayerInput,
+  dx: number,
+  dy: number,
+  vx: number,
+  vy: number,
+  grounded: boolean,
+): PlayerInput {
+  const distance = Math.abs(dx);
+  const moveX = distance <= 0.45 ? 0 : Math.sign(dx);
+  const canGroundTakeoff = grounded || state.ticksSinceGrounded <= 4;
+  // Grounded diagonal taps take off within 1.65 m; airborne taps fire the double-jump immediately.
+  const takeoff =
+    (state.jumpTapPhase === 'airJump' && dy < -0.85)
+    || (state.jumpTapPhase === 'approach' && distance <= 1.65 && canGroundTakeoff);
+  // Airborne tap across an unroutable chasm (e.g. after tether zip): fire one rescue air-jump if falling past target height.
+  const chasmRescueJump =
+    state.allowChasmAirJump && !grounded && vy > 1.0 && dy <= -0.15 && distance > 1.2 && state.ticksSinceJump >= 6;
+  if (takeoff) state.jumpTapPhase = 'steer';
+  state.stuckTicks = Math.abs(vx) < 0.2 ? state.stuckTicks + 1 : 0;
+  if (!moveX || state.stuckTicks >= 26 || state.totalTicks >= 180) setTapMoveTarget(state, undefined);
+  if ((takeoff && dy < -0.85) || chasmRescueJump) {
+    if (chasmRescueJump) state.allowChasmAirJump = false;
+    state.jumpedSinceGround = true;
+    state.ticksSinceJump = 0;
+    return queueJumpPulse(input, moveX);
+  }
+  return { ...input, moveX: state.target ? moveX : 0, moveY: 0 };
+}
+
 function followPlannedPlatformWaypoints(
   state: TapMoveState,
   input: PlayerInput,
@@ -247,8 +314,11 @@ function followPlannedPlatformWaypoints(
     const wp = state.waypoints[state.waypointIndex];
     const isFinal = state.waypointIndex === state.waypoints.length - 1;
     const tolX = isFinal ? 0.45 : 0.65;
-    const tolY = wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05;
-    if (Math.abs(wp.x - player.x) <= tolX && Math.abs(wp.y - player.y) <= tolY) {
+    const isUpwardJump = wp.action === 'jump' || wp.action === 'doubleJump';
+    const belowTolY = isUpwardJump ? 0.35 : (wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05);
+    const aboveTolY = wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05;
+    const dyFromWp = player.y - wp.y;
+    if (Math.abs(wp.x - player.x) <= tolX && dyFromWp <= belowTolY && -dyFromWp <= aboveTolY) {
       state.waypointIndex += 1;
       state.waypointTicks = 0;
       state.waypointJumpAttempts = 0;
@@ -294,8 +364,17 @@ function followPlannedPlatformWaypoints(
   }
 
   if (wp.action === 'drop' || wp.action === 'walk' || wp.action === 'bouncePad') {
-    // Allow at most one step-hop on a walk edge if physically blocked on a small lip.
-    if (wp.action === 'walk' && state.waypointJumpAttempts < 1 && state.stuckTicks >= 6 && state.ticksSinceJump >= 10) {
+    // If airborne and dropping strictly below a walk waypoint's floor height while still horizontally short
+    // (impossible on a continuous solid floor; happens over a chasm after tether or coyote walk-off), jump once.
+    if (
+      wp.action === 'walk'
+      && !grounded
+      && player.vy > 1.0
+      && dy <= -0.15
+      && Math.abs(dx) > 1.2
+      && state.waypointJumpAttempts < 1
+      && state.ticksSinceJump >= 6
+    ) {
       state.waypointJumpAttempts += 1;
       state.ticksSinceJump = 0;
       state.jumpedSinceGround = true;

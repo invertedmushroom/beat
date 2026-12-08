@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openArenaHome } from './fixtures/arenaHome';
 import { readFile } from 'node:fs/promises';
 import { hashGameSetup } from '../src/games/registry';
 import { parseReplay } from '../src/replay/archive';
@@ -13,7 +14,7 @@ test('host passes a running match from Menu and frees their seat', async ({ brow
   const roster = (page: Page) => page.evaluate(() => window.__BEAT_SNAPSHOT__?.players
     .filter(player => player.role === 'player').map(player => [player.displayName, player.playerId]).sort());
   try {
-    await host.goto('/');
+    await openArenaHome(host);
     await host.locator('#room-name').fill(roomName);
     await host.locator('#display-name').fill('Original');
     await host.getByRole('button', { name: 'Host', exact: true }).click();

@@ -6,6 +6,10 @@ export default defineConfig({
   timeout: 20_000,
   use: {
     baseURL: 'http://127.0.0.1:5177',
+    // Same-machine browser tests explicitly opt into direct WebRTC connections.
+    storageState: { cookies: [], origins: [{ origin: 'http://127.0.0.1:5177', localStorage: [
+      { name: 'beat.uiPreferences.v1', value: JSON.stringify({ relayOnly: false }) },
+    ] }] },
     trace: 'on-first-retry',
   },
   webServer: {

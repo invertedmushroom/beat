@@ -12,6 +12,12 @@ async function start(page: Page, mode: 'Host' | 'Solo') {
   await page.waitForFunction(() => window.__BEAT_SNAPSHOT__?.gameId === 'platformer');
 }
 
+async function openProfilePicker(page: Page) {
+  await page.getByRole('button', { name: 'Controls', exact: true }).click();
+  await page.getByText('All control profiles', { exact: true }).click();
+  return page.getByLabel('Control profile');
+}
+
 async function walkTo(page: Page, name: string, right: boolean, x: number) {
   const key = right ? 'ArrowRight' : 'ArrowLeft';
   await page.keyboard.down(key);
@@ -131,10 +137,13 @@ for (const levelId of ['floodgate', 'bellows', 'pressworks']) {
 test.describe('Floodgate touch controls', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-  test('defaults to Platform touch and lets the rider jump from either pad', async ({ page, context }) => {
+  test('starts with platform buttons and supports jumping from either pad with Platform touch', async ({ page, context }) => {
     await page.goto('/');
     await start(page, 'Solo');
-    await expect(page.getByLabel('Control profile')).toHaveValue('platform-touch');
+    const picker = await openProfilePicker(page);
+    await expect(picker).toHaveValue('platform-buttons');
+    await picker.selectOption('platform-touch');
+    await page.locator('#controls-close').click();
     const onGround = () => page.waitForFunction(() => {
       const frame = window.__BEAT_SNAPSHOT__;
       return frame && (frame.gameState as PlatformerState).riders[0]?.lastGroundTick === frame.tick;
@@ -169,7 +178,7 @@ test.describe('Floodgate touch controls', () => {
   test('applies every manual choice and remembers it across launches', async ({ page }) => {
     await page.goto('/');
     await start(page, 'Solo');
-    const picker = page.getByLabel('Control profile');
+    const picker = await openProfilePicker(page);
     await expect(picker.locator('option:disabled')).toHaveCount(0);
     const profileIds = await picker.locator('option').evaluateAll(options => options.map(o => (o as HTMLOptionElement).value));
     for (const id of profileIds) {
@@ -181,14 +190,14 @@ test.describe('Floodgate touch controls', () => {
     await page.reload();
     await start(page, 'Solo');
     await expect(picker).toHaveValue('desktop-kbm');
-    await expect(page.locator('.app-shell')).toHaveAttribute('data-control-profile', 'tank-touch');
+    await expect(page.locator('.app-shell')).toHaveAttribute('data-control-profile', 'desktop-kbm');
   });
 });
 
 test('committing a control profile returns the arrow keys to the rider', async ({ page }) => {
   await page.goto('/');
   await start(page, 'Solo');
-  const picker = page.getByLabel('Control profile');
+  const picker = await openProfilePicker(page);
   await picker.selectOption('platform-touch');
   await picker.focus();
   await page.keyboard.press('Space');
@@ -216,7 +225,7 @@ test('a canvas click used to leave the picker only restores game focus', async (
     return frame && (frame.gameState as PlatformerState).riders[0]?.lastGroundTick === frame.tick;
   });
   const canvas = page.locator('#arena');
-  await page.getByLabel('Control profile').focus();
+  await (await openProfilePicker(page)).focus();
   const startTick = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.tick);
   await canvas.click();
   await expect(canvas).toBeFocused();
@@ -345,7 +354,10 @@ test('plays the live switch once and seeks over it silently in replay', async ({
   await page.locator('#watch-replay').click();
   const timeline = page.locator('#replay-timeline');
   await timeline.fill('0');
-  await page.waitForFunction(() => !(window.__BEAT_SNAPSHOT__?.gameState as PlatformerState)?.switches.sluice);
+  await page.waitForFunction(() => {
+    const snapshot = window.__BEAT_SNAPSHOT__;
+    return snapshot && (snapshot.gameState as PlatformerState).switches.sluice === undefined;
+  });
   const firstTick = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.tick);
   await timeline.fill(String(Math.ceil((switchTick + 1 - firstTick) * 1000 / 30)));
   await page.waitForFunction(() => window.__BEAT_SNAPSHOT__?.events?.some(e => e.kind === 'switch'));
@@ -370,11 +382,13 @@ for (const departure of ['menu', 'crash', 'gallery'] as const) {
       await rider.waitForFunction(() => window.__BEAT_SNAPSHOT__?.players.length === 2);
       await walkTo(host, 'Keeper', false, -17);
       await walkTo(rider, 'Rider', true, -2.5);
-      await rider.waitForFunction(() => {
+      // Compare authoritative positions on both hosts once the rider has released Right.
+      await host.waitForFunction(() => {
         const s = window.__BEAT_SNAPSHOT__!;
-        return s.players.some(p => p.displayName === 'Rider' && p.x > -1) && (s.gameState as PlatformerState).riders.some(r => r.support === 'ferry');
+        const rider = s.players.find(p => p.displayName === 'Rider' && p.x > -1);
+        return rider && (s.gameState as PlatformerState).riders.some(r => r.playerId === rider.playerId && !r.move && r.support === 'ferry');
       });
-      const offset = await deckOffset(rider);
+      const offset = await deckOffset(host);
       const switchTick = await rider.evaluate(() => (window.__BEAT_SNAPSHOT__!.gameState as PlatformerState).switches.sluice);
       if (departure === 'gallery') {
         await landAtBeacon(rider, 'Rider');

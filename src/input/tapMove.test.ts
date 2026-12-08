@@ -143,6 +143,18 @@ describe('platformer tap-to-move hardening', () => {
     expect(state.waypoints).toEqual([]);
   });
 
+  it('starts toward the shaft when the route to an overhead platform begins with a walk', () => {
+    const state = createTapMoveState();
+    const rider = { x: -30, y: 5.29, vx: 0, vy: 0, facingDx: 1, facingDy: 0 };
+    const goal = { x: -30, y: -2.31 };
+    setTapMoveTarget(state, goal, rider, [
+      { x: -27, y: rider.y, action: 'walk' }, { ...goal, action: 'doubleJump' },
+    ]);
+    const input = applyTapMove(state, neutralInput(), rider, { movementMode: 'platform' });
+    expect(input.moveX).toBe(1);
+    expect(input.slotPresses).toEqual([]);
+  });
+
   it('executes apex-timed doubleJump waypoints only when still below the planned ledge', () => {
     const state = createTapMoveState();
     setTapMoveTarget(
@@ -178,15 +190,9 @@ describe('platformer tap-to-move hardening', () => {
   });
 
   it('never jumps repeatedly in place when unreachable or blocked on a jump waypoint', () => {
-    // 1. Unreachable tap reported by navGraph (e.g., behind a closed gate): walks up and stops with 0 jumps.
+    // A closed gate can make a destination unreachable.
     const gated = createTapMoveState();
-    setTapMoveTarget(gated, { x: 8, y: 2.0 }, { x: 0, y: 2.0 }, undefined, { unreachableHint: true });
-    let gateJumps = 0;
-    for (let i = 0; i < 40; i++) {
-      const out = applyTapMove(gated, neutralInput(), { x: 2, y: 2.0, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 0 } }, { movementMode: 'platform' });
-      if (out.slotPresses.includes(0)) gateJumps += 1;
-    }
-    expect(gateJumps).toBe(0);
+    setTapMoveTarget(gated, { x: 8, y: 2.0 }, { x: 0, y: 2.0 }, []);
     expect(gated.target).toBeUndefined();
 
     // 2. Blocked jump waypoint caps retries at 2 instead of looping 5+ jumps in place.
@@ -209,5 +215,64 @@ describe('platformer tap-to-move hardening', () => {
     }
     expect(wpJumps).toBeLessThanOrEqual(2);
     expect(blockedWp.target).toBeUndefined();
+  });
+
+  it('stops a blocked walk without turning the tap into a jump', () => {
+    const state = createTapMoveState();
+    const rider = { x: 0, y: 2, vx: 0, vy: 0, facingDx: 1, facingDy: 0 };
+    const goal = { x: 3, y: 2 };
+    setTapMoveTarget(state, goal, rider, [{ ...goal, action: 'walk' }]);
+    for (let i = 0; i < 30; i++) {
+      expect(applyTapMove(state, neutralInput(), rider, { movementMode: 'platform' }).slotPresses).toEqual([]);
+    }
+    expect(state.target).toBeUndefined();
+  });
+
+  it('walks without jumping for loosely high horizontal taps, rejects high taps behind closed gates, and preserves upper-ledge A* routes', () => {
+    // 1. Loose horizontal tap 1.45 m above rider center (under 1.65 m sky threshold) -> follows floor walk with 0 jumps.
+    const looseWalk = createTapMoveState();
+    const rider = { x: 0, y: 2.29, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 0 } };
+    setTapMoveTarget(looseWalk, { x: 6, y: 0.84 }, rider, [{ x: 6, y: 2.29, action: 'walk' }]);
+    expect(looseWalk.jumpTapPhase).toBeUndefined();
+    const step1 = applyTapMove(looseWalk, neutralInput(), { ...rider, x: 3.0 }, { movementMode: 'platform' });
+    expect(step1.moveX).toBe(1);
+    expect(step1.slotPresses).toEqual([]);
+    const step2 = applyTapMove(looseWalk, neutralInput(), { ...rider, x: 5.0 }, { movementMode: 'platform' });
+    expect(step2.moveX).toBe(1);
+    expect(step2.slotPresses).toEqual([]);
+
+    // 2. High tap behind a closed gate (planner returned empty route) while grounded -> rejected cleanly, no run-up jump.
+    const closedGate = createTapMoveState();
+    setTapMoveTarget(closedGate, { x: 8, y: -0.5 }, rider, []);
+    expect(closedGate.target).toBeUndefined();
+    expect(closedGate.jumpTapPhase).toBeUndefined();
+
+    // 3. Tapping an upper ledge whose nearest graph node is 1.8 m away horizontally -> keeps the A* cave route.
+    const ledgeRoute = createTapMoveState();
+    const waypoints = [
+      { x: 4, y: 2.29, action: 'walk' as const },
+      { x: 2.2, y: -1.5, action: 'doubleJump' as const },
+    ];
+    setTapMoveTarget(ledgeRoute, { x: 0.4, y: -1.5 }, rider, waypoints);
+    expect(ledgeRoute.jumpTapPhase).toBeUndefined();
+    expect(ledgeRoute.waypoints).toEqual(waypoints);
+  });
+
+  it('fires an immediate sideways double-jump when tapping open air above while already airborne', () => {
+    const state = createTapMoveState();
+    const airborneRider = { x: 0, y: 0.4, vx: 1.5, vy: -2.0, facingDx: 1, facingDy: 0, anim: { clip: 'jump', startTick: 4 } };
+    // Tapping diagonally up-right in open air while airborne triggers 'airJump' right away.
+    setTapMoveTarget(state, { x: 4.0, y: -1.0 }, airborneRider, [{ x: 4.0, y: 2.29, action: 'walk' }]);
+    expect(state.jumpTapPhase).toBe('airJump');
+
+    const first = applyTapMove(state, neutralInput(), airborneRider, { movementMode: 'platform' });
+    expect(first.slotPresses).toEqual([0]);
+    expect(first.moveX).toBe(1);
+    expect(state.jumpTapPhase).toBe('steer');
+
+    // Subsequent ticks steer smoothly toward x = 4.0 with no extra jump pulses.
+    const steer = applyTapMove(state, neutralInput(), { ...airborneRider, x: 1.8, y: -0.6, vy: -4.0 }, { movementMode: 'platform' });
+    expect(steer.slotPresses).toEqual([]);
+    expect(steer.moveX).toBe(1);
   });
 });
