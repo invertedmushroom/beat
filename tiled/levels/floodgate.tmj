@@ -1,271 +1,303 @@
-{
-  "type": "map",
-  "orientation": "orthogonal",
-  "nextlayerid": 6,
-  "nextobjectid": 12,
-  "width": 42,
-  "height": 18,
-  "tilewidth": 32,
-  "tileheight": 32,
-  "properties": [
-    {
-      "name": "levelId",
-      "type": "string",
-      "value": "floodgate"
-    },
-    {
-      "name": "name",
-      "type": "string",
-      "value": "Floodgate Ferry"
-    },
-    {
-      "name": "pixelsPerMeter",
-      "type": "float",
-      "value": 32
-    },
-    {
-      "name": "goalLocked",
-      "type": "string",
-      "value": "← Step on the amber switch"
-    },
-    {
-      "name": "goalOpen",
-      "type": "string",
-      "value": "Ride the ferry to the beacon →"
-    },
-    {
-      "name": "skyZenith",
-      "type": "color",
-      "value": "#243651"
-    },
-    {
-      "name": "skyHorizon",
-      "type": "color",
-      "value": "#d79076"
-    },
-    {
-      "name": "skyGlow",
-      "type": "color",
-      "value": "#eab58a"
-    }
-  ],
-  "layers": [
-    {
-      "id": 1,
-      "name": "Solids",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+{ "compressionlevel":-1,
+ "height":18,
+ "infinite":false,
+ "layers":[
         {
-          "id": 1,
-          "name": "west-quay",
-          "type": "Solid",
-          "x": 32,
-          "y": 384,
-          "width": 512,
-          "height": 128,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":1,
+         "name":"Solids",
+         "objects":[
+                {
+                 "height":22.5765215749875,
+                 "id":2,
+                 "name":"switch-ramp",
+                 "opacity":1,
+                 "rotation":10.3132403124,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":121.6,
+                 "x":92.2787777777778,
+                 "y":361.232322222222
+                }, 
+                {
+                 "height":128,
+                 "id":1,
+                 "name":"west-quay",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":512,
+                 "x":30,
+                 "y":383
+                }, 
+                {
+                 "height":128,
+                 "id":3,
+                 "name":"east-quay",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":352,
+                 "x":960,
+                 "y":384
+                }, 
+                {
+                 "height":281.490909090909,
+                 "id":13,
+                 "name":"gate-wall",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":38.4,
+                 "x":415.769696969697,
+                 "y":0.0424242424242394
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 2,
-          "name": "switch-ramp",
-          "type": "Solid",
-          "x": 92.301,
-          "y": 361.1101,
-          "width": 121.6,
-          "height": 19.2,
-          "rotation": 10.3132403124,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":2,
+         "name":"OneWay",
+         "objects":[],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 3,
-          "name": "east-quay",
-          "type": "Solid",
-          "x": 960,
-          "y": 384,
-          "width": 352,
-          "height": 128,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "name": "OneWay",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": []
-    },
-    {
-      "id": 3,
-      "name": "Machinery",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "draworder":"topdown",
+         "id":3,
+         "name":"Machinery",
+         "objects":[
+                {
+                 "height":15.36,
+                 "id":6,
+                 "name":"ferry",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"dockTicks",
+                         "type":"int",
+                         "value":84
+                        }, 
+                        {
+                         "name":"startsWhen",
+                         "type":"object",
+                         "value":4
+                        }, 
+                        {
+                         "name":"toX",
+                         "type":"float",
+                         "value":7.35
+                        }, 
+                        {
+                         "name":"travelTicks",
+                         "type":"int",
+                         "value":100
+                        }],
+                 "rotation":0,
+                 "type":"Ferry",
+                 "visible":true,
+                 "width":108.8,
+                 "x":542.4,
+                 "y":384
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 6,
-          "name": "ferry",
-          "type": "Ferry",
-          "x": 542.4,
-          "y": 384,
-          "width": 108.8,
-          "height": 15.36,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "toX",
-              "type": "float",
-              "value": 7.35
-            },
-            {
-              "name": "travelTicks",
-              "type": "int",
-              "value": 100
-            },
-            {
-              "name": "dockTicks",
-              "type": "int",
-              "value": 84
-            },
-            {
-              "name": "startsWhen",
-              "type": "object",
-              "value": 4
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "name": "Triggers",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "draworder":"topdown",
+         "id":4,
+         "name":"Triggers",
+         "objects":[
+                {
+                 "height":41.6,
+                 "id":4,
+                 "name":"sluice",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"mode",
+                         "type":"string",
+                         "value":"latch"
+                        }],
+                 "rotation":0,
+                 "type":"Switch",
+                 "visible":true,
+                 "width":41.6,
+                 "x":97.6,
+                 "y":324.8
+                }, 
+                {
+                 "height":102.4,
+                 "id":5,
+                 "name":"gate",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"opensWhen",
+                         "type":"object",
+                         "value":4
+                        }],
+                 "rotation":0,
+                 "type":"Door",
+                 "visible":true,
+                 "width":17.6,
+                 "x":426.4,
+                 "y":281.6
+                }, 
+                {
+                 "height":46.4,
+                 "id":7,
+                 "name":"dock",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Checkpoint",
+                 "visible":true,
+                 "width":32,
+                 "x":486.4,
+                 "y":335.2
+                }, 
+                {
+                 "height":44.8,
+                 "id":8,
+                 "name":"water",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Hazard",
+                 "visible":true,
+                 "width":480,
+                 "x":512,
+                 "y":489.6
+                }, 
+                {
+                 "height":64,
+                 "id":11,
+                 "name":"beacon",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Exit",
+                 "visible":true,
+                 "width":51.2,
+                 "x":1139.2,
+                 "y":320
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 4,
-          "name": "sluice",
-          "type": "Switch",
-          "x": 97.6,
-          "y": 324.8,
-          "width": 41.6,
-          "height": 41.6,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "mode",
-              "type": "string",
-              "value": "latch"
-            }
-          ]
-        },
+         "draworder":"topdown",
+         "id":5,
+         "name":"Entities",
+         "objects":[
+                {
+                 "height":0,
+                 "id":9,
+                 "name":"spawn-1",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"order",
+                         "type":"int",
+                         "value":0
+                        }],
+                 "rotation":0,
+                 "type":"Spawn",
+                 "visible":true,
+                 "width":0,
+                 "x":256,
+                 "y":348.8
+                }, 
+                {
+                 "height":0,
+                 "id":10,
+                 "name":"spawn-2",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"order",
+                         "type":"int",
+                         "value":1
+                        }],
+                 "rotation":0,
+                 "type":"Spawn",
+                 "visible":true,
+                 "width":0,
+                 "x":297.6,
+                 "y":348.8
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }],
+ "nextlayerid":6,
+ "nextobjectid":14,
+ "orientation":"orthogonal",
+ "properties":[
         {
-          "id": 5,
-          "name": "gate",
-          "type": "Door",
-          "x": 426.4,
-          "y": 281.6,
-          "width": 17.6,
-          "height": 102.4,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "opensWhen",
-              "type": "object",
-              "value": 4
-            }
-          ]
-        },
+         "name":"goalLocked",
+         "type":"string",
+         "value":"\u2190 Step on the amber switch"
+        }, 
         {
-          "id": 7,
-          "name": "dock",
-          "type": "Checkpoint",
-          "x": 486.4,
-          "y": 335.2,
-          "width": 32,
-          "height": 46.4,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"goalOpen",
+         "type":"string",
+         "value":"Ride the ferry to the beacon \u2192"
+        }, 
         {
-          "id": 8,
-          "name": "water",
-          "type": "Hazard",
-          "x": 512,
-          "y": 489.6,
-          "width": 480,
-          "height": 44.8,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"levelId",
+         "type":"string",
+         "value":"floodgate"
+        }, 
         {
-          "id": 11,
-          "name": "beacon",
-          "type": "Exit",
-          "x": 1139.2,
-          "y": 320,
-          "width": 51.2,
-          "height": 64,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "name": "Entities",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "name":"name",
+         "type":"string",
+         "value":"Floodgate Ferry"
+        }, 
         {
-          "id": 9,
-          "name": "spawn-1",
-          "type": "Spawn",
-          "x": 256,
-          "y": 348.8,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "order",
-              "type": "int",
-              "value": 0
-            }
-          ]
-        },
+         "name":"pixelsPerMeter",
+         "type":"float",
+         "value":32
+        }, 
         {
-          "id": 10,
-          "name": "spawn-2",
-          "type": "Spawn",
-          "x": 297.6,
-          "y": 348.8,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "order",
-              "type": "int",
-              "value": 1
-            }
-          ]
-        }
-      ]
-    }
-  ]
+         "name":"skyGlow",
+         "type":"color",
+         "value":"#ffeab58a"
+        }, 
+        {
+         "name":"skyHorizon",
+         "type":"color",
+         "value":"#ffd79076"
+        }, 
+        {
+         "name":"skyZenith",
+         "type":"color",
+         "value":"#ff243651"
+        }],
+ "renderorder":"right-down",
+ "tiledversion":"1.12.2",
+ "tileheight":32,
+ "tilesets":[],
+ "tilewidth":32,
+ "type":"map",
+ "version":"1.11",
+ "width":42
 }

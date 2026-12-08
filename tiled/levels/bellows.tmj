@@ -1,322 +1,346 @@
-{
-  "type": "map",
-  "orientation": "orthogonal",
-  "nextlayerid": 6,
-  "nextobjectid": 17,
-  "width": 124,
-  "height": 20,
-  "tilewidth": 32,
-  "tileheight": 32,
-  "properties": [
-    {
-      "name": "levelId",
-      "type": "string",
-      "value": "bellows"
-    },
-    {
-      "name": "name",
-      "type": "string",
-      "value": "Bellows Gallery"
-    },
-    {
-      "name": "pixelsPerMeter",
-      "type": "float",
-      "value": 32
-    },
-    {
-      "name": "goalLocked",
-      "type": "string",
-      "value": "Take the spring pad to the gallery switch"
-    },
-    {
-      "name": "goalOpen",
-      "type": "string",
-      "value": "Jump the spillway and reach the beacon →"
-    },
-    {
-      "name": "skyZenith",
-      "type": "color",
-      "value": "#244c60"
-    },
-    {
-      "name": "skyHorizon",
-      "type": "color",
-      "value": "#69a9aa"
-    },
-    {
-      "name": "skyGlow",
-      "type": "color",
-      "value": "#d2ddb3"
-    }
-  ],
-  "layers": [
-    {
-      "id": 1,
-      "name": "Solids",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+{ "compressionlevel":-1,
+ "height":20,
+ "infinite":false,
+ "layers":[
         {
-          "id": 1,
-          "name": "intake",
-          "type": "Solid",
-          "x": 0,
-          "y": 416,
-          "width": 2240,
-          "height": 128,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":1,
+         "name":"Solids",
+         "objects":[
+                {
+                 "height":128,
+                 "id":1,
+                 "name":"intake",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":2240,
+                 "x":0,
+                 "y":416
+                }, 
+                {
+                 "height":128,
+                 "id":2,
+                 "name":"outflow",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":1632,
+                 "x":2336,
+                 "y":416
+                }, 
+                {
+                 "height":16,
+                 "id":3,
+                 "name":"bank",
+                 "opacity":1,
+                 "rotation":-12.6051,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":244.365123023008,
+                 "x":2910.82933059776,
+                 "y":416.478783009613
+                }, 
+                {
+                 "height":64,
+                 "id":4,
+                 "name":"bank-top",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":230.4,
+                 "x":3148.8,
+                 "y":363.2
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 2,
-          "name": "outflow",
-          "type": "Solid",
-          "x": 2336,
-          "y": 416,
-          "width": 1632,
-          "height": 128,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":2,
+         "name":"OneWay",
+         "objects":[
+                {
+                 "height":8.96,
+                 "id":5,
+                 "name":"gallery",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"OneWay",
+                 "visible":true,
+                 "width":448,
+                 "x":928,
+                 "y":296.32
+                }, 
+                {
+                 "height":7.68,
+                 "id":6,
+                 "name":"spillway-step",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"OneWay",
+                 "visible":true,
+                 "width":51.2,
+                 "x":2274.4,
+                 "y":380.341818181818
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 3,
-          "name": "bank",
-          "type": "Solid",
-          "x": 2928.9536,
-          "y": 415.0345,
-          "width": 224,
-          "height": 16,
-          "rotation": -12.6051,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":3,
+         "name":"Machinery",
+         "objects":[
+                {
+                 "height":7.04,
+                 "id":7,
+                 "name":"bellows-pad",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"BouncePad",
+                 "visible":true,
+                 "width":76.8,
+                 "x":921.6,
+                 "y":410.88
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 4,
-          "name": "bank-top",
-          "type": "Solid",
-          "x": 3148.8,
-          "y": 363.2,
-          "width": 230.4,
-          "height": 64,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "name": "OneWay",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "draworder":"topdown",
+         "id":4,
+         "name":"Triggers",
+         "objects":[
+                {
+                 "height":44.8,
+                 "id":8,
+                 "name":"vent",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"mode",
+                         "type":"string",
+                         "value":"latch"
+                        }],
+                 "rotation":0,
+                 "type":"Switch",
+                 "visible":true,
+                 "width":44.8,
+                 "x":1225.6,
+                 "y":248
+                }, 
+                {
+                 "height":150.4,
+                 "id":9,
+                 "name":"vent-gate",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"opensWhen",
+                         "type":"object",
+                         "value":8
+                        }],
+                 "rotation":0,
+                 "type":"Door",
+                 "visible":true,
+                 "width":20.8,
+                 "x":1589.6,
+                 "y":265.6
+                }, 
+                {
+                 "height":48,
+                 "id":11,
+                 "name":"pump",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Checkpoint",
+                 "visible":true,
+                 "width":32,
+                 "x":816,
+                 "y":364.8
+                }, 
+                {
+                 "height":48,
+                 "id":12,
+                 "name":"spillway",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Checkpoint",
+                 "visible":true,
+                 "width":32,
+                 "x":2128,
+                 "y":364.8
+                }, 
+                {
+                 "height":38.4,
+                 "id":13,
+                 "name":"drain",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Hazard",
+                 "visible":true,
+                 "width":96,
+                 "x":2240,
+                 "y":524.8
+                }, 
+                {
+                 "height":64,
+                 "id":16,
+                 "name":"chimney-beacon",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Exit",
+                 "visible":true,
+                 "width":51.2,
+                 "x":3750.4,
+                 "y":352
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 5,
-          "name": "gallery",
-          "type": "OneWay",
-          "x": 928,
-          "y": 296.32,
-          "width": 448,
-          "height": 8.96,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":5,
+         "name":"Entities",
+         "objects":[
+                {
+                 "height":0,
+                 "id":14,
+                 "name":"spawn-1",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"order",
+                         "type":"int",
+                         "value":0
+                        }],
+                 "rotation":0,
+                 "type":"Spawn",
+                 "visible":true,
+                 "width":0,
+                 "x":192,
+                 "y":380.8
+                }, 
+                {
+                 "height":0,
+                 "id":15,
+                 "name":"spawn-2",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"order",
+                         "type":"int",
+                         "value":1
+                        }],
+                 "rotation":0,
+                 "type":"Spawn",
+                 "visible":true,
+                 "width":0,
+                 "x":233.6,
+                 "y":380.8
+                }, 
+                {
+                 "height":28.8,
+                 "id":10,
+                 "name":"gallery-feather",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"durationTicks",
+                         "type":"int",
+                         "value":240
+                        }, 
+                        {
+                         "name":"kind",
+                         "type":"string",
+                         "value":"feather"
+                        }, 
+                        {
+                         "name":"respawnTicks",
+                         "type":"int",
+                         "value":180
+                        }],
+                 "rotation":0,
+                 "type":"Pickup",
+                 "visible":true,
+                 "width":28.8,
+                 "x":1329.6,
+                 "y":235.2
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }],
+ "nextlayerid":6,
+ "nextobjectid":17,
+ "orientation":"orthogonal",
+ "properties":[
         {
-          "id": 6,
-          "name": "spillway-step",
-          "type": "OneWay",
-          "x": 2278.4,
-          "y": 380.16,
-          "width": 51.2,
-          "height": 7.68,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 3,
-      "name": "Machinery",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "name":"goalLocked",
+         "type":"string",
+         "value":"Take the spring pad to the gallery switch"
+        }, 
         {
-          "id": 7,
-          "name": "bellows-pad",
-          "type": "BouncePad",
-          "x": 921.6,
-          "y": 410.88,
-          "width": 76.8,
-          "height": 7.04,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "name": "Triggers",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "name":"goalOpen",
+         "type":"string",
+         "value":"Jump the spillway and reach the beacon \u2192"
+        }, 
         {
-          "id": 8,
-          "name": "vent",
-          "type": "Switch",
-          "x": 1225.6,
-          "y": 248,
-          "width": 44.8,
-          "height": 44.8,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "mode",
-              "type": "string",
-              "value": "latch"
-            }
-          ]
-        },
+         "name":"levelId",
+         "type":"string",
+         "value":"bellows"
+        }, 
         {
-          "id": 9,
-          "name": "vent-gate",
-          "type": "Door",
-          "x": 1589.6,
-          "y": 265.6,
-          "width": 20.8,
-          "height": 150.4,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "opensWhen",
-              "type": "object",
-              "value": 8
-            }
-          ]
-        },
+         "name":"name",
+         "type":"string",
+         "value":"Bellows Gallery"
+        }, 
         {
-          "id": 11,
-          "name": "pump",
-          "type": "Checkpoint",
-          "x": 816,
-          "y": 364.8,
-          "width": 32,
-          "height": 48,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"pixelsPerMeter",
+         "type":"float",
+         "value":32
+        }, 
         {
-          "id": 12,
-          "name": "spillway",
-          "type": "Checkpoint",
-          "x": 2128,
-          "y": 364.8,
-          "width": 32,
-          "height": 48,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"skyGlow",
+         "type":"color",
+         "value":"#ffd2ddb3"
+        }, 
         {
-          "id": 13,
-          "name": "drain",
-          "type": "Hazard",
-          "x": 2240,
-          "y": 524.8,
-          "width": 96,
-          "height": 38.4,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"skyHorizon",
+         "type":"color",
+         "value":"#ff69a9aa"
+        }, 
         {
-          "id": 16,
-          "name": "chimney-beacon",
-          "type": "Exit",
-          "x": 3750.4,
-          "y": 352,
-          "width": 51.2,
-          "height": 64,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "name": "Entities",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
-        {
-          "id": 14,
-          "name": "spawn-1",
-          "type": "Spawn",
-          "x": 192,
-          "y": 380.8,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "order",
-              "type": "int",
-              "value": 0
-            }
-          ]
-        },
-        {
-          "id": 15,
-          "name": "spawn-2",
-          "type": "Spawn",
-          "x": 233.6,
-          "y": 380.8,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "order",
-              "type": "int",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "id": 10,
-          "name": "gallery-feather",
-          "type": "Pickup",
-          "x": 1329.6,
-          "y": 235.2,
-          "width": 28.8,
-          "height": 28.8,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "kind",
-              "type": "string",
-              "value": "feather"
-            },
-            {
-              "name": "durationTicks",
-              "type": "int",
-              "value": 240
-            },
-            {
-              "name": "respawnTicks",
-              "type": "int",
-              "value": 180
-            }
-          ]
-        }
-      ]
-    }
-  ]
+         "name":"skyZenith",
+         "type":"color",
+         "value":"#ff244c60"
+        }],
+ "renderorder":"right-down",
+ "tiledversion":"1.12.2",
+ "tileheight":32,
+ "tilesets":[],
+ "tilewidth":32,
+ "type":"map",
+ "version":"1.11",
+ "width":124
 }

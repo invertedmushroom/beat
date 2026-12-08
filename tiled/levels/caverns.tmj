@@ -1,516 +1,545 @@
-{
-  "type": "map",
-  "orientation": "orthogonal",
-  "nextlayerid": 6,
-  "nextobjectid": 28,
-  "width": 92,
-  "height": 22,
-  "tilewidth": 32,
-  "tileheight": 32,
-  "properties": [
-    {
-      "name": "levelId",
-      "type": "string",
-      "value": "caverns"
-    },
-    {
-      "name": "name",
-      "type": "string",
-      "value": "Tidal Caverns"
-    },
-    {
-      "name": "pixelsPerMeter",
-      "type": "float",
-      "value": 32
-    },
-    {
-      "name": "goalLocked",
-      "type": "string",
-      "value": "Stomp & place the stalker on the upper plate to race the gate, then weight the grotto plate"
-    },
-    {
-      "name": "goalOpen",
-      "type": "string",
-      "value": "Sanctum open · Ride the chimney pad to the cavern beacon →"
-    },
-    {
-      "name": "skyZenith",
-      "type": "color",
-      "value": "#161c2d"
-    },
-    {
-      "name": "skyHorizon",
-      "type": "color",
-      "value": "#284052"
-    },
-    {
-      "name": "skyGlow",
-      "type": "color",
-      "value": "#5b7e7f"
-    }
-  ],
-  "layers": [
-    {
-      "id": 1,
-      "name": "Solids",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+{ "compressionlevel":-1,
+ "height":22,
+ "infinite":false,
+ "layers":[
         {
-          "id": 1,
-          "name": "cavern-floor-west",
-          "type": "Solid",
-          "x": 0,
-          "y": 544,
-          "width": 1536,
-          "height": 128,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":1,
+         "name":"Solids",
+         "objects":[
+                {
+                 "height":128,
+                 "id":1,
+                 "name":"cavern-floor-west",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":1536,
+                 "x":0,
+                 "y":544
+                }, 
+                {
+                 "height":128,
+                 "id":2,
+                 "name":"cavern-floor-east",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":1216,
+                 "x":1728,
+                 "y":544
+                }, 
+                {
+                 "height":80,
+                 "id":3,
+                 "name":"cavern-roof",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":2944,
+                 "x":0,
+                 "y":0
+                }, 
+                {
+                 "height":51.2,
+                 "id":4,
+                 "name":"low-ceiling",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":576,
+                 "x":416,
+                 "y":422.4
+                }, 
+                {
+                 "height":19.2,
+                 "id":5,
+                 "name":"upper-gallery",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":640,
+                 "x":384,
+                 "y":300.8
+                }, 
+                {
+                 "height":342.4,
+                 "id":6,
+                 "name":"cavern-gate-lintel",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":38.4,
+                 "x":1276.8,
+                 "y":80
+                }, 
+                {
+                 "height":342.4,
+                 "id":7,
+                 "name":"sanctum-gate-lintel",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":38.4,
+                 "x":2252.8,
+                 "y":80
+                }, 
+                {
+                 "height":19.2,
+                 "id":8,
+                 "name":"sanctum-ledge",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Solid",
+                 "visible":true,
+                 "width":384,
+                 "x":2464,
+                 "y":400
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 2,
-          "name": "cavern-floor-east",
-          "type": "Solid",
-          "x": 1728,
-          "y": 544,
-          "width": 1216,
-          "height": 128,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":2,
+         "name":"OneWay",
+         "objects":[
+                {
+                 "height":8.96,
+                 "id":9,
+                 "name":"shaft-step-1",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"OneWay",
+                 "visible":true,
+                 "width":134.4,
+                 "x":1052.8,
+                 "y":485.12
+                }, 
+                {
+                 "height":8.96,
+                 "id":10,
+                 "name":"shaft-step-2",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"OneWay",
+                 "visible":true,
+                 "width":134.4,
+                 "x":1052.8,
+                 "y":365.853333333333
+                }, 
+                {
+                 "height":8.96,
+                 "id":11,
+                 "name":"sump-bridge",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"OneWay",
+                 "visible":true,
+                 "width":208,
+                 "x":1528,
+                 "y":469.12
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 3,
-          "name": "cavern-roof",
-          "type": "Solid",
-          "x": 0,
-          "y": 0,
-          "width": 2944,
-          "height": 80,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":3,
+         "name":"Machinery",
+         "objects":[
+                {
+                 "height":7.04,
+                 "id":12,
+                 "name":"chimney-pad",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"BouncePad",
+                 "visible":true,
+                 "width":76.8,
+                 "x":2361.6,
+                 "y":537.28
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 4,
-          "name": "low-ceiling",
-          "type": "Solid",
-          "x": 416,
-          "y": 422.4,
-          "width": 576,
-          "height": 51.2,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":4,
+         "name":"Triggers",
+         "objects":[
+                {
+                 "height":35.2,
+                 "id":13,
+                 "name":"echo-switch",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"mode",
+                         "type":"string",
+                         "value":"pressure"
+                        }],
+                 "rotation":0,
+                 "type":"Switch",
+                 "visible":true,
+                 "width":57.6,
+                 "x":771.2,
+                 "y":265.6
+                }, 
+                {
+                 "height":35.2,
+                 "id":14,
+                 "name":"grotto-plate",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"mode",
+                         "type":"string",
+                         "value":"pressure"
+                        }],
+                 "rotation":0,
+                 "type":"Switch",
+                 "visible":true,
+                 "width":48,
+                 "x":2088,
+                 "y":508.8
+                }, 
+                {
+                 "height":121.6,
+                 "id":15,
+                 "name":"cavern-gate",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"opensWhen",
+                         "type":"object",
+                         "value":13
+                        }],
+                 "rotation":0,
+                 "type":"Door",
+                 "visible":true,
+                 "width":20.8,
+                 "x":1285.6,
+                 "y":422.4
+                }, 
+                {
+                 "height":121.6,
+                 "id":16,
+                 "name":"sanctum-gate",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"opensWhen",
+                         "type":"object",
+                         "value":14
+                        }],
+                 "rotation":0,
+                 "type":"Door",
+                 "visible":true,
+                 "width":20.8,
+                 "x":2261.6,
+                 "y":422.4
+                }, 
+                {
+                 "height":48,
+                 "id":22,
+                 "name":"mid-cavern",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Checkpoint",
+                 "visible":true,
+                 "width":32,
+                 "x":1408,
+                 "y":492.8
+                }, 
+                {
+                 "height":48,
+                 "id":23,
+                 "name":"east-grotto",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Checkpoint",
+                 "visible":true,
+                 "width":32,
+                 "x":1808,
+                 "y":492.8
+                }, 
+                {
+                 "height":44.8,
+                 "id":24,
+                 "name":"sump-water",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Hazard",
+                 "visible":true,
+                 "width":192,
+                 "x":1536,
+                 "y":643.2
+                }, 
+                {
+                 "height":64,
+                 "id":27,
+                 "name":"cavern-beacon",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"requires",
+                         "type":"object",
+                         "value":14
+                        }],
+                 "rotation":0,
+                 "type":"Exit",
+                 "visible":true,
+                 "width":51.2,
+                 "x":2758.4,
+                 "y":336
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }, 
         {
-          "id": 5,
-          "name": "upper-gallery",
-          "type": "Solid",
-          "x": 384,
-          "y": 300.8,
-          "width": 640,
-          "height": 19.2,
-          "rotation": 0,
-          "visible": true
-        },
+         "draworder":"topdown",
+         "id":5,
+         "name":"Entities",
+         "objects":[
+                {
+                 "height":0,
+                 "id":25,
+                 "name":"spawn-1",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"order",
+                         "type":"int",
+                         "value":0
+                        }],
+                 "rotation":0,
+                 "type":"Spawn",
+                 "visible":true,
+                 "width":0,
+                 "x":160,
+                 "y":518.4
+                }, 
+                {
+                 "height":0,
+                 "id":26,
+                 "name":"spawn-2",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"order",
+                         "type":"int",
+                         "value":1
+                        }],
+                 "rotation":0,
+                 "type":"Spawn",
+                 "visible":true,
+                 "width":0,
+                 "x":208,
+                 "y":518.4
+                }, 
+                {
+                 "height":30.72,
+                 "id":18,
+                 "name":"east-crate",
+                 "opacity":1,
+                 "rotation":0,
+                 "type":"Crate",
+                 "visible":true,
+                 "width":30.72,
+                 "x":1904.64,
+                 "y":512.64
+                }, 
+                {
+                 "height":0,
+                 "id":19,
+                 "name":"sump-ring",
+                 "opacity":1,
+                 "point":true,
+                 "properties":[
+                        {
+                         "name":"radius",
+                         "type":"float",
+                         "value":0.45
+                        }],
+                 "rotation":0,
+                 "type":"Anchor",
+                 "visible":true,
+                 "width":0,
+                 "x":1632,
+                 "y":396.8
+                }, 
+                {
+                 "height":28.8,
+                 "id":17,
+                 "name":"cavern-feather",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"durationTicks",
+                         "type":"int",
+                         "value":240
+                        }, 
+                        {
+                         "name":"kind",
+                         "type":"string",
+                         "value":"feather"
+                        }, 
+                        {
+                         "name":"respawnTicks",
+                         "type":"int",
+                         "value":180
+                        }],
+                 "rotation":0,
+                 "type":"Pickup",
+                 "visible":true,
+                 "width":28.8,
+                 "x":689.6,
+                 "y":356.8
+                }, 
+                {
+                 "height":24.96,
+                 "id":20,
+                 "name":"cavern-stalker",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"aggroRange",
+                         "type":"float",
+                         "value":13
+                        }, 
+                        {
+                         "name":"kind",
+                         "type":"string",
+                         "value":"climber"
+                        }, 
+                        {
+                         "name":"patrolRadius",
+                         "type":"float",
+                         "value":4.5
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"float",
+                         "value":3.3
+                        }],
+                 "rotation":0,
+                 "type":"Npc",
+                 "visible":true,
+                 "width":28.8,
+                 "x":753.6,
+                 "y":395.52
+                }, 
+                {
+                 "height":24.96,
+                 "id":21,
+                 "name":"sanctum-stalker",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"aggroRange",
+                         "type":"float",
+                         "value":10
+                        }, 
+                        {
+                         "name":"kind",
+                         "type":"string",
+                         "value":"climber"
+                        }, 
+                        {
+                         "name":"patrolRadius",
+                         "type":"float",
+                         "value":3.2
+                        }, 
+                        {
+                         "name":"speed",
+                         "type":"float",
+                         "value":3.2
+                        }],
+                 "rotation":0,
+                 "type":"Npc",
+                 "visible":true,
+                 "width":28.8,
+                 "x":2609.6,
+                 "y":373.12
+                }],
+         "opacity":1,
+         "type":"objectgroup",
+         "visible":true,
+         "x":0,
+         "y":0
+        }],
+ "nextlayerid":6,
+ "nextobjectid":28,
+ "orientation":"orthogonal",
+ "properties":[
         {
-          "id": 6,
-          "name": "cavern-gate-lintel",
-          "type": "Solid",
-          "x": 1276.8,
-          "y": 80,
-          "width": 38.4,
-          "height": 342.4,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"goalLocked",
+         "type":"string",
+         "value":"Stomp & place the stalker on the upper plate to race the gate, then weight the grotto plate"
+        }, 
         {
-          "id": 7,
-          "name": "sanctum-gate-lintel",
-          "type": "Solid",
-          "x": 2252.8,
-          "y": 80,
-          "width": 38.4,
-          "height": 342.4,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"goalOpen",
+         "type":"string",
+         "value":"Sanctum open \u00b7 Ride the chimney pad to the cavern beacon \u2192"
+        }, 
         {
-          "id": 8,
-          "name": "sanctum-ledge",
-          "type": "Solid",
-          "x": 2464,
-          "y": 400,
-          "width": 384,
-          "height": 19.2,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "name": "OneWay",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "name":"levelId",
+         "type":"string",
+         "value":"caverns"
+        }, 
         {
-          "id": 9,
-          "name": "shaft-step-1",
-          "type": "OneWay",
-          "x": 1052.8,
-          "y": 485.12,
-          "width": 134.4,
-          "height": 8.96,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"name",
+         "type":"string",
+         "value":"Tidal Caverns"
+        }, 
         {
-          "id": 10,
-          "name": "shaft-step-2",
-          "type": "OneWay",
-          "x": 1052.8,
-          "y": 363.52,
-          "width": 134.4,
-          "height": 8.96,
-          "rotation": 0,
-          "visible": true
-        },
+         "name":"pixelsPerMeter",
+         "type":"float",
+         "value":32
+        }, 
         {
-          "id": 11,
-          "name": "sump-bridge",
-          "type": "OneWay",
-          "x": 1528,
-          "y": 469.12,
-          "width": 208,
-          "height": 8.96,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 3,
-      "name": "Machinery",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "name":"skyGlow",
+         "type":"color",
+         "value":"#ff5b7e7f"
+        }, 
         {
-          "id": 12,
-          "name": "chimney-pad",
-          "type": "BouncePad",
-          "x": 2361.6,
-          "y": 537.28,
-          "width": 76.8,
-          "height": 7.04,
-          "rotation": 0,
-          "visible": true
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "name": "Triggers",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
+         "name":"skyHorizon",
+         "type":"color",
+         "value":"#ff284052"
+        }, 
         {
-          "id": 13,
-          "name": "echo-switch",
-          "type": "Switch",
-          "x": 771.2,
-          "y": 265.6,
-          "width": 57.6,
-          "height": 35.2,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "mode",
-              "type": "string",
-              "value": "pressure"
-            }
-          ]
-        },
-        {
-          "id": 14,
-          "name": "grotto-plate",
-          "type": "Switch",
-          "x": 2088,
-          "y": 508.8,
-          "width": 48,
-          "height": 35.2,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "mode",
-              "type": "string",
-              "value": "pressure"
-            }
-          ]
-        },
-        {
-          "id": 15,
-          "name": "cavern-gate",
-          "type": "Door",
-          "x": 1285.6,
-          "y": 422.4,
-          "width": 20.8,
-          "height": 121.6,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "opensWhen",
-              "type": "object",
-              "value": 13
-            }
-          ]
-        },
-        {
-          "id": 16,
-          "name": "sanctum-gate",
-          "type": "Door",
-          "x": 2261.6,
-          "y": 422.4,
-          "width": 20.8,
-          "height": 121.6,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "opensWhen",
-              "type": "object",
-              "value": 14
-            }
-          ]
-        },
-        {
-          "id": 22,
-          "name": "mid-cavern",
-          "type": "Checkpoint",
-          "x": 1408,
-          "y": 492.8,
-          "width": 32,
-          "height": 48,
-          "rotation": 0,
-          "visible": true
-        },
-        {
-          "id": 23,
-          "name": "east-grotto",
-          "type": "Checkpoint",
-          "x": 1808,
-          "y": 492.8,
-          "width": 32,
-          "height": 48,
-          "rotation": 0,
-          "visible": true
-        },
-        {
-          "id": 24,
-          "name": "sump-water",
-          "type": "Hazard",
-          "x": 1536,
-          "y": 643.2,
-          "width": 192,
-          "height": 44.8,
-          "rotation": 0,
-          "visible": true
-        },
-        {
-          "id": 27,
-          "name": "cavern-beacon",
-          "type": "Exit",
-          "x": 2758.4,
-          "y": 336,
-          "width": 51.2,
-          "height": 64,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "requires",
-              "type": "object",
-              "value": 14
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": 5,
-      "name": "Entities",
-      "type": "objectgroup",
-      "visible": true,
-      "opacity": 1,
-      "objects": [
-        {
-          "id": 25,
-          "name": "spawn-1",
-          "type": "Spawn",
-          "x": 160,
-          "y": 518.4,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "order",
-              "type": "int",
-              "value": 0
-            }
-          ]
-        },
-        {
-          "id": 26,
-          "name": "spawn-2",
-          "type": "Spawn",
-          "x": 208,
-          "y": 518.4,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "order",
-              "type": "int",
-              "value": 1
-            }
-          ]
-        },
-        {
-          "id": 18,
-          "name": "east-crate",
-          "type": "Crate",
-          "x": 1904.64,
-          "y": 512.64,
-          "width": 30.72,
-          "height": 30.72,
-          "rotation": 0,
-          "visible": true
-        },
-        {
-          "id": 19,
-          "name": "sump-ring",
-          "type": "Anchor",
-          "x": 1632,
-          "y": 396.8,
-          "width": 0,
-          "height": 0,
-          "rotation": 0,
-          "point": true,
-          "visible": true,
-          "properties": [
-            {
-              "name": "radius",
-              "type": "float",
-              "value": 0.45
-            }
-          ]
-        },
-        {
-          "id": 17,
-          "name": "cavern-feather",
-          "type": "Pickup",
-          "x": 689.6,
-          "y": 356.8,
-          "width": 28.8,
-          "height": 28.8,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "kind",
-              "type": "string",
-              "value": "feather"
-            },
-            {
-              "name": "durationTicks",
-              "type": "int",
-              "value": 240
-            },
-            {
-              "name": "respawnTicks",
-              "type": "int",
-              "value": 180
-            }
-          ]
-        },
-        {
-          "id": 20,
-          "name": "cavern-stalker",
-          "type": "Npc",
-          "x": 753.6,
-          "y": 395.52,
-          "width": 28.8,
-          "height": 24.96,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "kind",
-              "type": "string",
-              "value": "climber"
-            },
-            {
-              "name": "patrolRadius",
-              "type": "float",
-              "value": 4.5
-            },
-            {
-              "name": "aggroRange",
-              "type": "float",
-              "value": 13
-            },
-            {
-              "name": "speed",
-              "type": "float",
-              "value": 3.3
-            }
-          ]
-        },
-        {
-          "id": 21,
-          "name": "sanctum-stalker",
-          "type": "Npc",
-          "x": 2609.6,
-          "y": 373.12,
-          "width": 28.8,
-          "height": 24.96,
-          "rotation": 0,
-          "visible": true,
-          "properties": [
-            {
-              "name": "kind",
-              "type": "string",
-              "value": "climber"
-            },
-            {
-              "name": "patrolRadius",
-              "type": "float",
-              "value": 3.2
-            },
-            {
-              "name": "aggroRange",
-              "type": "float",
-              "value": 10
-            },
-            {
-              "name": "speed",
-              "type": "float",
-              "value": 3.2
-            }
-          ]
-        }
-      ]
-    }
-  ]
+         "name":"skyZenith",
+         "type":"color",
+         "value":"#ff161c2d"
+        }],
+ "renderorder":"right-down",
+ "tiledversion":"1.12.2",
+ "tileheight":32,
+ "tilesets":[],
+ "tilewidth":32,
+ "type":"map",
+ "version":"1.11",
+ "width":92
 }
