@@ -1,0 +1,624 @@
+import type { Vec2 } from '../../render/camera';
+import { isDoorOpen, type DoorSpec, type PlatformerLevel, type Rect } from './levelSchema';
+
+export type NavEdgeAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
+
+export type NavWaypoint = {
+  readonly x: number;
+  readonly y: number;
+  readonly action: NavEdgeAction;
+};
+
+export type NavNode = {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly surfaceId: string;
+  readonly oneWay: boolean;
+  readonly bouncePad: boolean;
+  readonly leftEdge: boolean;
+  readonly rightEdge: boolean;
+};
+
+export type NavEdge = {
+  readonly to: number;
+  readonly action: NavEdgeAction;
+  readonly cost: number;
+  readonly doorIds: readonly string[];
+};
+
+export type PlatformerNavGraph = {
+  readonly level: PlatformerLevel;
+  readonly nodes: readonly NavNode[];
+  readonly edges: ReadonlyArray<readonly NavEdge[]>;
+  readonly doorsById: ReadonlyMap<string, DoorSpec>;
+};
+
+export type NavSearchOptions = {
+  allowDoubleJump?: boolean;
+};
+
+const CAPSULE_HALF_W = 0.3;
+const CAPSULE_HALF_H = 0.69;
+const STAND_OFFSET = CAPSULE_HALF_H + 0.02;
+const GRAVITY = 27;
+const RUN_SPEED = 6.4;
+const JUMP_SPEED = 10.2;
+const AIR_JUMP_SPEED = 9.4;
+const PAD_JUMP_SPEED = 16.0;
+// Match discrete 30 Hz Euler integration peak (~1.76 m single, ~3.35 m double) with margin.
+const SINGLE_JUMP_MAX_RISE = 1.65;
+const DOUBLE_JUMP_MAX_RISE = 3.2;
+const PAD_MAX_RISE = (PAD_JUMP_SPEED * PAD_JUMP_SPEED) / (2 * GRAVITY) - 0.15; // ~4.59 m
+
+const graphCache = new WeakMap<PlatformerLevel, PlatformerNavGraph>();
+
+export function getPlatformerNavGraph(level: PlatformerLevel): PlatformerNavGraph {
+  const cached = graphCache.get(level);
+  if (cached) return cached;
+  const built = buildPlatformerNavGraph(level);
+  graphCache.set(level, built);
+  return built;
+}
+
+export function buildPlatformerNavGraph(level: PlatformerLevel): PlatformerNavGraph {
+  const nodes: NavNode[] = [];
+  const doorsById = new Map(level.doors.map(d => [d.id, d]));
+
+  type Span = {
+    surfaceId: string;
+    minX: number;
+    maxX: number;
+    topY: number;
+    oneWay: boolean;
+    bouncePad: boolean;
+    nodeIds: number[];
+  };
+  const spans: Span[] = [];
+
+  const addHorizontalSurface = (rect: Rect, oneWay: boolean, bouncePad: boolean) => {
+    const topY = rect.y - rect.height / 2;
+    const rawMin = rect.x - rect.width / 2;
+    const rawMax = rect.x + rect.width / 2;
+    const standY = topY - STAND_OFFSET;
+    // Skip ceiling/roof tops that sit outside the playable world bounds.
+    if (standY < -level.worldBounds.height / 2 + CAPSULE_HALF_H || standY > level.worldBounds.height / 2 - CAPSULE_HALF_H) {
+      return;
+    }
+    // Split span around any solid walls resting on or intersecting the standing corridor.
+    const freeIntervals = subtractSolidObstructions(rawMin, rawMax, standY, rect.id, level.solids);
+    for (const [minX, maxX] of freeIntervals) {
+      if (maxX - minX < 0.45) continue;
+      const xs = collectSampleXs(minX, maxX, standY, level, bouncePad);
+      const nodeIds: number[] = [];
+      for (let i = 0; i < xs.length; i++) {
+        const x = xs[i];
+        if (hitsAnySolid(x, standY, level.solids, rect.id) || inAnyHazard(x, standY, level.hazards)) continue;
+        const id = nodes.length;
+        nodes.push({
+          id,
+          x,
+          y: standY,
+          surfaceId: rect.id,
+          oneWay,
+          bouncePad,
+          leftEdge: i === 0 && minX <= rawMin + 0.15,
+          rightEdge: i === xs.length - 1 && maxX >= rawMax - 0.15,
+        });
+        nodeIds.push(id);
+      }
+      if (nodeIds.length) {
+        spans.push({ surfaceId: rect.id, minX, maxX, topY, oneWay, bouncePad, nodeIds });
+      }
+    }
+  };
+
+  for (const solid of level.solids) {
+    if ((solid.angle ?? 0) === 0) {
+      addHorizontalSurface(solid, false, false);
+    } else {
+      // Sample sloped ramps along their upper surface so A* can walk smoothly up ramps.
+      const angle = solid.angle ?? 0;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const steps = Math.max(2, Math.ceil(solid.width / 2.2));
+      const rampIds: number[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const localX = -solid.width / 2 + (solid.width * i) / steps;
+        const localY = -solid.height / 2;
+        const wx = solid.x + localX * cos - localY * sin;
+        const wy = solid.y + localX * sin + localY * cos - STAND_OFFSET;
+        if (hitsAnySolid(wx, wy, level.solids, solid.id) || inAnyHazard(wx, wy, level.hazards)) continue;
+        const id = nodes.length;
+        nodes.push({
+          id,
+          x: wx,
+          y: wy,
+          surfaceId: solid.id,
+          oneWay: false,
+          bouncePad: false,
+          leftEdge: i === 0,
+          rightEdge: i === steps,
+        });
+        rampIds.push(id);
+      }
+      if (rampIds.length) {
+        spans.push({
+          surfaceId: solid.id,
+          minX: Math.min(...rampIds.map(id => nodes[id].x)),
+          maxX: Math.max(...rampIds.map(id => nodes[id].x)),
+          topY: solid.y - solid.height / 2,
+          oneWay: false,
+          bouncePad: false,
+          nodeIds: rampIds,
+        });
+      }
+    }
+  }
+  for (const ledge of level.oneWay) addHorizontalSurface(ledge, true, false);
+  for (const pad of level.bouncePads) addHorizontalSurface(pad, false, true);
+
+  const edges: NavEdge[][] = nodes.map(() => []);
+  const addEdge = (from: number, to: number, action: NavEdgeAction, cost: number, doorIds: readonly string[]) => {
+    if (from === to) return;
+    const list = edges[from];
+    const existing = list.findIndex(e => e.to === to);
+    if (existing >= 0) {
+      if (cost < list[existing].cost) list[existing] = { to, action, cost, doorIds };
+      return;
+    }
+    list.push({ to, action, cost, doorIds });
+  };
+
+  // 1. Walk edges along each span.
+  for (const span of spans) {
+    for (let i = 0; i + 1 < span.nodeIds.length; i++) {
+      const a = nodes[span.nodeIds[i]];
+      const b = nodes[span.nodeIds[i + 1]];
+      if (!segmentClearOfSolids(a, b, level.solids, span.surfaceId)) continue;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const doorIds = crossedDoors(a, b, level.doors);
+      addEdge(a.id, b.id, 'walk', dist, doorIds);
+      addEdge(b.id, a.id, 'walk', dist, doorIds);
+    }
+  }
+
+  const spanByNode = new Map<number, Span>();
+  for (const span of spans) {
+    for (const id of span.nodeIds) spanByNode.set(id, span);
+  }
+
+  // 2. Cross-surface links: flush walk/ramp connections, drops, one-way drops, jumps, double-jumps, bounce pads.
+  for (const a of nodes) {
+    const spanA = spanByNode.get(a.id);
+    for (const b of nodes) {
+      if (a.id === b.id || a.surfaceId === b.surfaceId) continue;
+      const dx = b.x - a.x;
+      const absDx = Math.abs(dx);
+      const dy = b.y - a.y; // positive = b is lower, negative = b is higher
+
+      // 2a. Seamless walk / step-up / ramp / bounce-pad handoff across adjacent surfaces.
+      const maxWalkHandoff = a.bouncePad || b.bouncePad ? 2.25 : 1.8;
+      if (absDx <= maxWalkHandoff && Math.abs(dy) <= 0.45 && segmentClearOfSolids(a, b, level.solids)) {
+        const doorIds = crossedDoors(a, b, level.doors);
+        addEdge(a.id, b.id, 'walk', Math.hypot(dx, dy) + 0.1, doorIds);
+        continue;
+      }
+
+      // 2b. One-way drop straight through a one-way ledge onto the next lower platform.
+      if (
+        a.oneWay
+        && dy > 0.4
+        && dy <= 9.0
+        && absDx <= 1.8
+        && fallCorridorClear(a, b, level.solids, level.hazards)
+        && !interveningOneWayInFall(a, b, level.oneWay, a.surfaceId, b.surfaceId)
+      ) {
+        const doorIds = crossedDoors(a, b, level.doors);
+        addEdge(a.id, b.id, 'oneWayDrop', Math.hypot(dx, dy) + 0.5, doorIds);
+        continue;
+      }
+
+      // 2c. Edge drop off a platform onto a lower platform.
+      const steppingOffLeft = a.leftEdge && dx < -0.2;
+      const steppingOffRight = a.rightEdge && dx > 0.2;
+      if ((steppingOffLeft || steppingOffRight) && dy > 0.35 && dy <= 10.0 && absDx <= 4.0) {
+        const arcPoints = sampleDropArc(a, b);
+        if (arcClearOfSolids(arcPoints, level.solids, level.hazards) && !arcBlockedByOneWayDescent(arcPoints, a.y, level.oneWay, b.surfaceId)) {
+          const doorIds = arcCrossedDoors(arcPoints, level.doors);
+          addEdge(a.id, b.id, 'drop', Math.hypot(dx, dy) + 0.6, doorIds);
+          continue;
+        }
+      }
+
+      // 2d. Bounce-pad launch to elevated platforms.
+      if (a.bouncePad && dy < -0.5 && -dy <= PAD_MAX_RISE && absDx <= 6.5) {
+        const peakY = Math.min(a.y, b.y) - 0.55;
+        const arcPoints = sampleJumpArc(a, b, peakY);
+        if (arcClearOfSolids(arcPoints, level.solids, level.hazards)) {
+          const doorIds = arcCrossedDoors(arcPoints, level.doors);
+          addEdge(a.id, b.id, 'bouncePad', Math.hypot(dx, dy) + 0.8, doorIds);
+          continue;
+        }
+      }
+
+      // Never generate a downward jump/doubleJump landing underneath the starting platform's own footprint
+      // (a jump from on top of a solid or one-way ledge lands back on it; use oneWayDrop or edge drop instead).
+      const blockedByOwnFloor = dy > 0.35 && spanA !== undefined
+        && b.x >= spanA.minX - CAPSULE_HALF_W && b.x <= spanA.maxX + CAPSULE_HALF_W;
+      if (blockedByOwnFloor) continue;
+
+      // 2e. Single jump (validated by ballistic reach + ceiling-clearance arc sampling!).
+      const rise = -dy;
+      if (rise <= SINGLE_JUMP_MAX_RISE && absDx <= maxHorizontalReach(JUMP_SPEED, dy)) {
+        const peakY = Math.min(a.y, b.y) - Math.max(0.45, Math.min(1.0, (SINGLE_JUMP_MAX_RISE - Math.max(0, rise)) * 0.45 + 0.35));
+        const arcPoints = sampleJumpArc(a, b, peakY);
+        if (arcClearOfSolids(arcPoints, level.solids, level.hazards) && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId)) {
+          const doorIds = arcCrossedDoors(arcPoints, level.doors);
+          addEdge(a.id, b.id, 'jump', Math.hypot(dx, dy) + 1.15, doorIds);
+          continue;
+        }
+      }
+
+      // 2f. Double jump (higher cost so A* prefers walking/single-jumping whenever possible).
+      if (rise <= DOUBLE_JUMP_MAX_RISE && absDx <= maxHorizontalReach(JUMP_SPEED + AIR_JUMP_SPEED * 0.72, dy)) {
+        const peakY = Math.min(a.y, b.y) - 0.48;
+        const arcPoints = sampleJumpArc(a, b, peakY);
+        if (arcClearOfSolids(arcPoints, level.solids, level.hazards) && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId)) {
+          const doorIds = arcCrossedDoors(arcPoints, level.doors);
+          addEdge(a.id, b.id, 'doubleJump', Math.hypot(dx, dy) + 2.4, doorIds);
+        }
+      }
+    }
+  }
+
+  return { level, nodes, edges, doorsById };
+}
+
+/**
+ * Deterministic A* search over the platformer Link-Graph with live dynamic door gating.
+ * Returns an ordered list of waypoints (excluding the starting node) or `undefined` if unreachable.
+ */
+export function findNavPath(
+  graph: PlatformerNavGraph,
+  from: Vec2,
+  to: Vec2,
+  switches: Readonly<Record<string, number>>,
+  tick: number,
+  options: NavSearchOptions = {},
+): NavWaypoint[] | undefined {
+  if (!graph.nodes.length) return undefined;
+  const startId = nearestNodeId(graph.nodes, from, true);
+  const goalId = nearestNodeId(graph.nodes, to, false);
+  if (startId === undefined || goalId === undefined) return undefined;
+
+  if (startId === goalId) {
+    return [{ x: to.x, y: to.y, action: 'walk' }];
+  }
+
+  const allowDoubleJump = options.allowDoubleJump ?? true;
+  const n = graph.nodes.length;
+  const gScore = new Float64Array(n).fill(Infinity);
+  const fScore = new Float64Array(n).fill(Infinity);
+  const cameFrom = new Int32Array(n).fill(-1);
+  const viaAction: (NavEdgeAction | undefined)[] = new Array(n);
+  const closed = new Uint8Array(n);
+  const open: number[] = [startId];
+
+  const goal = graph.nodes[goalId];
+  gScore[startId] = 0;
+  fScore[startId] = Math.hypot(goal.x - graph.nodes[startId].x, goal.y - graph.nodes[startId].y);
+
+  while (open.length > 0) {
+    // Deterministic lowest-f tie-broken by lowest node id.
+    let bestPos = 0;
+    for (let i = 1; i < open.length; i++) {
+      const a = open[i];
+      const b = open[bestPos];
+      if (fScore[a] < fScore[b] || (fScore[a] === fScore[b] && a < b)) {
+        bestPos = i;
+      }
+    }
+    const current = open[bestPos];
+    open[bestPos] = open[open.length - 1];
+    open.pop();
+
+    if (current === goalId) {
+      const path: NavWaypoint[] = [];
+      let cursor = goalId;
+      while (cursor !== startId && cursor >= 0) {
+        const node = graph.nodes[cursor];
+        path.push({ x: node.x, y: node.y, action: viaAction[cursor] ?? 'walk' });
+        cursor = cameFrom[cursor];
+      }
+      path.reverse();
+      // Append exact destination point on the same floor span so tap-to-move lands cleanly where tapped.
+      const last = path[path.length - 1];
+      if (!last || Math.hypot(to.x - last.x, to.y - last.y) > 0.25) {
+        const onSameElevation = Math.abs(to.y - goal.y) <= 1.25 && Math.abs(to.x - goal.x) <= 2.4;
+        if (onSameElevation && segmentClearOfSolids(goal, { x: to.x, y: goal.y }, graph.level.solids)) {
+          path.push({ x: to.x, y: goal.y, action: 'walk' });
+        }
+      }
+      return path;
+    }
+
+    if (closed[current]) continue;
+    closed[current] = 1;
+
+    for (const edge of graph.edges[current]) {
+      if (closed[edge.to]) continue;
+      if (!allowDoubleJump && edge.action === 'doubleJump') continue;
+      if (!edgeDoorsOpen(edge.doorIds, graph, switches, tick)) continue;
+
+      const tentativeG = gScore[current] + edge.cost;
+      if (tentativeG < gScore[edge.to]) {
+        cameFrom[edge.to] = current;
+        viaAction[edge.to] = edge.action;
+        gScore[edge.to] = tentativeG;
+        const nextNode = graph.nodes[edge.to];
+        fScore[edge.to] = tentativeG + Math.hypot(goal.x - nextNode.x, goal.y - nextNode.y);
+        if (!open.includes(edge.to)) open.push(edge.to);
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function edgeDoorsOpen(
+  doorIds: readonly string[],
+  graph: PlatformerNavGraph,
+  switches: Readonly<Record<string, number>>,
+  tick: number,
+): boolean {
+  for (const id of doorIds) {
+    const door = graph.doorsById.get(id);
+    if (door && !isDoorOpen(door, graph.level, switches, tick)) return false;
+  }
+  return true;
+}
+
+function nearestNodeId(nodes: readonly NavNode[], pt: Vec2, preferSameElevation: boolean): number | undefined {
+  let bestId: number | undefined;
+  let bestScore = Infinity;
+  for (const node of nodes) {
+    const dx = node.x - pt.x;
+    const dy = node.y - pt.y;
+    // Penalize vertical mismatch slightly stronger so taps/positions snap to their own floor tier.
+    const score = Math.hypot(dx, dy * (preferSameElevation ? 1.85 : 1.5));
+    if (score < bestScore) {
+      bestScore = score;
+      bestId = node.id;
+    }
+  }
+  return bestScore <= 6.5 ? bestId : undefined;
+}
+
+function maxHorizontalReach(jumpVy: number, dy: number): number {
+  const disc = jumpVy * jumpVy + 2 * GRAVITY * Math.max(-1.85, dy);
+  if (disc <= 0) return 0;
+  const flightTime = (jumpVy + Math.sqrt(disc)) / GRAVITY;
+  return Math.min(6.8, RUN_SPEED * flightTime * 0.82);
+}
+
+function subtractSolidObstructions(
+  minX: number,
+  maxX: number,
+  standY: number,
+  selfId: string,
+  solids: readonly Rect[],
+): [number, number][] {
+  let intervals: [number, number][] = [[minX, maxX]];
+  for (const solid of solids) {
+    if (solid.id === selfId || (solid.angle ?? 0) !== 0) continue;
+    const sTop = solid.y - solid.height / 2;
+    const sBot = solid.y + solid.height / 2;
+    // Only carve out if solid overlaps the standing capsule's vertical corridor.
+    if (standY + CAPSULE_HALF_H - 0.1 <= sTop || standY - CAPSULE_HALF_H + 0.1 >= sBot) continue;
+    const cutL = solid.x - solid.width / 2 - CAPSULE_HALF_W - 0.05;
+    const cutR = solid.x + solid.width / 2 + CAPSULE_HALF_W + 0.05;
+    const next: [number, number][] = [];
+    for (const [l, r] of intervals) {
+      if (cutR <= l || cutL >= r) {
+        next.push([l, r]);
+      } else {
+        if (cutL > l + 0.35) next.push([l, cutL]);
+        if (cutR < r - 0.35) next.push([cutR, r]);
+      }
+    }
+    intervals = next;
+  }
+  return intervals;
+}
+
+function collectSampleXs(
+  minX: number,
+  maxX: number,
+  standY: number,
+  level: PlatformerLevel,
+  bouncePad: boolean,
+): number[] {
+  const inset = Math.min(0.45, (maxX - minX) * 0.25);
+  const left = minX + inset;
+  const right = maxX - inset;
+  if (bouncePad || right - left < 0.7) {
+    return [(minX + maxX) / 2];
+  }
+  const raw: number[] = [left, right];
+  // Add points of interest near switches, doors, and exits on this elevation.
+  const poiXs = [
+    ...level.switches.filter(s => Math.abs(s.y - standY) < 1.6).map(s => s.x),
+    ...level.doors.filter(d => Math.abs(d.y - standY) < 2.6).flatMap(d => [d.x - 0.9, d.x + 0.9]),
+    ...(Math.abs(level.exit.y - standY) < 1.6 ? [level.exit.x] : []),
+  ];
+  for (const x of poiXs) {
+    if (x > left + 0.25 && x < right - 0.25) raw.push(x);
+  }
+  raw.sort((a, b) => a - b);
+  const deduped: number[] = [];
+  for (const x of raw) {
+    if (!deduped.length || x - deduped[deduped.length - 1] >= 0.75) deduped.push(x);
+  }
+  // Subdivide long spans into ~2.5 m steps for clean jump takeoffs & landings.
+  const finalXs: number[] = [];
+  for (let i = 0; i < deduped.length; i++) {
+    finalXs.push(deduped[i]);
+    if (i + 1 < deduped.length) {
+      const gap = deduped[i + 1] - deduped[i];
+      if (gap > 2.8) {
+        const count = Math.ceil(gap / 2.5);
+        for (let k = 1; k < count; k++) {
+          finalXs.push(deduped[i] + (gap * k) / count);
+        }
+      }
+    }
+  }
+  return finalXs;
+}
+
+function hitsAnySolid(x: number, y: number, solids: readonly Rect[], ignoreId?: string): boolean {
+  for (const s of solids) {
+    if (s.id === ignoreId || (s.angle ?? 0) !== 0) continue;
+    if (Math.abs(x - s.x) < s.width / 2 + CAPSULE_HALF_W - 0.04
+      && Math.abs(y - s.y) < s.height / 2 + CAPSULE_HALF_H - 0.08) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inAnyHazard(x: number, y: number, hazards: readonly Rect[]): boolean {
+  for (const h of hazards) {
+    if (Math.abs(x - h.x) < h.width / 2 + CAPSULE_HALF_W && Math.abs(y - h.y) < h.height / 2 + CAPSULE_HALF_H) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function segmentClearOfSolids(a: Vec2, b: Vec2, solids: readonly Rect[], ignoreId?: string): boolean {
+  const steps = Math.max(3, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.55));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (hitsAnySolid(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, solids, ignoreId)) return false;
+  }
+  return true;
+}
+
+function fallCorridorClear(a: Vec2, b: Vec2, solids: readonly Rect[], hazards: readonly Rect[]): boolean {
+  const steps = Math.max(4, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.55));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = a.x + (b.x - a.x) * t;
+    const y = a.y + (b.y - a.y) * t;
+    if (hitsAnySolid(x, y, solids) || inAnyHazard(x, y, hazards)) return false;
+  }
+  return true;
+}
+
+function sampleDropArc(a: Vec2, b: Vec2): Vec2[] {
+  const pts: Vec2[] = [];
+  const samples = 6;
+  for (let i = 1; i < samples; i++) {
+    const t = i / samples;
+    pts.push({
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * (t * t),
+    });
+  }
+  return pts;
+}
+
+function sampleJumpArc(a: Vec2, b: Vec2, peakY: number): Vec2[] {
+  // Smooth quadratic Bezier with control point elevated so curve apex hits peakY.
+  const ctrlX = (a.x + b.x) / 2;
+  const ctrlY = 2 * peakY - 0.5 * (a.y + b.y);
+  const pts: Vec2[] = [];
+  const samples = 7;
+  for (let i = 1; i < samples; i++) {
+    const t = i / samples;
+    const inv = 1 - t;
+    pts.push({
+      x: inv * inv * a.x + 2 * inv * t * ctrlX + t * t * b.x,
+      y: inv * inv * a.y + 2 * inv * t * ctrlY + t * t * b.y,
+    });
+  }
+  return pts;
+}
+
+function arcClearOfSolids(pts: readonly Vec2[], solids: readonly Rect[], hazards: readonly Rect[]): boolean {
+  for (const pt of pts) {
+    if (hitsAnySolid(pt.x, pt.y, solids) || inAnyHazard(pt.x, pt.y, hazards)) return false;
+  }
+  return true;
+}
+
+function interveningOneWayInFall(
+  a: Vec2,
+  b: Vec2,
+  oneWay: readonly Rect[],
+  startSurfaceId: string,
+  endSurfaceId: string,
+): boolean {
+  for (const ledge of oneWay) {
+    if (ledge.id === startSurfaceId || ledge.id === endSurfaceId) continue;
+    const topY = ledge.y - ledge.height / 2;
+    const standY = topY - STAND_OFFSET;
+    if (standY <= a.y + 0.35 || standY >= b.y - 0.35) continue;
+    const t = (standY - a.y) / Math.max(0.001, b.y - a.y);
+    const xAtLedge = a.x + (b.x - a.x) * t;
+    if (Math.abs(xAtLedge - ledge.x) <= ledge.width / 2 + CAPSULE_HALF_W * 0.6) return true;
+  }
+  return false;
+}
+
+function arcBlockedByOneWayDescent(
+  pts: readonly Vec2[],
+  peakY: number,
+  oneWay: readonly Rect[],
+  endSurfaceId: string,
+): boolean {
+  // Only downward-moving samples after the arc apex can get caught on an intervening one-way ledge.
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    if (cur.y <= prev.y || cur.y <= peakY + 0.15) continue;
+    const prevFeet = prev.y + CAPSULE_HALF_H;
+    const curFeet = cur.y + CAPSULE_HALF_H;
+    for (const ledge of oneWay) {
+      if (ledge.id === endSurfaceId) continue;
+      const topY = ledge.y - ledge.height / 2;
+      if (prevFeet <= topY + 0.15 && curFeet >= topY - 0.05) {
+        if (Math.abs(cur.x - ledge.x) <= ledge.width / 2 + CAPSULE_HALF_W * 0.5) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function crossedDoors(a: Vec2, b: Vec2, doors: readonly DoorSpec[]): string[] {
+  if (!doors.length) return [];
+  const pts: Vec2[] = [];
+  const steps = Math.max(3, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.45));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    pts.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  }
+  return arcCrossedDoors(pts, doors);
+}
+
+function arcCrossedDoors(pts: readonly Vec2[], doors: readonly DoorSpec[]): string[] {
+  if (!doors.length) return [];
+  const ids: string[] = [];
+  for (const door of doors) {
+    for (const pt of pts) {
+      if (Math.abs(pt.x - door.x) <= door.width / 2 + CAPSULE_HALF_W + 0.05
+        && Math.abs(pt.y - door.y) <= door.height / 2 + CAPSULE_HALF_H - 0.05) {
+        ids.push(door.id);
+        break;
+      }
+    }
+  }
+  return ids;
+}

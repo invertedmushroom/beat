@@ -1,41 +1,79 @@
 import type { PlayerInput, PlayerMovementMode, PlayerSnapshot } from '../engine/protocol';
+import type { GameNavWaypoint } from '../games/types';
 import type { Vec2 } from '../render/camera';
 
 export type TapMoveState = {
   target?: Vec2;
+  /** Optional A*-planned waypoints supplied by the active GameClientModule. */
+  waypoints: readonly GameNavWaypoint[];
+  waypointIndex: number;
+  waypointTicks: number;
+  waypointJumpAttempts: number;
   /** True only when the tap started directly overhead (explicit vertical hop intent). */
   directJumpIntent: boolean;
+  /** True when the active game provides a nav graph that reported the tap as unreachable. */
+  unreachableHint: boolean;
   stuckTicks: number;
+  noProgressTicks: number;
+  bestDistToGoal: number;
+  obstacleJumpsUsed: number;
   ticksSinceJump: number;
   ticksSinceGrounded: number;
   jumpedSinceGround: boolean;
   totalTicks: number;
+  lastRespawnTick?: number;
+  lastPlayerPos?: Vec2;
 };
 
 export function createTapMoveState(): TapMoveState {
   return {
     target: undefined,
+    waypoints: [],
+    waypointIndex: 0,
+    waypointTicks: 0,
+    waypointJumpAttempts: 0,
     directJumpIntent: false,
+    unreachableHint: false,
     stuckTicks: 0,
+    noProgressTicks: 0,
+    bestDistToGoal: Infinity,
+    obstacleJumpsUsed: 0,
     ticksSinceJump: 99,
     ticksSinceGrounded: 99,
     jumpedSinceGround: false,
     totalTicks: 0,
+    lastRespawnTick: undefined,
+    lastPlayerPos: undefined,
   };
 }
 
 export function setTapMoveTarget(
   state: TapMoveState,
   target: Vec2 | undefined,
-  player?: Pick<PlayerSnapshot, 'x' | 'y'>,
+  player?: Pick<PlayerSnapshot, 'x' | 'y'> & { respawnTick?: number },
+  waypoints?: readonly GameNavWaypoint[],
+  options?: { unreachableHint?: boolean },
 ): void {
   state.target = target ? { x: target.x, y: target.y } : undefined;
   state.directJumpIntent = Boolean(
     target && player && Math.abs(target.x - player.x) <= 1.2 && target.y < player.y - 0.85,
   );
+  // Explicit overhead vertical tap uses direct hop instead of snapping to a horizontal floor node.
+  state.waypoints = !state.directJumpIntent && waypoints && waypoints.length > 0 ? waypoints : [];
+  state.waypointIndex = 0;
+  state.waypointTicks = 0;
+  state.waypointJumpAttempts = 0;
+  state.unreachableHint = Boolean(target && options?.unreachableHint && state.waypoints.length === 0);
   state.stuckTicks = 0;
+  state.noProgressTicks = 0;
+  state.bestDistToGoal = Infinity;
+  state.obstacleJumpsUsed = 0;
   state.ticksSinceJump = 99;
   state.totalTicks = 0;
+  if (player) {
+    state.lastPlayerPos = { x: player.x, y: player.y };
+    if (player.respawnTick !== undefined) state.lastRespawnTick = player.respawnTick;
+  }
 }
 
 export type TapMoveContext = {
@@ -47,38 +85,55 @@ export type TapMoveContext = {
 /**
  * Pure, stateful tap-to-move input override supporting twinStick, tank, and hardened
  * platformer traversal:
- * - Distinguishes floor-walk destinations (including head-height taps) from climb targets
- *   so arriving at a floor spot never triggers a stray hop.
- * - Uses grounded animation/velocity state and post-apex checks so single jumps that
- *   already reach a wall/ledge never waste a double jump, while tall ledges still get an
- *   apex-timed double jump.
- * - Only triggers gap/coyote jumps when walking off a ledge, never when falling from an
- *   intentional jump after re-tapping a distant floor spot.
+ * - When the active game provides an A* Link-Graph route (`waypoints`), follows exact
+ *   walk / drop / oneWayDrop / jump / doubleJump / bouncePad actions across multi-tier caves.
+ * - Falls back cleanly to local physics-aware heuristics when no graph route is provided.
  */
 export function applyTapMove(
   state: TapMoveState,
   input: PlayerInput,
-  player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy' | 'facingDx' | 'facingDy' | 'anim'> | undefined,
+  player: (Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy' | 'facingDx' | 'facingDy' | 'anim'> & { respawnTick?: number }) | undefined,
   ctx: TapMoveContext,
 ): PlayerInput {
   if (!state.target) {
     state.stuckTicks = 0;
     state.totalTicks = 0;
-    if (player) trackGroundState(state, player);
+    if (player) {
+      trackGroundState(state, player);
+      state.lastPlayerPos = { x: player.x, y: player.y };
+      if (player.respawnTick !== undefined) state.lastRespawnTick = player.respawnTick;
+    }
     return input;
   }
   // Any explicit manual movement cancels the tap destination immediately.
   if (Math.abs(input.moveX) > 0.1 || (ctx.movementMode !== 'platform' && Math.abs(input.moveY) > 0.1)) {
-    setTapMoveTarget(state, undefined);
+    setTapMoveTarget(state, undefined, player);
     return input;
   }
   if (!player) {
     return input;
   }
 
+  // Cancel active tap route immediately across stage transitions, teleports, or hazard respawns.
+  const respawned = player.respawnTick !== undefined
+    && state.lastRespawnTick !== undefined
+    && player.respawnTick !== state.lastRespawnTick;
+  const teleported = state.lastPlayerPos !== undefined
+    && Math.hypot(player.x - state.lastPlayerPos.x, player.y - state.lastPlayerPos.y) > 4.5;
+  state.lastPlayerPos = { x: player.x, y: player.y };
+  if (player.respawnTick !== undefined) state.lastRespawnTick = player.respawnTick;
+  if (respawned || teleported) {
+    setTapMoveTarget(state, undefined, player);
+    return { ...input, moveX: 0, moveY: 0 };
+  }
+
   state.ticksSinceJump += 1;
   state.totalTicks += 1;
   const grounded = trackGroundState(state, player);
+
+  if (ctx.movementMode === 'platform' && state.waypoints.length > 0) {
+    return followPlannedPlatformWaypoints(state, input, player, grounded);
+  }
 
   const dx = state.target.x - player.x;
   const dy = state.target.y - player.y;
@@ -112,11 +167,18 @@ export function applyTapMove(
       }
     }
 
-    // 2. Track horizontal obstruction / stuck timeout so unreachable points cancel cleanly.
+    // 2. Track horizontal obstruction / progress so unreachable points cancel cleanly without jump loops.
     const stuckThisTick = Math.abs(player.vx) < 0.2 && Math.abs(dx) > HORIZ_ARRIVAL;
     state.stuckTicks = stuckThisTick ? state.stuckTicks + 1 : 0;
-    if (state.stuckTicks >= 26 || state.totalTicks >= 180) {
-      setTapMoveTarget(state, undefined);
+    const goalDist = Math.abs(dx);
+    if (goalDist < state.bestDistToGoal - 0.3) {
+      state.bestDistToGoal = goalDist;
+      state.noProgressTicks = 0;
+    } else {
+      state.noProgressTicks += 1;
+    }
+    if (state.stuckTicks >= 26 || state.noProgressTicks >= 45 || state.totalTicks >= 180) {
+      setTapMoveTarget(state, undefined, player);
       return { ...input, moveX: 0, moveY: 0 };
     }
 
@@ -128,21 +190,19 @@ export function applyTapMove(
     }
 
     // 4. Principled rising-edge jump pulses (Slot 0):
-    //    - Grounded climb: target is genuinely above head height within jump-arc runway.
-    //    - Apex-timed double jump: only after passing apex (descending) if still well below target.
-    //    - Walk-off gap jump: stepped off a ledge (grounded recently without jumping) toward a non-lower target.
-    //    - Obstacle / wall-climb jump: obstructed horizontally for several ticks (grounded or wall-sliding).
     const wantsGroundedClimb =
-      grounded && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.8 && state.ticksSinceJump >= 7;
+      !state.unreachableHint && grounded && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.8 && state.ticksSinceJump >= 7;
     const wantsDoubleJump =
-      descending && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.5 && state.ticksSinceJump >= 10;
+      !state.unreachableHint && descending && dy < ELEVATED_THRESHOLD && Math.abs(dx) <= 3.5 && state.ticksSinceJump >= 10;
     const walkedOffLedge = !grounded && !state.jumpedSinceGround && state.ticksSinceGrounded <= 5;
     const wantsGapJump =
-      walkedOffLedge && player.vy > 0.9 && dy < 0.7 && Math.abs(dx) > 1.1 && state.ticksSinceJump >= 8;
+      !state.unreachableHint && walkedOffLedge && player.vy > 0.9 && dy < 0.7 && Math.abs(dx) > 1.1 && state.ticksSinceJump >= 8;
+    // Allow at most one exploratory step-hop when no nav graph exists; never hop repeatedly against closed gates.
     const wantsObstacleJump =
-      state.stuckTicks >= 5 && (grounded || descending) && state.ticksSinceJump >= 10;
+      !state.unreachableHint && state.obstacleJumpsUsed < 1 && state.stuckTicks >= 5 && grounded && state.ticksSinceJump >= 10;
 
     if (wantsGroundedClimb || wantsDoubleJump || wantsGapJump || wantsObstacleJump) {
+      if (wantsObstacleJump) state.obstacleJumpsUsed += 1;
       state.ticksSinceJump = 0;
       state.jumpedSinceGround = true;
       return queueJumpPulse(input, moveX);
@@ -174,6 +234,108 @@ export function applyTapMove(
   }
 
   return { ...input, moveX: dx / dist, moveY: dy / dist };
+}
+
+function followPlannedPlatformWaypoints(
+  state: TapMoveState,
+  input: PlayerInput,
+  player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy'>,
+  grounded: boolean,
+): PlayerInput {
+  // Advance past any already-reached waypoints.
+  while (state.waypointIndex < state.waypoints.length) {
+    const wp = state.waypoints[state.waypointIndex];
+    const isFinal = state.waypointIndex === state.waypoints.length - 1;
+    const tolX = isFinal ? 0.45 : 0.65;
+    const tolY = wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05;
+    if (Math.abs(wp.x - player.x) <= tolX && Math.abs(wp.y - player.y) <= tolY) {
+      state.waypointIndex += 1;
+      state.waypointTicks = 0;
+      state.waypointJumpAttempts = 0;
+      state.stuckTicks = 0;
+      state.noProgressTicks = 0;
+      state.bestDistToGoal = Infinity;
+    } else {
+      break;
+    }
+  }
+
+  if (state.waypointIndex >= state.waypoints.length) {
+    setTapMoveTarget(state, undefined);
+    return { ...input, moveX: 0, moveY: 0 };
+  }
+
+  state.waypointTicks += 1;
+  const wp = state.waypoints[state.waypointIndex];
+  const dx = wp.x - player.x;
+  const dy = wp.y - player.y;
+  const distToWp = Math.hypot(dx, dy);
+  const moveX = Math.abs(dx) > 0.25 ? Math.sign(dx) : 0;
+
+  if (distToWp < state.bestDistToGoal - 0.35) {
+    state.bestDistToGoal = distToWp;
+    state.noProgressTicks = 0;
+  } else {
+    state.noProgressTicks += 1;
+  }
+
+  const stuckThisTick = Math.abs(player.vx) < 0.18 && Math.abs(dx) > 0.35 && grounded;
+  state.stuckTicks = stuckThisTick ? state.stuckTicks + 1 : 0;
+  if (state.stuckTicks >= 24 || state.noProgressTicks >= 42 || state.waypointTicks >= 110 || state.totalTicks >= 360) {
+    setTapMoveTarget(state, undefined);
+    return { ...input, moveX: 0, moveY: 0 };
+  }
+
+  if (wp.action === 'oneWayDrop') {
+    if (grounded && dy > 0.35) {
+      return { ...input, moveX, moveY: 1 };
+    }
+    return { ...input, moveX, moveY: 0 };
+  }
+
+  if (wp.action === 'drop' || wp.action === 'walk' || wp.action === 'bouncePad') {
+    // Allow at most one step-hop on a walk edge if physically blocked on a small lip.
+    if (wp.action === 'walk' && state.waypointJumpAttempts < 1 && state.stuckTicks >= 6 && state.ticksSinceJump >= 10) {
+      state.waypointJumpAttempts += 1;
+      state.ticksSinceJump = 0;
+      state.jumpedSinceGround = true;
+      return queueJumpPulse(input, moveX);
+    }
+    return { ...input, moveX, moveY: 0 };
+  }
+
+  const descending = !grounded && player.vy >= 0.35;
+  if (wp.action === 'jump') {
+    if (grounded && state.ticksSinceJump >= 7) {
+      if (state.waypointJumpAttempts >= 2) {
+        setTapMoveTarget(state, undefined);
+        return { ...input, moveX: 0, moveY: 0 };
+      }
+      state.waypointJumpAttempts += 1;
+      state.ticksSinceJump = 0;
+      state.jumpedSinceGround = true;
+      return queueJumpPulse(input, moveX);
+    }
+    return { ...input, moveX, moveY: 0 };
+  }
+
+  // wp.action === 'doubleJump': takeoff jump on ground, then optimal apex-timed second jump.
+  if (grounded && state.ticksSinceJump >= 7) {
+    if (state.waypointJumpAttempts >= 2) {
+      setTapMoveTarget(state, undefined);
+      return { ...input, moveX: 0, moveY: 0 };
+    }
+    state.waypointJumpAttempts += 1;
+    state.ticksSinceJump = 0;
+    state.jumpedSinceGround = true;
+    return queueJumpPulse(input, moveX);
+  }
+  if (descending && dy < -0.55 && state.ticksSinceJump >= 9) {
+    state.ticksSinceJump = 0;
+    state.jumpedSinceGround = true;
+    return queueJumpPulse(input, moveX);
+  }
+  return { ...input, moveX, moveY: 0 };
 }
 
 function trackGroundState(

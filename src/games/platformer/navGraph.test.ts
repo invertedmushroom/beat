@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest';
+import { levelById, startingLevels } from './levels';
+import { caverns } from './levels/caverns';
+import { vault } from './levels/vault';
+import { validatePlatformerLevel } from './levelSchema';
+import { buildPlatformerNavGraph, findNavPath, getPlatformerNavGraph } from './navGraph';
+
+describe('platformer Link-Graph A*', () => {
+  it('routes around low-ceiling overhangs via the vertical shaft in Tidal Caverns', () => {
+    const graph = getPlatformerNavGraph(caverns);
+    // Start directly underneath low-ceiling (-24, width 18 -> [-33, -15], y = 3.0) and target echo-switch on upper-gallery (-30, -2.55).
+    const path = findNavPath(graph, { x: -30, y: 5.29 }, { x: -30, y: -2.31 }, {}, 0);
+    expect(path).toBeDefined();
+    expect(path!.length).toBeGreaterThanOrEqual(4);
+    // Must travel east into the shaft opening (x > -15) before climbing above low-ceiling (y < 2.2).
+    const firstHighIdx = path!.findIndex(w => w.y < 2.2);
+    expect(firstHighIdx).toBeGreaterThan(0);
+    const maxShaftXBeforeClimb = Math.max(...path!.slice(0, firstHighIdx + 1).map(w => w.x));
+    expect(maxShaftXBeforeClimb).toBeGreaterThan(-15.5);
+    // Must use jump/doubleJump actions to ascend and reach echo-switch on upper-gallery.
+    expect(path!.some(w => w.action === 'jump' || w.action === 'doubleJump')).toBe(true);
+    const final = path![path!.length - 1];
+    expect(final.x).toBeCloseTo(-30, 0);
+    expect(final.y).toBeLessThan(-1.8);
+  });
+
+  it('gates door-crossing edges dynamically from live switch state without rebuilding the graph', () => {
+    const graphA = getPlatformerNavGraph(caverns);
+    const graphB = getPlatformerNavGraph(caverns);
+    expect(graphB).toBe(graphA);
+
+    // cavern-gate stands at x = -5.5 and opens when echo-switch is active.
+    const blocked = findNavPath(graphA, { x: -10, y: 5.29 }, { x: -1.5, y: 5.29 }, {}, 10);
+    expect(blocked).toBeUndefined();
+
+    const opened = findNavPath(graphA, { x: -10, y: 5.29 }, { x: -1.5, y: 5.29 }, { 'echo-switch': 5 }, 10);
+    expect(opened).toBeDefined();
+    expect(opened![opened!.length - 1].x).toBeCloseTo(-1.5, 0);
+
+    // sanctum-gate stands at x = 25 and opens when grotto-plate is active.
+    const sanctumBlocked = findNavPath(graphA, { x: 20, y: 5.29 }, { x: 41, y: 0.79 }, { 'echo-switch': 5 }, 10);
+    expect(sanctumBlocked).toBeUndefined();
+
+    const sanctumOpen = findNavPath(
+      graphA,
+      { x: 20, y: 5.29 },
+      { x: 41, y: 0.79 },
+      { 'echo-switch': 5, 'grotto-plate': 10 },
+      10,
+    );
+    expect(sanctumOpen).toBeDefined();
+    // Should ride chimney-pad onto sanctum-ledge.
+    expect(sanctumOpen!.some(w => w.action === 'bouncePad')).toBe(true);
+    expect(sanctumOpen![sanctumOpen!.length - 1].x).toBeCloseTo(41, 0);
+    expect(sanctumOpen![sanctumOpen!.length - 1].y).toBeLessThan(1.5);
+  });
+
+  it('supports oneWayDrop downward traversal through shaft shelves without downward jump-in-place edges', () => {
+    const graph = getPlatformerNavGraph(caverns);
+    // Standing on shaft-step-2 (-11, top = 0.36 -> standY = -0.35), descend to floor directly below (-11, 5.29).
+    const down = findNavPath(graph, { x: -11, y: -0.35 }, { x: -11, y: 5.29 }, {}, 0);
+    expect(down).toBeDefined();
+    expect(down!.some(w => w.action === 'oneWayDrop')).toBe(true);
+    expect(down!.some(w => w.action === 'jump' || w.action === 'doubleJump')).toBe(false);
+    expect(down![down!.length - 1].y).toBeGreaterThan(4.5);
+
+    // Regression (tap to move.beat): descending from vault shelf-ledge directly down to west-hall must use oneWayDrop, never jump.
+    const vaultGraph = getPlatformerNavGraph(vault);
+    const vaultDown = findNavPath(vaultGraph, { x: -24.63, y: -0.65 }, { x: -24.63, y: 2.29 }, {}, 0);
+    expect(vaultDown).toBeDefined();
+    expect(vaultDown!.some(w => w.action === 'oneWayDrop')).toBe(true);
+    expect(vaultDown!.some(w => w.action === 'jump' || w.action === 'doubleJump')).toBe(false);
+  });
+
+  it('builds deterministic, valid, in-bounds graphs across all five campaign stages', () => {
+    expect(startingLevels.map(l => l.id)).toEqual(['floodgate', 'bellows', 'pressworks', 'vault', 'caverns']);
+    for (const { id } of startingLevels) {
+      const level = levelById(id);
+      expect(() => validatePlatformerLevel(level)).not.toThrow();
+      const g1 = buildPlatformerNavGraph(level);
+      const g2 = buildPlatformerNavGraph(level);
+      expect(g1.nodes).toEqual(g2.nodes);
+      expect(g1.edges).toEqual(g2.edges);
+      expect(g1.nodes.length).toBeGreaterThan(10);
+      // Never emit out-of-bounds nodes on top of outer ceiling slabs (e.g. cavern-roof).
+      for (const n of g1.nodes) {
+        expect(Math.abs(n.y)).toBeLessThanOrEqual(level.worldBounds.height / 2);
+      }
+    }
+    const graph = getPlatformerNavGraph(caverns);
+    const r1 = findNavPath(graph, { x: -41, y: 5.29 }, { x: -21, y: -2.31 }, {}, 0);
+    const r2 = findNavPath(graph, { x: -41, y: 5.29 }, { x: -21, y: -2.31 }, {}, 0);
+    expect(r1).toEqual(r2);
+  });
+});

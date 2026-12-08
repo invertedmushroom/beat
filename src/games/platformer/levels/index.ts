@@ -3,9 +3,10 @@ import { floodgate } from './floodgate';
 import { bellows } from './bellows';
 import { pressworks } from './pressworks';
 import { vault } from './vault';
+import { caverns } from './caverns';
 
 export const firstLevel = floodgate;
-const levels = [floodgate, bellows, pressworks, vault];
+const levels = [floodgate, bellows, pressworks, vault, caverns];
 export const startingLevels = levels.map(({ id, name }) => ({ id, label: name, config: { levelId: id } }));
 // Every stage in this version uses one coordinate envelope on the wire and in archives.
 export const campaignBounds = { width: 148, height: 22 };

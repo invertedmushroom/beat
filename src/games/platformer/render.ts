@@ -19,6 +19,7 @@ import {
   type Rect,
 } from './levelSchema';
 import { DRONE_CHARGE_TICKS } from './npcs';
+import { findNavPath, getPlatformerNavGraph } from './navGraph';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
@@ -236,17 +237,19 @@ function drawNpcsAndBolts(c: Ctx, cam: CameraState, specs: readonly NpcSpec[] | 
       const stunned = (live.stunUntil ?? -1) > tick;
       c.save();
       c.translate(p.x, p.y);
-      if (spec.kind === 'walker') {
-        // Armored clockwork beetle: crimson shell when active, muted brass shell with daze stars when stunned.
-        c.fillStyle = stunned ? '#8c765a' : '#b8423a';
+      if (spec.kind === 'walker' || spec.kind === 'climber') {
+        // Armored beetle (walker = crimson) or agile cave stalker (climber = teal-violet).
+        const activeFill = spec.kind === 'climber' ? '#3d6b82' : '#b8423a';
+        const activeStroke = spec.kind === 'climber' ? '#8cf0e0' : '#ffb88c';
+        c.fillStyle = stunned ? '#8c765a' : activeFill;
         c.beginPath();
         c.roundRect(-w / 2, -h / 2, w, h * 0.82, Math.max(4, cam.scale * 0.24));
         c.fill();
-        c.strokeStyle = stunned ? '#ffe599' : '#ffb88c';
+        c.strokeStyle = stunned ? '#ffe599' : activeStroke;
         c.lineWidth = Math.max(1.5, cam.scale * 0.065);
         c.stroke();
         if (!stunned) {
-          c.fillStyle = '#ffe58f';
+          c.fillStyle = spec.kind === 'climber' ? '#9ef3ce' : '#ffe58f';
           c.beginPath();
           c.arc(live.facing * w * 0.26, -h * 0.08, Math.max(2.5, cam.scale * 0.09), 0, Math.PI * 2);
           c.fill();
@@ -527,6 +530,12 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       exit: { sound: 'chime', haptic: 'goal', hitStopMs: 48 },
     },
     ...platformerFrameSampling,
+    planNavPath(from, to, snapshot) {
+      if (!isPlatformerState(snapshot.gameState)) return undefined;
+      const level = findLevel(snapshot.gameState.levelId);
+      if (!level) return undefined;
+      return findNavPath(getPlatformerNavGraph(level), from, to, snapshot.gameState.switches, snapshot.tick);
+    },
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {
       const level = findLevel(snapshot?.gameState?.levelId) ?? start;

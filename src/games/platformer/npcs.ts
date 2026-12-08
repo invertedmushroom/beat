@@ -12,6 +12,7 @@ import {
 } from '../../engine/contextSteering';
 import type { GameInitContext } from '../types';
 import { isDoorOpen, type NpcSpec, type PlatformerLevel, type Rect } from './levelSchema';
+import { findNavPath, getPlatformerNavGraph, type NavWaypoint } from './navGraph';
 import type { BoltState, NpcState, NpcStates } from './state';
 
 type Context = Pick<GameInitContext, 'world' | 'rapier'>;
@@ -20,6 +21,7 @@ export type MovingThreat = { x: number; y: number; vx: number; vy: number; radiu
 
 const GRAVITY = 28;
 const MAX_FALL = 16;
+const MAX_NPC_SPEED = 18;
 export const DRONE_CHARGE_TICKS = 14;
 export const DRONE_BOLT_SPEED = 11.5;
 const DRONE_BOLT_LIFETIME = 75;
@@ -39,6 +41,12 @@ export class NpcActor {
   private ignoreRiderUntil = -10;
   private readonly steerMemory = new Float64Array(CONTEXT_SLOTS);
   private readonly contextMap = createContextMap();
+  private navPath: NavWaypoint[] = [];
+  private navIndex = 0;
+  private navReplannedAt = -999;
+  private lastJumpTick = -20;
+  private usedAirJump = false;
+  private stuckTicks = 0;
 
   constructor(private readonly ctx: Context, readonly spec: NpcSpec, restored?: NpcState) {
     const { world, rapier } = ctx;
@@ -61,8 +69,14 @@ export class NpcActor {
     );
     this.collider = world.createCollider(
       rapier.ColliderDesc.cuboid(spec.width / 2, spec.height / 2)
-        .setFriction(0.8)
-        .setRestitution(0.08)
+        // Membership 0x0004, filter 0xFFFD: collides with solids/crates/NPCs but excludes kinematic rider capsules (0x0002)
+        // so landing on a stunned NPC never triggers a Rapier floor-pinch rocket impulse.
+        .setCollisionGroups(0x0004_fffd)
+        // Zero effective friction (Min combine rule against default 0.5 walls) prevents dynamic NPC boxes
+        // from gluing mid-air to vertical walls; horizontal ground damping is controlled explicitly in step().
+        .setFriction(0)
+        .setFrictionCombineRule(rapier.CoefficientCombineRule.Min)
+        .setRestitution(0.04)
         .setDensity(1.2)
         .setActiveCollisionTypes(rapier.ActiveCollisionTypes.ALL)
         .setActiveEvents(rapier.ActiveEvents.COLLISION_EVENTS),
@@ -114,6 +128,12 @@ export class NpcActor {
     this.ignoreRiderId = undefined;
     this.ignoreRiderUntil = -10;
     this.steerMemory.fill(0);
+    this.navPath = [];
+    this.navIndex = 0;
+    this.navReplannedAt = -999;
+    this.lastJumpTick = -20;
+    this.usedAirJump = false;
+    this.stuckTicks = 0;
     this.collider.setEnabled(!this.heldBy);
     this.body.setTranslation({ x: state.x, y: state.y }, true);
     this.body.setLinvel({ x: state.vx, y: state.vy }, true);
@@ -177,6 +197,12 @@ export class NpcActor {
     this.ignoreRiderId = undefined;
     this.ignoreRiderUntil = -10;
     this.steerMemory.fill(0);
+    this.navPath = [];
+    this.navIndex = 0;
+    this.navReplannedAt = -999;
+    this.lastJumpTick = -20;
+    this.usedAirJump = false;
+    this.stuckTicks = 0;
     this.collider.setEnabled(true);
     this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, true);
     this.body.setLinvel({ x: 0, y: 0 }, true);
@@ -215,6 +241,8 @@ export class NpcActor {
 
     if (this.spec.kind === 'walker') {
       this.stepWalker(tick, dt, level, switches, riders);
+    } else if (this.spec.kind === 'climber') {
+      this.stepClimber(tick, dt, level, switches, riders);
     } else {
       this.stepDrone(tick, dt, level, switches, riders, threats, hasLineOfSight, spawnBolt);
     }
@@ -234,13 +262,20 @@ export class NpcActor {
     const clampedY = this.heldBy
       ? Math.max(minY, Math.min(maxY, pos.y))
       : Math.max(minY, pos.y);
+    const v = this.body.linvel();
+    let vx = clampedX !== pos.x ? 0 : v.x;
+    let vy = clampedY !== pos.y && v.y < 0 ? 0 : v.y;
+    const speed = Math.hypot(vx, vy);
+    if (speed > MAX_NPC_SPEED) {
+      const scale = MAX_NPC_SPEED / speed;
+      vx *= scale;
+      vy *= scale;
+    }
     if (clampedX !== pos.x || clampedY !== pos.y) {
-      const v = this.body.linvel();
       this.body.setTranslation({ x: clampedX, y: clampedY }, true);
-      this.body.setLinvel({
-        x: clampedX !== pos.x ? 0 : v.x,
-        y: clampedY !== pos.y && v.y < 0 ? 0 : v.y,
-      }, true);
+    }
+    if (vx !== v.x || vy !== v.y) {
+      this.body.setLinvel({ x: vx, y: vy }, true);
     }
   }
 
@@ -270,12 +305,13 @@ export class NpcActor {
       writeDirectionalInterest(this.contextMap, this.facing, 0, 0.85);
     }
 
-    // Cliff-drop, hazard, closed-door, and wall Danger Masking (D = 1.0 prevents walking off ledges).
+    // Cliff-drop, hazard, closed-door, bounce-pad lip, and wall Danger Masking (D = 1.0 prevents walking off ledges).
     for (const dir of [-1, 1] as const) {
       const probeX = pos.x + dir * (this.spec.width / 2 + 0.38);
       const feetY = pos.y + this.spec.height / 2;
       const safeFloor = hasFloorAt(level, probeX, feetY);
-      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45);
+      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45)
+        || (this.spec.kind === 'walker' && bouncePadLipAhead(level, pos.x, feetY, dir, this.spec.width / 2));
       const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
       const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
       if (!safeFloor || blocked || hazardAhead || outOfBounds) {
@@ -290,7 +326,150 @@ export class NpcActor {
       this.facing = chosenDir;
       vx = chosenDir * (target ? baseSpeed * 1.28 : baseSpeed);
     }
-    const nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
+    const feetY = pos.y + this.spec.height / 2;
+    const grounded = hasFloorAt(level, pos.x, feetY) && Math.abs(v.y) < 0.35;
+    let nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
+    if (
+      this.spec.kind === 'climber'
+      && grounded
+      && Math.abs(vx) > 0.5
+      && tick - this.lastJumpTick >= 8
+      && bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2)
+    ) {
+      nextVy = -6.2;
+      this.lastJumpTick = tick;
+    }
+    this.body.setLinvel({ x: vx, y: nextVy }, true);
+  }
+
+  private stepClimber(
+    tick: number,
+    dt: number,
+    level: PlatformerLevel,
+    switches: Readonly<Record<string, number>>,
+    riders: readonly TargetPose[],
+  ) {
+    const pos = this.body.translation();
+    const v = this.body.linvel();
+    const aggro = this.spec.aggroRange ?? 14;
+    const baseSpeed = this.spec.speed ?? 3.4;
+    const feetY = pos.y + this.spec.height / 2;
+    const grounded = hasFloorAt(level, pos.x, feetY) && Math.abs(v.y) < 0.35;
+    if (grounded) this.usedAirJump = false;
+
+    const target = nearestTarget(pos, riders, aggro);
+    const awayFromHome = Math.abs(pos.y - this.spec.y) > 1.2 || Math.abs(pos.x - this.spec.x) > this.spec.patrolRadius + 1.0;
+    const destination = target ?? (awayFromHome ? { x: this.spec.x, y: this.spec.y } : undefined);
+    if (!destination) {
+      this.navPath = [];
+      this.navIndex = 0;
+      this.stuckTicks = 0;
+      this.stepWalker(tick, dt, level, switches, []);
+      return;
+    }
+
+    // Replan deterministic A* route on grounded cadence (never mid-air while executing an active jump/pad waypoint,
+    // which would snap startId onto the pad before landing and steer away from it).
+    if ((grounded && tick - this.navReplannedAt >= 12) || this.navIndex >= this.navPath.length || this.stuckTicks >= 10) {
+      const graph = getPlatformerNavGraph(level);
+      const planned = findNavPath(graph, pos, destination, switches, tick, { allowDoubleJump: true });
+      this.navPath = planned ?? [];
+      this.navIndex = 0;
+      this.navReplannedAt = tick;
+      if (this.stuckTicks >= 10) this.stuckTicks = 0;
+    }
+
+    while (this.navIndex < this.navPath.length) {
+      const wp = this.navPath[this.navIndex];
+      const nextAction = this.navPath[this.navIndex + 1]?.action;
+      if (nextAction === 'bouncePad') {
+        // Require actually landing near the bounce-pad center before triggering launch so the arc clears overhangs.
+        if (onBouncePad(level, pos.x, feetY) && Math.abs(wp.x - pos.x) <= 0.45) {
+          this.navIndex += 1;
+        } else {
+          break;
+        }
+      } else if (Math.abs(wp.x - pos.x) <= 0.65 && Math.abs(wp.y - pos.y) <= 0.95) {
+        this.navIndex += 1;
+      } else {
+        break;
+      }
+    }
+
+    const wp = this.navPath[this.navIndex];
+    const goalX = wp ? wp.x : destination.x;
+    const goalY = wp ? wp.y : destination.y;
+    const action = wp?.action ?? 'walk';
+    const dx = goalX - pos.x;
+    const dy = goalY - pos.y;
+
+    clearContextMap(this.contextMap);
+    const desiredDir = Math.abs(dx) > 0.15 ? Math.sign(dx) : this.facing;
+    writeDirectionalInterest(this.contextMap, desiredDir, 0, 1);
+
+    // Mask out-of-bounds, closed doors, and water hazards (allow intentional cliff drops/jumps).
+    for (const dir of [-1, 1] as const) {
+      const probeX = pos.x + dir * (this.spec.width / 2 + 0.36);
+      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.42);
+      const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
+      const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
+      const cliffGuard = action === 'walk' && !hasFloorAt(level, probeX, feetY);
+      if ((blocked && action === 'walk') || hazardAhead || outOfBounds || cliffGuard) {
+        writeDirectionalDanger(this.contextMap, dir, 0, 1, 0.05);
+      }
+    }
+
+    const heading = resolveContextHeading(this.contextMap, this.steerMemory, { hysteresis: 0.72, dangerThreshold: 0.7 });
+    let vx = 0;
+    if (heading && Math.abs(heading.x) > 0.2) {
+      const chosenDir: -1 | 1 = heading.x < 0 ? -1 : 1;
+      this.facing = chosenDir;
+      vx = chosenDir * baseSpeed;
+    } else if (action !== 'walk' && Math.abs(dx) > 0.2) {
+      this.facing = dx < 0 ? -1 : 1;
+      vx = this.facing * baseSpeed;
+    }
+
+    let nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
+    const stalledHorizontally = grounded && Math.abs(vx) > 0.5 && Math.abs(v.x) < 0.35;
+    this.stuckTicks = stalledHorizontally ? this.stuckTicks + 1 : 0;
+
+    // Execute Link-Graph vertical actions (bouncePad, jump, doubleJump, oneWayDrop, and low-lip step-hop).
+    const onPad = onBouncePad(level, pos.x, feetY);
+    const wantsPadLaunch = onPad && (action === 'bouncePad' || dy < -1.0) && tick - this.lastJumpTick >= 8;
+    const wantsTakeoff = (action === 'jump' || action === 'doubleJump') && grounded && tick - this.lastJumpTick >= 8;
+    const wantsAirJump = action === 'doubleJump' && !grounded && !this.usedAirJump && v.y >= 0.25 && dy < -0.5 && tick - this.lastJumpTick >= 8;
+    const wantsLipStepHop = grounded && Math.abs(vx) > 0.5 && tick - this.lastJumpTick >= 8
+      && (bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2) || this.stuckTicks >= 5);
+
+    if (wantsPadLaunch) {
+      nextVy = -16.0;
+      this.lastJumpTick = tick;
+    } else if (wantsTakeoff) {
+      nextVy = -10.5;
+      this.lastJumpTick = tick;
+    } else if (wantsAirJump) {
+      nextVy = -9.6;
+      this.usedAirJump = true;
+      this.lastJumpTick = tick;
+    } else if (wantsLipStepHop) {
+      // Hop cleanly over low floor lips (such as bounce-pad edges) that dynamic cuboids cannot auto-step.
+      nextVy = -6.2;
+      this.lastJumpTick = tick;
+    } else if (action === 'oneWayDrop' && grounded && dy > 0.35 && onOneWayLedge(level, pos.x, feetY)) {
+      // Nudge cleanly below the thin one-way shelf when dropping down a shaft.
+      this.body.setTranslation({ x: pos.x, y: pos.y + 0.48 }, true);
+      nextVy = Math.max(nextVy, 2.5);
+    }
+
+    // Allow jumping UP cleanly through thin one-way ledges without solid-box snagging.
+    const nextY = pos.y + nextVy * dt;
+    const crossingOneWayUp = nextVy < -0.5 && overlapsOneWay(level, pos.x, nextY, this.spec.width, this.spec.height)
+      && !overlapsAny(pos.x, nextY, this.spec.width, this.spec.height, level.solids);
+    if (crossingOneWayUp) {
+      this.body.setTranslation({ x: pos.x + vx * dt, y: nextY }, true);
+    }
+
     this.body.setLinvel({ x: vx, y: nextVy }, true);
   }
 
@@ -441,7 +620,24 @@ function hasFloorAt(level: PlatformerLevel, x: number, feetY: number): boolean {
     const top = rect.y - rect.height / 2;
     return x >= rect.x - rect.width / 2 + 0.05 && x <= rect.x + rect.width / 2 - 0.05 && Math.abs(feetY - top) <= 0.32;
   };
-  return level.solids.some(check) || level.oneWay.some(check);
+  return level.solids.some(check) || level.oneWay.some(check) || level.bouncePads.some(check);
+}
+
+function onBouncePad(level: PlatformerLevel, x: number, feetY: number): boolean {
+  return level.bouncePads.some(pad => {
+    const top = pad.y - pad.height / 2;
+    return Math.abs(x - pad.x) <= pad.width / 2 + 0.2 && Math.abs(feetY - top) <= 0.3;
+  });
+}
+
+function bouncePadLipAhead(level: PlatformerLevel, x: number, feetY: number, dir: number, halfW: number): boolean {
+  if (dir === 0) return false;
+  const frontX = x + dir * (halfW + 0.22);
+  return level.bouncePads.some(pad => {
+    const top = pad.y - pad.height / 2;
+    const bottom = pad.y + pad.height / 2;
+    return Math.abs(frontX - pad.x) <= pad.width / 2 + 0.14 && feetY >= top - 0.05 && feetY <= bottom + 0.18;
+  });
 }
 
 function isHorizontallyBlocked(
@@ -479,4 +675,15 @@ function writeRectDanger(map: ReturnType<typeof createContextMap>, pos: { x: num
 
 function overlapsAny(x: number, y: number, w: number, h: number, rects: readonly Rect[]): boolean {
   return rects.some(r => Math.abs(x - r.x) < (w + r.width) / 2 && Math.abs(y - r.y) < (h + r.height) / 2);
+}
+
+function onOneWayLedge(level: PlatformerLevel, x: number, feetY: number): boolean {
+  return level.oneWay.some(ledge => {
+    const top = ledge.y - ledge.height / 2;
+    return Math.abs(x - ledge.x) <= ledge.width / 2 + 0.25 && Math.abs(feetY - top) <= 0.28;
+  });
+}
+
+function overlapsOneWay(level: PlatformerLevel, x: number, y: number, w: number, h: number): boolean {
+  return level.oneWay.some(ledge => Math.abs(x - ledge.x) < (w + ledge.width) / 2 && Math.abs(y - ledge.y) < (h + ledge.height) / 2);
 }

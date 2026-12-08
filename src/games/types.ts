@@ -180,6 +180,14 @@ export interface GameSkillSlot {
   readonly cooldownTicks?: number;
 }
 
+export type GameNavAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
+
+export interface GameNavWaypoint {
+  readonly x: number;
+  readonly y: number;
+  readonly action: GameNavAction;
+}
+
 /** Client-side presentation. Load physics worlds lazily. */
 export interface GameClientModule extends GameFrameSampling {
   readonly id: string;
@@ -189,6 +197,7 @@ export interface GameClientModule extends GameFrameSampling {
   readonly pickRadius?: number;
   readonly skillSlots?: ReadonlyArray<GameSkillSlot | undefined>;
   readonly feedback?: Readonly<Record<string, FeedbackCue>>;
+  planNavPath?(from: Vec2, to: Vec2, snapshot: EngineSnapshot): readonly GameNavWaypoint[] | undefined;
   render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot | undefined, options: GameRenderOptions): void;
   createClientPredictor?(): ClientPredictor | Promise<ClientPredictor>;
 }

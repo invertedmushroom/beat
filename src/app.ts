@@ -175,6 +175,7 @@ export class BeatApp {
   private activeControlProfile: UiProfileId = 'desktop-kbm';
   private activeControlBehavior: ProfileBehavior = getProfileBehavior('desktop-kbm');
   private readonly tapMoveState: TapMoveState = createTapMoveState();
+  private lastLocalRespawnTick?: number;
   private pendingTapFire?: { worldX: number; worldY: number };
   private penHoverWorld?: { x: number; y: number };
   private unsubscribePointerWorld?: () => void;
@@ -947,6 +948,7 @@ export class BeatApp {
     if (this.chat.isOpen()) this.chat.close(false);
     this.hudCustomizer.close(false);
     this.clearTapMoveTarget();
+    this.lastLocalRespawnTick = undefined;
     this.pendingTapFire = undefined;
     this.input.reset();
     this.handoffError = '';
@@ -1006,6 +1008,7 @@ export class BeatApp {
     this.input.reset(Boolean(this.localPlayerId));
     this.hudCustomizer.close(false);
     this.clearTapMoveTarget();
+    this.lastLocalRespawnTick = undefined;
     this.pendingTapFire = undefined;
     this.penHoverWorld = undefined;
     this.renderer.setAimGhost(undefined);
@@ -1339,14 +1342,28 @@ export class BeatApp {
     this.unsubscribePointerWorld?.();
     this.unsubscribePointerWorld = undefined;
     this.clearTapMoveTarget();
+    this.lastLocalRespawnTick = undefined;
     this.pendingTapFire = undefined;
     if (behavior.pointerWorldMode === 'tap-target') {
       this.input.setClickToCastEnabled(false);
       const sub = this.pointerWorld.onIntent((intent) => {
-        const renderSnapshot = window.__BEAT_RENDER_SNAPSHOT__;
-        const player = renderSnapshot?.players.find((p) => p.playerId === this.localPlayerId)
-          ?? this.lastSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
-        setTapMoveTarget(this.tapMoveState, { x: intent.worldX, y: intent.worldY }, player);
+        const snapshot = window.__BEAT_RENDER_SNAPSHOT__ ?? this.lastSnapshot;
+        const player = snapshot?.players.find((p) => p.playerId === this.localPlayerId);
+        const hasNavPlanner = typeof this.activeClientGame?.planNavPath === 'function';
+        const waypoints = player && snapshot
+          ? this.activeClientGame?.planNavPath?.(
+              { x: player.x, y: player.y },
+              { x: intent.worldX, y: intent.worldY },
+              snapshot,
+            )
+          : undefined;
+        setTapMoveTarget(
+          this.tapMoveState,
+          { x: intent.worldX, y: intent.worldY },
+          player,
+          waypoints,
+          { unreachableHint: hasNavPlanner && !waypoints },
+        );
         this.renderer.setTapTarget(this.tapMoveState.target);
       });
       this.unsubscribePointerWorld = () => {
@@ -1529,6 +1546,12 @@ export class BeatApp {
     if (this.matchSetup && this.mode !== 'idle' && this.mode !== 'replay') {
       this.replays.capture(this.matchSetup, this.mode, snapshot, this.localPlayerId, this.smoothingStats, this.snapshotSmoother?.predictionAtTick(snapshot.tick));
     }
+    const localPlayer = snapshot.players.find((p) => p.playerId === this.localPlayerId);
+    const localRespawnTick = localPlayer?.respawnTick;
+    if (localRespawnTick !== undefined && this.lastLocalRespawnTick !== undefined && localRespawnTick !== this.lastLocalRespawnTick) {
+      this.clearTapMoveTarget();
+    }
+    this.lastLocalRespawnTick = localRespawnTick;
     this.lastSnapshot = presentationSnapshot;
     window.__BEAT_SNAPSHOT__ = presentationSnapshot;
     window.__BEAT_RENDER_SNAPSHOT__ = presentationSnapshot;

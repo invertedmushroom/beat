@@ -12,6 +12,7 @@ import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } 
 import { bellows } from './levels/bellows';
 import { pressworks } from './levels/pressworks';
 import { vault } from './levels/vault';
+import { caverns } from './levels/caverns';
 import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
@@ -96,12 +97,12 @@ it('takes both riders through the gallery, over its spillway and through the tim
   // Floodgate Ferry is the default game in the lobby registry.
   expect(listGameDescriptors()[0].id).toBe(platformer.id);
 
-  // Reaching vault-beacon with all Sluice Vault switches active completes the 4-stage campaign.
+  // Reaching vault-beacon with all Sluice Vault switches active advances into Stage 5 (Tidal Caverns).
   const vaultBase = match(undefined, vault.id);
   vaultBase.add('rider', 40.5, 0.2);
   const vSnap = vaultBase.sim.readSnapshot();
   const vState = vSnap.gameState as PlatformerState;
-  const finishRun = match({
+  const intoCavernsRun = match({
     ...vSnap,
     gameState: {
       ...vState,
@@ -113,9 +114,29 @@ it('takes both riders through the gallery, over its spillway and through the tim
       },
     },
   }, vault.id);
+  intoCavernsRun.input('rider', 1);
+  const intoCaverns = until(intoCavernsRun, s => s.gameState?.levelId === caverns.id, 40);
+  expect(intoCaverns.match.finished).toBe(false);
+  expect(intoCaverns.players.map(p => p.x)).toEqual([caverns.spawns[0].x]);
+
+  // Reaching cavern-beacon with grotto-plate weighted completes the 5-stage campaign (even after echo-switch releases).
+  const cavernsBase = match(undefined, caverns.id);
+  cavernsBase.add('rider', 39.6, 0.8);
+  const cSnap = cavernsBase.sim.readSnapshot();
+  const cState = cSnap.gameState as PlatformerState;
+  const finishRun = match({
+    ...cSnap,
+    gameState: {
+      ...cState,
+      crates: {
+        ...cState.crates!,
+        'east-crate': { x: 20, y: 5.5, vx: 0, vy: 0 },
+      },
+    },
+  }, caverns.id);
   finishRun.input('rider', 1);
   const finished = until(finishRun, s => s.match.finished, 40);
-  expect(finished.gameState?.levelId).toBe('vault');
+  expect(finished.gameState?.levelId).toBe(caverns.id);
 });
 
 it('replicates wide positions and restores a moving spring on its original cycle', () => {
@@ -202,7 +223,7 @@ it('plays the original single-stage archive with its 42 m coordinate range and f
 });
 
 it('validates entity references, rotated geometry and the whole ferry route', () => {
-  for (const level of [floodgate, bellows, pressworks]) expect(() => validatePlatformerLevel(level)).not.toThrow();
+  for (const level of [floodgate, bellows, pressworks, vault, caverns]) expect(() => validatePlatformerLevel(level)).not.toThrow();
   expect(() => validatePlatformerLevel({ ...pressworks, presses: [{ ...pressworks.presses[0], stroke: 40 }] })).toThrow();
   for (const changes of [{ doors: [{ ...floodgate.doors[0], opensWhen: 'absent' }] },
     { movingPlatforms: [{ ...floodgate.movingPlatforms[0], toX: 21 }] }, { hazards: [...floodgate.switches] }])
@@ -845,4 +866,197 @@ it('does not rocket a crate and NPC off screen on impact and produces a valid re
   const clip = recorder.clip()!;
   const parsed = parseReplay(serializeReplay(clip).buffer);
   expect(parsed.frames.length).toBe(clip.frames.length);
+});
+
+it('runs A*-guided climber NPCs across Tidal Caverns tiers, supports stomp/tether/codec parity, and exposes planNavPath', () => {
+  const m = match(undefined, caverns.id);
+  // Rider starts on upper-gallery above cavern-stalker (which starts on top of low-ceiling at -22, 1.75).
+  m.add('rider', -18, -2.3);
+  const initial = m.advance(4);
+  const stalkerStart = (initial.gameState as PlatformerState).npcs!['cavern-stalker'];
+
+  // Client planNavPath obeys live door state in Tidal Caverns.
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: caverns.id } };
+  const client = createGameClientModule(setup);
+  expect(client.planNavPath?.({ x: -10, y: 5.29 }, { x: -1.5, y: 5.29 }, initial)).toBeUndefined();
+  const openedSnap: EngineSnapshot = {
+    ...initial,
+    gameState: {
+      ...(initial.gameState as PlatformerState),
+      switches: { 'echo-switch': 1 },
+    },
+  };
+  const openedRoute = client.planNavPath?.({ x: -10, y: 5.29 }, { x: -1.5, y: 5.29 }, openedSnap);
+  expect(openedRoute).toBeDefined();
+  expect(openedRoute!.length).toBeGreaterThan(0);
+
+  // Let cavern-stalker pursue across the shaft toward the rider on upper-gallery without leaving bounds or drowning.
+  let movedTowardShaft = false;
+  let climbedUp = false;
+  for (let i = 0; i < 160; i++) {
+    const snap = m.advance(1);
+    const stalker = (snap.gameState as PlatformerState).npcs!['cavern-stalker'];
+    expect(Math.abs(stalker.x)).toBeLessThanOrEqual(caverns.worldBounds.width / 2);
+    expect(Math.abs(stalker.y)).toBeLessThanOrEqual(caverns.worldBounds.height / 2);
+    expect(stalker.y).toBeLessThan(8.5);
+    if (stalker.x > stalkerStart.x + 2.5) movedTowardShaft = true;
+    if (stalker.y < stalkerStart.y - 1.0) climbedUp = true;
+  }
+  expect(movedTowardShaft).toBe(true);
+  expect(climbedUp).toBe(true);
+
+  // Stomp + tether-grab + Codec v4 & checkpoint parity for climber NPCs (no extra wire-state keys).
+  const stompMatch = match(undefined, caverns.id);
+  stompMatch.add('rider', -22, 0.2);
+  const stomped = until(stompMatch, s => ((s.gameState as PlatformerState).npcs!['cavern-stalker'].stunUntil ?? 0) > s.tick, 35);
+  expect(stomped.players[0].respawnTick).toBe(0);
+  const stNpc = (stomped.gameState as PlatformerState).npcs!['cavern-stalker'];
+  // Verify transient A* fields never leak onto replicated NpcState.
+  expect(Object.keys(stNpc).every(k => ['x', 'y', 'vx', 'vy', 'facing', 'stunUntil', 'heldBy'].includes(k))).toBe(true);
+
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(stomped)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  const restored = match(decoded!, caverns.id);
+  expect(restored.sim.readSnapshot().gameState).toEqual(stomped.gameState);
+});
+
+it('prevents climber wall-glue and bounce-pad lip snagging, and lets stunned stalker hold echo-switch as a living gate timer', () => {
+  // 1. Regression (auto route stuck.beat): climber pressed against low-ceiling right face (-14.55, 3.2) never glues mid-air to the wall.
+  const wallBase = match(undefined, caverns.id);
+  wallBase.add('rider', -24, 1.49);
+  const wallSnap = wallBase.advance(2);
+  const wallState = wallSnap.gameState as PlatformerState;
+  const wallTest = match({
+    ...wallSnap,
+    gameState: {
+      ...wallState,
+      npcs: {
+        ...wallState.npcs!,
+        'cavern-stalker': { x: -14.55, y: 3.2, vx: -3.3, vy: 0, facing: -1 },
+      },
+    },
+  }, caverns.id);
+  const afterWall = wallTest.advance(25);
+  const freedStalker = (afterWall.gameState as PlatformerState).npcs!['cavern-stalker'];
+  // With zero effective wall friction it cleanly leaves the vertical wall (climbs onto low-ceiling y~1.81 or drops to floor y>4.8).
+  expect(freedStalker.y < 2.05 || freedStalker.y > 4.8).toBe(true);
+
+  // 2. Regression (beat-replay-1.beat): sanctum-stalker on the right lip of chimney-pad (30.65, 5.61) hops cleanly onto/past the pad.
+  const padBase = match(undefined, caverns.id);
+  padBase.add('rider', 23.38, 5.29);
+  const padSnap = padBase.advance(2);
+  const padState = padSnap.gameState as PlatformerState;
+  const padTest = match({
+    ...padSnap,
+    gameState: {
+      ...padState,
+      crates: { ...padState.crates!, 'east-crate': { x: 20, y: 5.5, vx: 0, vy: 0 } },
+      npcs: {
+        ...padState.npcs!,
+        'sanctum-stalker': { x: 30.65, y: 5.61, vx: 0, vy: 0, facing: -1 },
+      },
+    },
+  }, caverns.id);
+  let clearedLip = false;
+  for (let i = 0; i < 45; i++) {
+    const s = padTest.advance(1);
+    const stalker = (s.gameState as PlatformerState).npcs!['sanctum-stalker'];
+    if (stalker.x < 29.8 || stalker.y < 4.5) clearedLip = true;
+  }
+  expect(clearedLip).toBe(true);
+
+  // 3. Stunned cavern-stalker placed on echo-switch holds cavern-gate open until it wakes up and walks off.
+  const timerBase = match(undefined, caverns.id);
+  timerBase.add('rider', -10, 5.29);
+  const timerSnap = timerBase.advance(2);
+  const timerState = timerSnap.gameState as PlatformerState;
+  const timerTest = match({
+    ...timerSnap,
+    gameState: {
+      ...timerState,
+      npcs: {
+        ...timerState.npcs!,
+        'cavern-stalker': { x: -21, y: -2.0, vx: 0, vy: 0, facing: 1, stunUntil: timerSnap.tick + 25 },
+      },
+    },
+  }, caverns.id);
+  const heldOpen = timerTest.advance(3);
+  expect((heldOpen.gameState as PlatformerState).switches['echo-switch']).toBeDefined();
+  // After stun expires and stalker patrols off the plate, echo-switch releases automatically.
+  const released = until(timerTest, s => (s.gameState as PlatformerState).switches['echo-switch'] === undefined, 90);
+  expect((released.gameState as PlatformerState).switches['echo-switch']).toBeUndefined();
+
+  // 4. Regression (stuck-otherside.beat @ tick 3720): returning home out-of-aggro from the left of chimney-pad climbs back up instead of stalling at x = 27.35.
+  const returnBase = match(undefined, caverns.id);
+  returnBase.add('rider', 9.57, 5.29);
+  const returnSnap = returnBase.advance(2);
+  const returnState = returnSnap.gameState as PlatformerState;
+  const returnTest = match({
+    ...returnSnap,
+    gameState: {
+      ...returnState,
+      crates: { ...returnState.crates!, 'east-crate': { x: 20, y: 5.5, vx: 0, vy: 0 } },
+      npcs: {
+        ...returnState.npcs!,
+        'sanctum-stalker': { x: 26.8, y: 5.61, vx: 3.16, vy: 0, facing: 1 },
+      },
+    },
+  }, caverns.id);
+  let climbedHome = false;
+  for (let i = 0; i < 80; i++) {
+    const s = returnTest.advance(1);
+    const stalker = (s.gameState as PlatformerState).npcs!['sanctum-stalker'];
+    if (stalker.x > 28.5 && stalker.y < 3.5) climbedHome = true;
+  }
+  expect(climbedHome).toBe(true);
+
+  // 5. Regression (flyoff.beat @ tick 2935): landing on an already-stunned NPC never pinches or rockets it across the level.
+  const pinchBase = match(undefined, vault.id);
+  pinchBase.add('rider', -32.54, 1.38);
+  const pinchSnap = pinchBase.advance(1);
+  const pinchState = pinchSnap.gameState as PlatformerState;
+  const pinchTest = match({
+    ...pinchSnap,
+    players: [{ ...pinchSnap.players[0], x: -32.54, y: 1.38, vx: 0, vy: 8.5 }],
+    gameState: {
+      ...pinchState,
+      npcs: {
+        ...pinchState.npcs!,
+        'courtyard-beetle': { x: -32.09, y: 2.61, vx: 0, vy: 0, facing: -1, stunUntil: pinchSnap.tick + 120 },
+      },
+    },
+  }, vault.id);
+  for (let i = 0; i < 30; i++) {
+    const s = pinchTest.advance(1);
+    const beetle = (s.gameState as PlatformerState).npcs!['courtyard-beetle'];
+    expect(Math.hypot(beetle.vx, beetle.vy)).toBeLessThan(10);
+    expect(Math.abs(beetle.x - -32.09)).toBeLessThan(1.5);
+  }
+
+  // 6. Regression (end-jump.beat @ tick 3276): sanctum-stalker at (31.42, 5.61) chasing rider on sanctum-ledge (34.94, 0.79)
+  // lands cleanly on chimney-pad and launches up to sanctum-ledge instead of mid-air replanning into an infinite jump loop.
+  const endJumpBase = match(undefined, caverns.id);
+  endJumpBase.add('rider', 34.94, 0.79);
+  const endJumpSnap = endJumpBase.advance(2);
+  const endJumpState = endJumpSnap.gameState as PlatformerState;
+  const endJumpTest = match({
+    ...endJumpSnap,
+    gameState: {
+      ...endJumpState,
+      crates: { ...endJumpState.crates!, 'east-crate': { x: 20, y: 5.5, vx: 0, vy: 0 } },
+      npcs: {
+        ...endJumpState.npcs!,
+        'sanctum-stalker': { x: 31.42, y: 5.61, vx: -3.16, vy: 0, facing: -1 },
+      },
+    },
+  }, caverns.id);
+  let reachedLedge = false;
+  for (let i = 0; i < 90; i++) {
+    const s = endJumpTest.advance(1);
+    const stalker = (s.gameState as PlatformerState).npcs!['sanctum-stalker'];
+    if (stalker.y < 1.8 && stalker.x > 30.5) reachedLedge = true;
+  }
+  expect(reachedLedge).toBe(true);
 });

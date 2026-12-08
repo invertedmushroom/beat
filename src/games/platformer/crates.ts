@@ -7,6 +7,7 @@ import type { CrateState, CrateStates } from './state';
 type Context = Pick<GameInitContext, 'world' | 'rapier'>;
 const CRATE_GRAVITY = 28;
 const CRATE_MAX_FALL = 16;
+const CRATE_MAX_SPEED = 20;
 
 export class CrateBody {
   readonly body: RAPIER.RigidBody;
@@ -135,13 +136,20 @@ export class CrateBody {
     const clampedY = this.heldBy
       ? Math.max(minY, Math.min(maxY, pos.y))
       : Math.max(minY, pos.y);
+    const v = this.body.linvel();
+    let vx = clampedX !== pos.x ? 0 : v.x;
+    let vy = clampedY !== pos.y && v.y < 0 ? 0 : v.y;
+    const speed = Math.hypot(vx, vy);
+    if (speed > CRATE_MAX_SPEED) {
+      const scale = CRATE_MAX_SPEED / speed;
+      vx *= scale;
+      vy *= scale;
+    }
     if (clampedX !== pos.x || clampedY !== pos.y) {
-      const v = this.body.linvel();
       this.body.setTranslation({ x: clampedX, y: clampedY }, true);
-      this.body.setLinvel({
-        x: clampedX !== pos.x ? 0 : v.x,
-        y: clampedY !== pos.y && v.y < 0 ? 0 : v.y,
-      }, true);
+    }
+    if (vx !== v.x || vy !== v.y) {
+      this.body.setLinvel({ x: vx, y: vy }, true);
     }
   }
 

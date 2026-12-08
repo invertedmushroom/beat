@@ -11,9 +11,10 @@ export type PickupSpec = Rect & { kind: PickupKind; durationTicks: number; respa
 export type SwitchMode = 'latch' | 'pressure' | 'timed' | 'toggle';
 export type SwitchSpec = Rect & { mode?: SwitchMode; durationTicks?: number };
 export type DoorSpec = Rect & { opensWhen: string | readonly string[] };
+export type ExitSpec = Rect & { requires?: readonly string[] };
 export type CrateSpec = Rect & { mass?: number };
 export type AnchorSpec = Vec2 & { id: string; radius?: number };
-export type NpcKind = 'walker' | 'drone';
+export type NpcKind = 'walker' | 'drone' | 'climber';
 export type NpcSpec = Rect & {
   kind: NpcKind;
   patrolRadius: number;
@@ -24,7 +25,7 @@ export type NpcSpec = Rect & {
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
   solids: Rect[]; switches: SwitchSpec[]; doors: DoorSpec[];
-  movingPlatforms: Ferry[]; checkpoints: Rect[]; hazards: Rect[]; exit: Rect;
+  movingPlatforms: Ferry[]; checkpoints: Rect[]; hazards: Rect[]; exit: ExitSpec;
   oneWay: Rect[]; bouncePads: Rect[]; presses: SpringPress[];
   pickups?: PickupSpec[];
   crates?: CrateSpec[];
@@ -56,7 +57,11 @@ export function isDoorOpen(door: DoorSpec, level: PlatformerLevel, switches: Rea
 }
 
 export function areExitSwitchesActive(level: PlatformerLevel, switches: Readonly<Record<string, number>>, tick: number): boolean {
-  return level.switches.every(s => isSwitchActive(s, switches, tick));
+  const requiredIds = level.exit.requires;
+  const targets = requiredIds
+    ? level.switches.filter(s => requiredIds.includes(s.id))
+    : level.switches;
+  return targets.every(s => isSwitchActive(s, switches, tick));
 }
 
 function fits(rect: Rect, bounds: WorldBounds): boolean {
@@ -112,7 +117,7 @@ function validateSwitchesAndCrates(level: PlatformerLevel) {
     }
   }
   for (const npc of level.npcs ?? []) {
-    if ((npc.kind !== 'walker' && npc.kind !== 'drone')
+    if ((npc.kind !== 'walker' && npc.kind !== 'drone' && npc.kind !== 'climber')
       || (npc.angle ?? 0) !== 0
       || !(Number.isFinite(npc.patrolRadius) && npc.patrolRadius >= 0)
       || (npc.aggroRange !== undefined && !(Number.isFinite(npc.aggroRange) && npc.aggroRange >= 0))
@@ -152,6 +157,9 @@ function validateRoutes(level: PlatformerLevel): void {
   }
   for (const ref of level.movingPlatforms.map(p => p.startsWhen)) {
     if (!switches.has(ref)) throw new Error('Unknown switch: ' + ref);
+  }
+  for (const ref of level.exit.requires ?? []) {
+    if (!switches.has(ref)) throw new Error('Unknown exit switch: ' + ref);
   }
   for (const ferry of level.movingPlatforms) {
     if (![ferry.travelTicks, ferry.dockTicks].every(n => Number.isSafeInteger(n) && n > 0)

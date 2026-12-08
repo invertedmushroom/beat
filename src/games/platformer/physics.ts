@@ -219,7 +219,14 @@ export class PlatformerWorld {
     const pos = restored ?? spawn.spawnPoint ?? this.level.spawns[this.riders.size % this.level.spawns.length];
     const { world, rapier } = this.ctx;
     const body = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(pos.x, pos.y));
-    const collider = world.createCollider(rapier.ColliderDesc.capsule(0.37, 0.32).setActiveCollisionTypes(rapier.ActiveCollisionTypes.ALL), body);
+    // Membership 0x0002, filter 0xFFFB: collides with solids/crates/sensors (0x0001) but excludes NPC group (0x0004)
+    // so kinematic riders cannot pinch stunned dynamic NPCs against static floors (rider<->NPC is handled in resolveNpcAndBoltInteractions).
+    const collider = world.createCollider(
+      rapier.ColliderDesc.capsule(0.37, 0.32)
+        .setCollisionGroups(0x0002_fffb)
+        .setActiveCollisionTypes(rapier.ActiveCollisionTypes.ALL),
+      body,
+    );
     const player: PlayerSnapshot = restored ? structuredClone(restored) : {
       playerId: spawn.playerId, peerId: spawn.peerId, displayName: spawn.displayName, hue: spawn.hue,
       x: pos.x, y: pos.y, vx: 0, vy: 0, facingDx: 1, facingDy: 0, aimDx: 1, aimDy: 0,
@@ -673,7 +680,8 @@ export class PlatformerWorld {
         heldCrate.setHeld(undefined, spawn, vel);
       } else if (heldNpc) {
         heldNpc.setHeld(undefined, spawn, vel, tick);
-        heldNpc.stun(tick, 120, vel.x, vel.y);
+        // 180 ticks (~6 s) gives a fair sprint window when using a stunned NPC as a living pressure-plate timer.
+        heldNpc.stun(tick, 180, vel.x, vel.y);
       }
       this.pendingCues.push({ kind: 'crateThrow', x: spawn.x, y: spawn.y, playerId: player.playerId });
       return;

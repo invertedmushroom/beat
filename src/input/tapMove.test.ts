@@ -101,4 +101,113 @@ describe('platformer tap-to-move hardening', () => {
     expect(manual.moveX).toBe(-1);
     expect(state.target).toBeUndefined();
   });
+
+  it('follows A* planned waypoints across walk, jump, oneWayDrop, and arrival without stray end-hops', () => {
+    const state = createTapMoveState();
+    setTapMoveTarget(
+      state,
+      { x: 6, y: 2.0 },
+      { x: 0, y: 2.0 },
+      [
+        { x: 2.0, y: 2.0, action: 'walk' },
+        { x: 3.5, y: 0.4, action: 'jump' },
+        { x: 4.0, y: 2.0, action: 'oneWayDrop' },
+        { x: 6.0, y: 2.0, action: 'walk' },
+      ],
+    );
+
+    // Waypoint 0: walk right toward x = 2.0 without jumping.
+    const w0 = applyTapMove(state, neutralInput(), { x: 0, y: 2.0, vx: 3, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 0 } }, { movementMode: 'platform' });
+    expect(w0.moveX).toBe(1);
+    expect(w0.slotPresses).toEqual([]);
+
+    // Arrive at waypoint 0 -> advances to waypoint 1 (jump to 3.5, 0.4) and triggers takeoff jump.
+    const w1 = applyTapMove(state, neutralInput(), { x: 2.0, y: 2.0, vx: 3, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 1 } }, { movementMode: 'platform' });
+    expect(w1.moveX).toBe(1);
+    expect(w1.slotPresses).toEqual([0]);
+
+    // Land at waypoint 1 -> advances to waypoint 2 (oneWayDrop at x = 4.0) and presses down.
+    const w2 = applyTapMove(state, neutralInput(), { x: 3.55, y: 0.42, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 2 } }, { movementMode: 'platform' });
+    expect(w2.moveY).toBe(1);
+    expect(w2.slotPresses).toEqual([]);
+
+    // Drop down to y = 2.0 -> advances to final walk waypoint (6.0, 2.0), walks there, and stops cleanly.
+    const w3Walk = applyTapMove(state, neutralInput(), { x: 4.0, y: 2.0, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 3 } }, { movementMode: 'platform' });
+    expect(w3Walk.moveX).toBe(1);
+    expect(w3Walk.slotPresses).toEqual([]);
+
+    const done = applyTapMove(state, neutralInput(), { x: 5.9, y: 2.0, vx: 4, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 4 } }, { movementMode: 'platform' });
+    expect(done.moveX).toBe(0);
+    expect(done.slotPresses).toEqual([]);
+    expect(state.target).toBeUndefined();
+    expect(state.waypoints).toEqual([]);
+  });
+
+  it('executes apex-timed doubleJump waypoints only when still below the planned ledge', () => {
+    const state = createTapMoveState();
+    setTapMoveTarget(
+      state,
+      { x: 2.2, y: -2.8 },
+      { x: 0, y: 0 },
+      [{ x: 2.2, y: -2.8, action: 'doubleJump' }],
+    );
+
+    const takeoff = applyTapMove(state, neutralInput(), { x: 0, y: 0, vx: 2, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 0 } }, { movementMode: 'platform' });
+    expect(takeoff.slotPresses).toEqual([0]);
+
+    for (let i = 0; i < 9; i++) {
+      const rising = applyTapMove(state, neutralInput(), { x: 0.8 + i * 0.1, y: -1.4, vx: 3, vy: -3, facingDx: 1, facingDy: 0, anim: { clip: 'jump', startTick: 1 } }, { movementMode: 'platform' });
+      expect(rising.slotPresses).toEqual([]);
+    }
+
+    const airJump = applyTapMove(state, neutralInput(), { x: 1.8, y: -1.5, vx: 3, vy: 0.7, facingDx: 1, facingDy: 0, anim: { clip: 'fall', startTick: 10 } }, { movementMode: 'platform' });
+    expect(airJump.slotPresses).toEqual([0]);
+  });
+
+  it('cancels active tap target immediately on level transition or respawn (pass.beat regression)', () => {
+    const state = createTapMoveState();
+    setTapMoveTarget(state, { x: 16, y: 2.29 }, { x: 12, y: 2.29, respawnTick: 0 });
+    const moving = applyTapMove(state, neutralInput(), { x: 14.2, y: 2.29, vx: 6.4, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'run', startTick: 10 }, respawnTick: 0 }, { movementMode: 'platform' });
+    expect(moving.moveX).toBe(1);
+
+    // Stage transition teleports rider to next stage spawn (-56, 1.9) with new respawnTick.
+    const transitioned = applyTapMove(state, neutralInput(), { x: -56, y: 1.9, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 594 }, respawnTick: 594 }, { movementMode: 'platform' });
+    expect(transitioned.moveX).toBe(0);
+    expect(transitioned.slotPresses).toEqual([]);
+    expect(state.target).toBeUndefined();
+  });
+
+  it('never jumps repeatedly in place when unreachable or blocked on a jump waypoint', () => {
+    // 1. Unreachable tap reported by navGraph (e.g., behind a closed gate): walks up and stops with 0 jumps.
+    const gated = createTapMoveState();
+    setTapMoveTarget(gated, { x: 8, y: 2.0 }, { x: 0, y: 2.0 }, undefined, { unreachableHint: true });
+    let gateJumps = 0;
+    for (let i = 0; i < 40; i++) {
+      const out = applyTapMove(gated, neutralInput(), { x: 2, y: 2.0, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 0 } }, { movementMode: 'platform' });
+      if (out.slotPresses.includes(0)) gateJumps += 1;
+    }
+    expect(gateJumps).toBe(0);
+    expect(gated.target).toBeUndefined();
+
+    // 2. Blocked jump waypoint caps retries at 2 instead of looping 5+ jumps in place.
+    const blockedWp = createTapMoveState();
+    setTapMoveTarget(blockedWp, { x: 0, y: -3.0 }, { x: 0, y: 0 }, [{ x: 0, y: -3.0, action: 'jump' }]);
+    let wpJumps = 0;
+    for (let i = 0; i < 120; i++) {
+      // Simulate landing every 10 ticks at the same position with no progress.
+      const grounded = i % 10 === 0;
+      const out = applyTapMove(blockedWp, neutralInput(), {
+        x: 0,
+        y: grounded ? 0 : -1.0,
+        vx: 0,
+        vy: grounded ? 0 : -2,
+        facingDx: 1,
+        facingDy: 0,
+        anim: { clip: grounded ? 'idle' : 'jump', startTick: i },
+      }, { movementMode: 'platform' });
+      if (out.slotPresses.includes(0)) wpJumps += 1;
+    }
+    expect(wpJumps).toBeLessThanOrEqual(2);
+    expect(blockedWp.target).toBeUndefined();
+  });
 });
