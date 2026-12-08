@@ -15,6 +15,7 @@ import { bellows } from './levels/bellows';
 import { pressworks } from './levels/pressworks';
 import { vault } from './levels/vault';
 import { caverns } from './levels/caverns';
+import { gatekeeper } from './levels/gatekeeper';
 import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
@@ -261,12 +262,12 @@ it('takes both riders through the gallery, over its spillway and through the tim
   expect(intoCaverns.match.finished).toBe(false);
   expect(intoCaverns.players.map(p => p.x)).toEqual([caverns.spawns[0].x]);
 
-  // Reaching cavern-beacon with grotto-plate weighted completes the 5-stage campaign (even after echo-switch releases).
+  // Reaching cavern-beacon with grotto-plate weighted advances into Stage 6 (The Gatekeeper).
   const cavernsBase = match(undefined, caverns.id);
   cavernsBase.add('rider', 39.6, 0.8);
   const cSnap = cavernsBase.sim.readSnapshot();
   const cState = cSnap.gameState as PlatformerState;
-  const finishRun = match({
+  const intoBossRun = match({
     ...cSnap,
     gameState: {
       ...cState,
@@ -276,9 +277,27 @@ it('takes both riders through the gallery, over its spillway and through the tim
       },
     },
   }, caverns.id);
+  intoBossRun.input('rider', 1);
+  const intoBoss = until(intoBossRun, s => s.gameState?.levelId === gatekeeper.id, 40);
+  expect(intoBoss.match.finished).toBe(false);
+  expect(intoBoss.players.map(p => p.x)).toEqual([gatekeeper.spawns[0].x]);
+
+  // Reaching gatekeeper-beacon after defeating The Gatekeeper completes the 6-stage campaign.
+  const bossBase = match(undefined, gatekeeper.id);
+  bossBase.add('rider', 20.5, 5.2);
+  const bSnap = bossBase.sim.readSnapshot();
+  const bState = bSnap.gameState as PlatformerState;
+  const finishRun = match({
+    ...bSnap,
+    gameState: {
+      ...bState,
+      switches: { 'gatekeeper-warden': 1 },
+      boss: { ...bState.boss!, hp: 0, state: 'defeated' },
+    },
+  }, gatekeeper.id);
   finishRun.input('rider', 1);
   const finished = until(finishRun, s => s.match.finished, 40);
-  expect(finished.gameState?.levelId).toBe(caverns.id);
+  expect(finished.gameState?.levelId).toBe(gatekeeper.id);
 });
 
 it('replicates wide positions and restores a moving spring on its original cycle', () => {
@@ -365,7 +384,7 @@ it('plays the original single-stage archive with its 42 m coordinate range and f
 });
 
 it('validates entity references, rotated geometry and the whole ferry route', () => {
-  for (const level of [floodgate, bellows, pressworks, vault, caverns]) expect(() => validatePlatformerLevel(level)).not.toThrow();
+  for (const level of [floodgate, bellows, pressworks, vault, caverns, gatekeeper]) expect(() => validatePlatformerLevel(level)).not.toThrow();
   expect(() => validatePlatformerLevel({ ...pressworks, presses: [{ ...pressworks.presses[0], stroke: 40 }] })).toThrow();
   for (const changes of [{ doors: [{ ...floodgate.doors[0], opensWhen: 'absent' }] },
     { movingPlatforms: [{ ...floodgate.movingPlatforms[0], toX: 21 }] }, { hazards: [...floodgate.switches] }])
@@ -1380,4 +1399,139 @@ it('does not fire an extra jump after landing on an upper floor when targeting a
     if (stalker.y < 1.5 && stalker.x > 31.0) reachedFromRight = true;
   }
   expect(reachedFromRight, JSON.stringify(trace.slice(0, 20))).toBe(true);
+});
+
+it('runs The Gatekeeper 3-phase boss fight with intro, volley/slam/charge attacks, crate & crown damage, codec parity, and victory gate', () => {
+  const m = match(undefined, gatekeeper.id);
+  m.add('rider', -22, 5.2);
+  // Boss stays dormant while rider is west of triggerX (-14.5).
+  const dormant = m.advance(8);
+  expect((dormant.gameState as PlatformerState).boss?.state).toBe('dormant');
+
+  // Crossing triggerX wakes The Gatekeeper into its scripted intro, then Phase 1 volley -> leap -> slam -> vulnerable.
+  m.input('rider', 1);
+  const intro = until(m, s => (s.gameState as PlatformerState).boss?.state === 'intro', 50);
+  expect(intro.events?.some(e => e.kind === 'bossIntro')).toBe(true);
+  m.input('rider', 0);
+
+  // Move rider onto west-catwalk safely above the chamber floor while observing Phase 1 volley & slam shockwaves.
+  const introState = intro.gameState as PlatformerState;
+  const safeBase = match({
+    ...intro,
+    players: [{ ...intro.players[0], x: -11.5, y: 1.15, vx: 0, vy: 0 }],
+    gameState: {
+      ...introState,
+      riders: [{ ...introState.riders[0], move: 0 }],
+    },
+  }, gatekeeper.id);
+  const firedVolley = until(safeBase, s => (s.gameState as PlatformerState).boss?.state === 'volley' && ((s.gameState as PlatformerState).bolts?.length ?? 0) >= 2, 120);
+  expect((firedVolley.gameState as PlatformerState).bolts!.length).toBeGreaterThanOrEqual(2);
+
+  const slammed = until(safeBase, s => (s.gameState as PlatformerState).boss?.state === 'vulnerable', 180);
+  expect((slammed.gameState as PlatformerState).boss?.state).toBe('vulnerable');
+
+  // 1. Stomping the boss during vulnerable deals 1 HP damage and bounces rider cleanly upward.
+  const b1 = (slammed.gameState as PlatformerState).boss!;
+  const stompRun = match({
+    ...slammed,
+    players: [{ ...slammed.players[0], x: b1.x, y: b1.y - 2.0, vx: 0, vy: 6.0 }],
+  }, gatekeeper.id);
+  const afterStomp = until(stompRun, s => (s.gameState as PlatformerState).boss!.hp === 5, 15);
+  expect(afterStomp.players[0].respawnTick).toBe(0);
+  expect(afterStomp.players[0].vy).toBeLessThan(-6);
+  expect(afterStomp.events?.some(e => e.kind === 'bossHit')).toBe(true);
+
+  // 2. Stomping while armored (patrol) bounces rider safely upward without killing them or damaging the boss.
+  const armored = until(
+    stompRun,
+    s => (s.gameState as PlatformerState).boss?.state === 'patrol' && (s.gameState as PlatformerState).boss?.invulnUntil === undefined,
+    80,
+  );
+  const ba = (armored.gameState as PlatformerState).boss!;
+  const bounceRun = match({
+    ...armored,
+    players: [{ ...armored.players[0], x: ba.x, y: ba.y - 2.0, vx: 0, vy: 6.0 }],
+  }, gatekeeper.id);
+  const bounced = bounceRun.advance(4);
+  expect(bounced.players[0].respawnTick).toBe(0);
+  expect(bounced.players[0].vy).toBeLessThan(-4);
+  expect((bounced.gameState as PlatformerState).boss!.hp).toBe(5);
+
+  // 2b. Boss leaping or charging right through a stationary crate on a catwalk must NEVER self-damage.
+  const leapPastCrate = match({
+    ...armored,
+    players: [{ ...armored.players[0], x: -16, y: 5.2, vx: 0, vy: 0 }],
+    gameState: {
+      ...(armored.gameState as PlatformerState),
+      boss: {
+        ...(armored.gameState as PlatformerState).boss!,
+        x: -9.5,
+        y: 1.5,
+        vx: -8.0,
+        vy: -10.0,
+        state: 'leap',
+        invulnUntil: undefined,
+      },
+      crates: {
+        ...(armored.gameState as PlatformerState).crates!,
+        'boss-crate-west': { x: -9.5, y: 1.35, vx: 0, vy: 0 },
+      },
+    },
+  }, gatekeeper.id);
+  const afterLeap = leapPastCrate.advance(6);
+  expect((afterLeap.gameState as PlatformerState).boss!.hp).toBe(5);
+
+  // 3. Throwing a crate into the boss deals 1 HP damage, transitions to Phase 2 (HP 4), and rebounds physically off the boss.
+  const bThrow = (armored.gameState as PlatformerState).boss!;
+  const crateRun = match({
+    ...armored,
+    players: [{ ...armored.players[0], x: -16, y: 5.2, vx: 0, vy: 0 }],
+    gameState: {
+      ...(armored.gameState as PlatformerState),
+      crates: {
+        ...(armored.gameState as PlatformerState).crates!,
+        'boss-crate-west': { x: bThrow.x - 1.9, y: bThrow.y, vx: 11.5, vy: 0 },
+      },
+    },
+  }, gatekeeper.id);
+  const afterCrate = until(crateRun, s => (s.gameState as PlatformerState).boss!.hp === 4, 20);
+  expect((afterCrate.gameState as PlatformerState).boss!.phase).toBe(2);
+  // Crate rebounded away from the boss onto the arena floor instead of teleporting back to west-catwalk (-9.5, 1.35).
+  const rebounded = (afterCrate.gameState as PlatformerState).crates!['boss-crate-west'];
+  expect(rebounded.vx).toBeLessThan(0);
+  expect(rebounded.vy).toBeLessThan(0);
+  expect(rebounded.y).toBeGreaterThan(2.5);
+
+  // 4. Codec v4 encode/decode + checkpoint restore + 144 Hz interpolation preserve BossState verbatim.
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: gatekeeper.id } };
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(afterCrate)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  const restored = match(decoded!, gatekeeper.id);
+  expect(restored.sim.readSnapshot().gameState).toEqual(afterCrate.gameState);
+  const nextFrame = crateRun.advance(1);
+  const blended = platformerFrameSampling.interpolateState!(nextFrame.gameState, afterCrate.gameState, 0.5) as PlatformerState;
+  expect(blended.boss?.hp).toBe(4);
+
+  // 5. Final killing blow (HP 1 -> 0) triggers bossDefeat, auto-latches gatekeeper-defeated, and opens boss-gate.
+  const finalBase = match({
+    ...afterCrate,
+    players: [{ ...afterCrate.players[0], x: 14.5, y: 5.2, vx: 0, vy: 0 }],
+    gameState: {
+      ...(afterCrate.gameState as PlatformerState),
+      boss: { ...(afterCrate.gameState as PlatformerState).boss!, hp: 1, phase: 3, state: 'patrol', invulnUntil: undefined },
+      crates: {
+        ...(afterCrate.gameState as PlatformerState).crates!,
+        'boss-crate-east': { x: (afterCrate.gameState as PlatformerState).boss!.x - 1.8, y: (afterCrate.gameState as PlatformerState).boss!.y, vx: 11.5, vy: 0 },
+      },
+    },
+  }, gatekeeper.id);
+  const defeated = until(finalBase, s => (s.gameState as PlatformerState).boss?.state === 'defeated', 20);
+  expect((defeated.gameState as PlatformerState).switches['gatekeeper-warden']).toBeDefined();
+  expect(defeated.events?.some(e => e.kind === 'bossDefeat')).toBe(true);
+  // Rider walks straight through the opened boss-gate to gatekeeper-beacon to finish the match!
+  finalBase.input('rider', 1);
+  const victory = until(finalBase, s => s.match.finished, 80);
+  expect(victory.gameState?.levelId).toBe(gatekeeper.id);
 });

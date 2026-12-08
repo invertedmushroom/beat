@@ -1,12 +1,13 @@
 import type RAPIER from '@dimforge/rapier2d-compat';
 import type { PlayerInput, PlayerSnapshot, PlayerSpawn } from '../../engine/protocol';
 import type { GameInitContext, GameRapierEvents } from '../types';
+import { GatekeeperBoss } from './boss';
 import { CrateBody, readCrateStates } from './crates';
 import type { PlatformerConfig } from './descriptor';
 import { ferryX, isDoorOpen, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
 import { NpcActor, readNpcStates, type MovingThreat, type TargetPose } from './npcs';
 import { GuidedPress, type PressStates } from './springPress';
-import type { BoltState, CrateStates, NpcStates, RiderState } from './state';
+import type { BoltState, BossState, CrateStates, NpcStates, RiderState } from './state';
 
 type Context = Pick<GameInitContext<PlatformerConfig>, 'world' | 'rapier' | 'tickRate'>;
 export const RUN_SPEED = 6.4;
@@ -30,7 +31,19 @@ const KCC_OFFSET = 0.02;
 type Rider = { body: RAPIER.RigidBody; collider: RAPIER.Collider; player: PlayerSnapshot; motor: RiderState };
 type Trigger = { kind: 'switch' | 'checkpoint' | 'hazard' | 'exit' | 'pickup'; rect: Rect; pickup?: PickupSpec };
 export type MovementCue = {
-  kind: 'doubleJump' | 'wallJump' | 'tetherCast' | 'tetherLatch' | 'crateCatch' | 'crateThrow' | 'npcStun' | 'boltFire';
+  kind:
+    | 'doubleJump'
+    | 'wallJump'
+    | 'tetherCast'
+    | 'tetherLatch'
+    | 'crateCatch'
+    | 'crateThrow'
+    | 'npcStun'
+    | 'boltFire'
+    | 'bossIntro'
+    | 'bossSlam'
+    | 'bossHit'
+    | 'bossDefeat';
   x: number;
   y: number;
   playerId?: string;
@@ -40,6 +53,7 @@ export class PlatformerWorld {
   readonly riders = new Map<string, Rider>();
   readonly crates = new Map<string, CrateBody>();
   readonly npcs = new Map<string, NpcActor>();
+  readonly boss?: GatekeeperBoss;
   private readonly byCollider = new Map<number, Rider>();
   private readonly byCrateCollider = new Map<number, CrateBody>();
   private readonly byNpcCollider = new Map<number, NpcActor>();
@@ -66,6 +80,7 @@ export class PlatformerWorld {
     crateStates?: CrateStates,
     npcStates?: NpcStates,
     boltStates?: readonly BoltState[],
+    bossState?: BossState,
   ) {
     const { world, rapier } = ctx;
     this.controller = world.createCharacterController(KCC_OFFSET);
@@ -102,6 +117,9 @@ export class PlatformerWorld {
     if (boltStates?.length) {
       this.bolts = boltStates.map(b => ({ ...b }));
       this.nextBoltId = Math.max(1, ...this.bolts.map(b => b.id + 1));
+    }
+    if (level.boss) {
+      this.boss = new GatekeeperBoss(level.boss, bossState);
     }
     this.presses = level.presses.map(spec => new GuidedPress(ctx, spec, tick, motions?.[spec.id]));
     // Populate Rapier's query pipeline without advancing dynamic presses before the first KCC movement.
@@ -140,6 +158,10 @@ export class PlatformerWorld {
 
   npcState(tick: number): { npcs?: NpcStates } {
     return readNpcStates(this.npcs, tick);
+  }
+
+  bossState(): { boss?: BossState } {
+    return this.boss ? { boss: this.boss.readState() } : {};
   }
 
   boltState(): { bolts?: BoltState[] } {
@@ -314,40 +336,59 @@ export class PlatformerWorld {
     for (const [id, crate] of this.crates) {
       crate.stepFree(dt, this.level.worldBounds, this.level.hazards, reeledCrates.has(id));
     }
-    if (this.npcs.size > 0) {
+    if (this.npcs.size > 0 || this.boss) {
       const targetPoses: TargetPose[] = [...this.riders.values()].map(r => {
         const p = r.body.nextTranslation();
         return { id: r.player.playerId, x: p.x, y: p.y, vx: r.player.vx, vy: r.player.vy };
       });
-      const threats: MovingThreat[] = [];
-      for (const crate of this.crates.values()) {
-        if (crate.heldBy) continue;
-        const v = crate.body.linvel();
-        if (Math.hypot(v.x, v.y) > 2.5) {
-          const p = crate.body.translation();
-          threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(crate.spec.width, crate.spec.height) / 2 });
+      if (this.npcs.size > 0) {
+        const threats: MovingThreat[] = [];
+        for (const crate of this.crates.values()) {
+          if (crate.heldBy) continue;
+          const v = crate.body.linvel();
+          if (Math.hypot(v.x, v.y) > 2.5) {
+            const p = crate.body.translation();
+            threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(crate.spec.width, crate.spec.height) / 2 });
+          }
+        }
+        for (const other of this.npcs.values()) {
+          if (other.heldBy || !other.isStunned(tick)) continue;
+          const v = other.body.linvel();
+          if (Math.hypot(v.x, v.y) > 3.5) {
+            const p = other.body.translation();
+            threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(other.spec.width, other.spec.height) / 2 });
+          }
+        }
+        const hasLos = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+          const dx = to.x - from.x;
+          const dy = to.y - from.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 0.2) return true;
+          return this.tetherLineOfSight(from, { x: dx / dist, y: dy / dist }, dist) >= dist - 0.35;
+        };
+        for (const [id, npc] of this.npcs) {
+          npc.step(tick, dt, this.level, switches, targetPoses, threats, reeledNpcs.has(id), hasLos, bolt => {
+            this.bolts.push({ id: this.nextBoltId++, ...bolt });
+            this.pendingCues.push({ kind: 'boltFire', x: bolt.x, y: bolt.y });
+          });
         }
       }
-      for (const other of this.npcs.values()) {
-        if (other.heldBy || !other.isStunned(tick)) continue;
-        const v = other.body.linvel();
-        if (Math.hypot(v.x, v.y) > 3.5) {
-          const p = other.body.translation();
-          threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(other.spec.width, other.spec.height) / 2 });
+      if (this.boss) {
+        const res = this.boss.step(
+          tick,
+          dt,
+          targetPoses,
+          bolt => {
+            this.bolts.push({ id: this.nextBoltId++, ...bolt });
+          },
+          cue => {
+            this.pendingCues.push(cue);
+          },
+        );
+        if (res.defeatedSwitch && switches[res.defeatedSwitch] === undefined) {
+          switches[res.defeatedSwitch] = tick;
+          this.updateDoors(switches, tick);
         }
-      }
-      const hasLos = (from: { x: number; y: number }, to: { x: number; y: number }) => {
-        const dx = to.x - from.x;
-        const dy = to.y - from.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist < 0.2) return true;
-        return this.tetherLineOfSight(from, { x: dx / dist, y: dy / dist }, dist) >= dist - 0.35;
-      };
-      for (const [id, npc] of this.npcs) {
-        npc.step(tick, dt, this.level, switches, targetPoses, threats, reeledNpcs.has(id), hasLos, bolt => {
-          this.bolts.push({ id: this.nextBoltId++, ...bolt });
-          this.pendingCues.push({ kind: 'boltFire', x: bolt.x, y: bolt.y });
-        });
       }
     }
   }
@@ -421,6 +462,64 @@ export class PlatformerWorld {
           rider.motor.airJumpsLeft = maxAirJumps(rider.motor, tick);
           this.pendingCues.push({ kind: 'npcStun', x: np.x, y: np.y, playerId: rider.player.playerId });
         } else {
+          hurt.add(rider);
+        }
+      }
+    }
+
+    // 2b. Boss combat: thrown crates / stunned NPCs deal damage; stomping vulnerable crown deals damage; armored crown safely bounces.
+    if (this.boss && this.boss.isActive()) {
+      const boss = this.boss;
+      for (const crate of this.crates.values()) {
+        if (crate.heldBy || !boss.canTakeDamage(tick)) continue;
+        const cv = crate.body.linvel();
+        // Only an actively thrown/moving crate hurts the boss; leaping/charging past a stationary shelf crate must not self-damage.
+        if (Math.hypot(cv.x, cv.y) < 3.5) continue;
+        const cp = crate.body.translation();
+        const relVx = cv.x - boss.vx;
+        const relVy = cv.y - boss.vy;
+        if (Math.hypot(relVx, relVy) < 3.5) continue;
+        if (Math.abs(cp.x - boss.x) <= crate.spec.width / 2 + boss.halfW + 0.1
+          && Math.abs(cp.y - boss.y) <= crate.spec.height / 2 + boss.halfH + 0.1) {
+          if (boss.applyDamage(tick, Math.sign(cv.x || relVx || 1), cue => this.pendingCues.push(cue))) {
+            // Rebound physically off the boss chassis onto the arena floor so players must retrieve or rotate crates.
+            const reboundDir = Math.sign(cp.x - boss.x) || -Math.sign(cv.x || 1);
+            crate.body.setLinvel({ x: reboundDir * 4.2, y: -4.8 }, true);
+          }
+        }
+      }
+      for (const npc of this.npcs.values()) {
+        if (npc.heldBy || !npc.isStunned(tick) || !boss.canTakeDamage(tick)) continue;
+        const nv = npc.body.linvel();
+        if (Math.hypot(nv.x, nv.y) < 4.5) continue;
+        const np = npc.body.translation();
+        const relVx = nv.x - boss.vx;
+        const relVy = nv.y - boss.vy;
+        if (Math.hypot(relVx, relVy) < 4.5) continue;
+        if (Math.abs(np.x - boss.x) <= npc.spec.width / 2 + boss.halfW + 0.1
+          && Math.abs(np.y - boss.y) <= npc.spec.height / 2 + boss.halfH + 0.1) {
+          if (boss.applyDamage(tick, Math.sign(relVx || 1), cue => this.pendingCues.push(cue))) {
+            npc.body.setLinvel({ x: -Math.sign(relVx || 1) * 3.2, y: -3.2 }, true);
+          }
+        }
+      }
+      for (const rider of this.riders.values()) {
+        const rp = rider.body.translation();
+        if (Math.abs(rp.x - boss.x) > boss.halfW + 0.34
+          || Math.abs(rp.y - boss.y) > boss.halfH + CAPSULE_HALF_HEIGHT - 0.04) {
+          continue;
+        }
+        const stomped = rider.player.vy > 0.2 && rp.y < boss.y - boss.halfH * 0.42;
+        if (stomped) {
+          if (boss.isVulnerableToStomp() && boss.applyDamage(tick, Math.sign(boss.x - rp.x) || 1, cue => this.pendingCues.push(cue))) {
+            rider.player.vy = -12.0;
+          } else {
+            // Armored crown bounces the rider safely upward instead of dealing cheap contact damage.
+            rider.player.vy = -9.6;
+            this.pendingCues.push({ kind: 'tetherCast', x: boss.x, y: boss.y - boss.halfH, playerId: rider.player.playerId });
+          }
+          rider.motor.airJumpsLeft = maxAirJumps(rider.motor, tick);
+        } else if (!boss.isHarmless()) {
           hurt.add(rider);
         }
       }

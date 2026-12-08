@@ -1,6 +1,6 @@
 import type { GameFrameSampling } from '../types';
 import type { PressMotion } from './springPress';
-import type { BoltState, CrateState, NpcState } from './state';
+import type { BoltState, BossState, CrateState, NpcState } from './state';
 import { findLevel } from './levels';
 
 export const platformerFrameSampling: GameFrameSampling = {
@@ -17,13 +17,15 @@ function interpolateDynamicState(
   const presses = interpolatePresses(baseState.presses, otherState.presses, towardOther);
   const crates = interpolateCrates(baseState.crates, otherState.crates, towardOther);
   const npcs = interpolateNpcs(baseState.npcs, otherState.npcs, towardOther);
+  const boss = interpolateBoss(baseState.boss, otherState.boss, towardOther);
   const bolts = interpolateBolts(baseState.bolts, otherState.bolts, towardOther);
-  if (!presses && !crates && !npcs && !bolts) return baseState;
+  if (!presses && !crates && !npcs && !boss && !bolts) return baseState;
   return {
     ...baseState,
     ...(presses ? { presses } : {}),
     ...(crates ? { crates } : {}),
     ...(npcs ? { npcs } : {}),
+    ...(boss ? { boss } : {}),
     ...(bolts ? { bolts } : {}),
   };
 }
@@ -100,6 +102,20 @@ function interpolateNpcs(
   return changed ? nextNpcs : undefined;
 }
 
+function interpolateBoss(
+  currBoss: unknown,
+  prevBoss: unknown,
+  towardOther: number,
+): BossState | undefined {
+  if (!isBoss(currBoss) || !isBoss(prevBoss)) return undefined;
+  if (Math.hypot(currBoss.x - prevBoss.x, currBoss.y - prevBoss.y) >= 4.5) return undefined;
+  return {
+    ...currBoss,
+    x: currBoss.x + (prevBoss.x - currBoss.x) * towardOther,
+    y: currBoss.y + (prevBoss.y - currBoss.y) * towardOther,
+  };
+}
+
 function interpolateBolts(
   currBolts: unknown,
   prevBolts: unknown,
@@ -139,6 +155,10 @@ function isCrate(value: unknown): value is CrateState {
 
 function isNpc(value: unknown): value is NpcState {
   return isRecord(value) && typeof value.x === 'number' && typeof value.y === 'number';
+}
+
+function isBoss(value: unknown): value is BossState {
+  return isRecord(value) && typeof value.x === 'number' && typeof value.y === 'number' && typeof value.hp === 'number';
 }
 
 function isBolt(value: unknown): value is BoltState {

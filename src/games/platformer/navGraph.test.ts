@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { levelById, startingLevels } from './levels';
 import { caverns } from './levels/caverns';
+import { gatekeeper } from './levels/gatekeeper';
 import { vault } from './levels/vault';
 import { validatePlatformerLevel } from './levelSchema';
 import { buildPlatformerNavGraph, findNavPath, findTapNavPath, getPlatformerNavGraph, RIDER_TRAVERSAL_PROFILE } from './navGraph';
@@ -95,8 +96,8 @@ describe('platformer Link-Graph A*', () => {
     expect(vaultDown!.some(w => w.action === 'jump' || w.action === 'doubleJump')).toBe(false);
   });
 
-  it('builds deterministic, valid, in-bounds graphs across all five campaign stages', () => {
-    expect(startingLevels.map(l => l.id)).toEqual(['floodgate', 'bellows', 'pressworks', 'vault', 'caverns']);
+  it('builds deterministic, valid, in-bounds graphs across all six campaign stages', () => {
+    expect(startingLevels.map(l => l.id)).toEqual(['floodgate', 'bellows', 'pressworks', 'vault', 'caverns', 'gatekeeper']);
     for (const { id } of startingLevels) {
       const level = levelById(id);
       expect(() => validatePlatformerLevel(level)).not.toThrow();
@@ -162,5 +163,13 @@ describe('platformer Link-Graph A*', () => {
     const padTargets = graph.edges[padNode.id].filter(e => e.action === 'bouncePad').map(e => graph.nodes[e.to]);
     expect(padTargets.length).toBe(1);
     expect(padTargets[0].x).toBeLessThan(32.5);
+
+    // Gatekeeper boss chamber: exit stays gated until gatekeeper-warden is defeated, and bounce pad reaches catwalk.
+    const bossGraph = getPlatformerNavGraph(gatekeeper);
+    expect(findNavPath(bossGraph, { x: 10, y: 5.29 }, { x: 22.4, y: 5.29 }, {}, 10)).toBeUndefined();
+    const afterBoss = findNavPath(bossGraph, { x: 10, y: 5.29 }, { x: 22.4, y: 5.29 }, { 'gatekeeper-warden': 5 }, 10);
+    expect(afterBoss?.at(-1)?.x).toBeCloseTo(22.4, 0);
+    const toCatwalk = findNavPath(bossGraph, { x: -16, y: 5.29 }, { x: -9.5, y: 1.15 }, {}, 10);
+    expect(toCatwalk?.some(w => w.action === 'bouncePad')).toBe(true);
   });
 });

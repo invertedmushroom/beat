@@ -53,10 +53,40 @@ export type RiderState = {
   heldNpc?: string;
   tether?: TetherState;
 };
+export type BossActionState =
+  | 'dormant'
+  | 'intro'
+  | 'patrol'
+  | 'telegraph'
+  | 'leap'
+  | 'slam'
+  | 'volley'
+  | 'charge'
+  | 'vulnerable'
+  | 'hurt'
+  | 'defeated';
+export type BossState = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: -1 | 1;
+  hp: number;
+  maxHp: number;
+  phase: 1 | 2 | 3;
+  state: BossActionState;
+  stateUntil: number;
+  invulnUntil?: number;
+  attackIndex: number;
+  aimDx?: number;
+  aimDy?: number;
+  targetX?: number;
+};
 export type PlatformerState = {
   presses?: PressStates;
   crates?: CrateStates;
   npcs?: NpcStates;
+  boss?: BossState;
   bolts?: BoltState[];
   pickups?: Record<string, number>;
   levelId: string; switches: Record<string, number>; riders: RiderState[]; finishedTick: number | null;
@@ -154,9 +184,31 @@ function validNpcs(raw: unknown, level: PlatformerLevel) {
       && (n.aimDy === undefined || (typeof n.aimDy === 'number' && Number.isFinite(n.aimDy)));
   });
 }
+const BOSS_STATES = new Set<string>([
+  'dormant', 'intro', 'patrol', 'telegraph', 'leap', 'slam', 'volley', 'charge', 'vulnerable', 'hurt', 'defeated',
+]);
+function validBoss(raw: unknown, level: PlatformerLevel) {
+  if (!level.boss) return raw === undefined;
+  if (!record(raw)) return false;
+  return typeof raw.x === 'number' && Number.isFinite(raw.x) && Math.abs(raw.x) <= level.worldBounds.width / 2 + 1
+    && typeof raw.y === 'number' && Number.isFinite(raw.y) && Math.abs(raw.y) <= level.worldBounds.height / 2 + 1
+    && typeof raw.vx === 'number' && Number.isFinite(raw.vx)
+    && typeof raw.vy === 'number' && Number.isFinite(raw.vy)
+    && (raw.facing === -1 || raw.facing === 1)
+    && typeof raw.hp === 'number' && Number.isSafeInteger(raw.hp) && raw.hp >= 0 && raw.hp <= level.boss.maxHp
+    && raw.maxHp === level.boss.maxHp
+    && (raw.phase === 1 || raw.phase === 2 || raw.phase === 3)
+    && typeof raw.state === 'string' && BOSS_STATES.has(raw.state)
+    && tick(raw.stateUntil)
+    && optTick(raw.invulnUntil)
+    && typeof raw.attackIndex === 'number' && Number.isSafeInteger(raw.attackIndex) && raw.attackIndex >= 0
+    && (raw.aimDx === undefined || (typeof raw.aimDx === 'number' && Number.isFinite(raw.aimDx)))
+    && (raw.aimDy === undefined || (typeof raw.aimDy === 'number' && Number.isFinite(raw.aimDy)))
+    && (raw.targetX === undefined || (typeof raw.targetX === 'number' && Number.isFinite(raw.targetX)));
+}
 function validBolts(raw: unknown, level: PlatformerLevel) {
   if (raw === undefined) return true;
-  if (!Array.isArray(raw) || raw.length > 24) return false;
+  if (!Array.isArray(raw) || raw.length > 32) return false;
   return raw.every(b => record(b)
     && typeof b.id === 'number' && Number.isSafeInteger(b.id) && b.id >= 0
     && typeof b.x === 'number' && Number.isFinite(b.x) && Math.abs(b.x) <= level.worldBounds.width / 2 + 1
@@ -176,10 +228,11 @@ export function isPlatformerState(raw: unknown): raw is PlatformerState {
   return validPresses(raw.presses, level)
     && validCrates(raw.crates, level)
     && validNpcs(raw.npcs, level)
+    && validBoss(raw.boss, level)
     && validBolts(raw.bolts, level)
     && validPickups(raw.pickups, level)
     && validFinish(raw.finishedTick)
-    && Object.entries(raw.switches).every(([id, n]) => level.switches.some(s => s.id === id) && tick(n) && n >= 0);
+    && Object.entries(raw.switches).every(([id, n]) => (level.switches.some(s => s.id === id) || level.boss?.id === id) && tick(n) && n >= 0);
 }
 
 export function isPlatformerFrame(snapshot: Pick<EngineSnapshot, 'tick' | 'match' | 'players' | 'gameState'>) {

@@ -22,6 +22,13 @@ export type NpcSpec = Rect & {
   speed?: number;
   fireCooldownTicks?: number;
 };
+export type BossSpec = Rect & {
+  name: string;
+  maxHp: number;
+  arenaMinX: number;
+  arenaMaxX: number;
+  triggerX: number;
+};
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
   solids: Rect[]; switches: SwitchSpec[]; doors: DoorSpec[];
@@ -31,6 +38,7 @@ export type PlatformerLevel = {
   crates?: CrateSpec[];
   anchors?: AnchorSpec[];
   npcs?: NpcSpec[];
+  boss?: BossSpec;
   goal: { locked: string; open: string };
   sky: [zenith: string, horizon: string, glow: string];
 };
@@ -58,10 +66,15 @@ export function isDoorOpen(door: DoorSpec, level: PlatformerLevel, switches: Rea
 
 export function areExitSwitchesActive(level: PlatformerLevel, switches: Readonly<Record<string, number>>, tick: number): boolean {
   const requiredIds = level.exit.requires;
-  const targets = requiredIds
-    ? level.switches.filter(s => requiredIds.includes(s.id))
-    : level.switches;
-  return targets.every(s => isSwitchActive(s, switches, tick));
+  if (requiredIds) {
+    return requiredIds.every(id => {
+      const sw = level.switches.find(s => s.id === id);
+      return sw ? isSwitchActive(sw, switches, tick) : switches[id] !== undefined;
+    });
+  }
+  const switchesReady = level.switches.every(s => isSwitchActive(s, switches, tick));
+  const bossReady = !level.boss || switches[level.boss.id] !== undefined;
+  return switchesReady && bossReady;
 }
 
 function fits(rect: Rect, bounds: WorldBounds): boolean {
@@ -77,7 +90,8 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (!level.spawns.length || ![level.worldBounds.width, level.worldBounds.height].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid level bounds or spawns');
   const ids = new Set<string>();
   const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
-    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), ...(level.npcs ?? []), level.exit];
+    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), ...(level.npcs ?? []),
+    ...(level.boss ? [level.boss] : []), level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
     if (!fits(rect, level.worldBounds)) throw new Error('Geometry outside level: ' + rect.id);
@@ -99,6 +113,22 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   validatePresses(level);
   validatePickups(level);
   validateSwitchesAndCrates(level);
+  validateBoss(level);
+}
+
+function validateBoss(level: PlatformerLevel) {
+  const boss = level.boss;
+  if (!boss) return;
+  if (
+    !boss.name
+    || (boss.angle ?? 0) !== 0
+    || !Number.isSafeInteger(boss.maxHp) || boss.maxHp <= 0 || boss.maxHp > 30
+    || !Number.isFinite(boss.arenaMinX) || !Number.isFinite(boss.arenaMaxX) || boss.arenaMinX >= boss.arenaMaxX
+    || Math.abs(boss.arenaMinX) > level.worldBounds.width / 2 || Math.abs(boss.arenaMaxX) > level.worldBounds.width / 2
+    || !Number.isFinite(boss.triggerX) || Math.abs(boss.triggerX) > level.worldBounds.width / 2
+  ) {
+    throw new Error('Invalid boss: ' + boss.id);
+  }
 }
 
 function validateSwitchesAndCrates(level: PlatformerLevel) {
@@ -148,18 +178,19 @@ function validatePickups(level: PlatformerLevel) {
 
 function validateRoutes(level: PlatformerLevel): void {
   const switches = new Set(level.switches.map(s => s.id));
+  const triggers = new Set([...switches, ...(level.boss ? [level.boss.id] : [])]);
   for (const door of level.doors) {
     const reqs = doorRequirements(door);
     if (!reqs.length) throw new Error('Door missing opensWhen: ' + door.id);
     for (const ref of reqs) {
-      if (!switches.has(ref)) throw new Error('Unknown switch: ' + ref);
+      if (!triggers.has(ref)) throw new Error('Unknown switch or boss: ' + ref);
     }
   }
   for (const ref of level.movingPlatforms.map(p => p.startsWhen)) {
-    if (!switches.has(ref)) throw new Error('Unknown switch: ' + ref);
+    if (!triggers.has(ref)) throw new Error('Unknown switch or boss: ' + ref);
   }
   for (const ref of level.exit.requires ?? []) {
-    if (!switches.has(ref)) throw new Error('Unknown exit switch: ' + ref);
+    if (!triggers.has(ref)) throw new Error('Unknown exit switch or boss: ' + ref);
   }
   for (const ferry of level.movingPlatforms) {
     if (![ferry.travelTicks, ferry.dockTicks].every(n => Number.isSafeInteger(n) && n > 0)

@@ -18,6 +18,7 @@ import {
   type PlatformerLevel,
   type Rect,
 } from './levelSchema';
+import { plannedBossAttack } from './boss';
 import { DRONE_CHARGE_TICKS, npcTraversalProfile } from './npcs';
 import { findTapNavPath, getPlatformerNavGraph, type NavEdgeAction } from './navGraph';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
@@ -424,7 +425,140 @@ function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: Plat
   for (const r of level.movingPlatforms) drawFerry(c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
   drawCrates(c, cam, level.crates, state);
   drawNpcsAndBolts(c, cam, level.npcs, state, tick);
+  drawBoss(c, cam, level, state, tick);
   portal(c, cam, level.exit, open);
+}
+
+function drawBoss(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number) {
+  const spec = level.boss;
+  const boss = state.boss;
+  if (!spec || !boss) return;
+
+  const p = worldToViewport(cam, boss.x, boss.y);
+  const s = cam.scale;
+  const w = spec.width * s;
+  const h = spec.height * s;
+  const phaseColor = boss.phase === 3 ? '#ff5d6c' : boss.phase === 2 ? '#ffb347' : '#f5d061';
+  const flashing = boss.invulnUntil !== undefined && boss.invulnUntil > tick && Math.floor(tick / 2) % 2 === 0;
+
+  c.save();
+  // Attack telegraphs drawn behind the boss body.
+  if (boss.state === 'telegraph') {
+    const upcoming = plannedBossAttack(boss.phase, boss.attackIndex);
+    if (upcoming === 'volley') {
+      const dx = boss.aimDx ?? boss.facing;
+      const dy = boss.aimDy ?? 0;
+      const from = worldToViewport(cam, boss.x + dx * (spec.width / 2), boss.y - 0.35 + dy * 0.4);
+      const to = worldToViewport(cam, boss.x + dx * 12, boss.y - 0.35 + dy * 12);
+      c.strokeStyle = 'rgba(255, 110, 96, 0.72)';
+      c.lineWidth = Math.max(1.5, s * 0.06);
+      c.setLineDash([7, 5]);
+      c.beginPath();
+      c.moveTo(from.x, from.y);
+      c.lineTo(to.x, to.y);
+      c.stroke();
+      c.setLineDash([]);
+    } else if (upcoming === 'leap' && boss.targetX !== undefined) {
+      const land = worldToViewport(cam, boss.targetX, spec.y + spec.height / 2);
+      c.strokeStyle = 'rgba(255, 160, 80, 0.85)';
+      c.lineWidth = Math.max(2, s * 0.07);
+      c.beginPath();
+      c.ellipse(land.x, land.y, spec.width * s * 0.55, s * 0.22, 0, 0, Math.PI * 2);
+      c.stroke();
+    } else if (upcoming === 'charge') {
+      const dir = boss.facing;
+      const tipX = p.x + dir * (w * 0.9);
+      c.strokeStyle = '#ff8b5a';
+      c.lineWidth = Math.max(2.5, s * 0.09);
+      c.beginPath();
+      c.moveTo(p.x + dir * (w * 0.52), p.y - h * 0.12);
+      c.lineTo(tipX, p.y);
+      c.lineTo(p.x + dir * (w * 0.52), p.y + h * 0.12);
+      c.stroke();
+    }
+  }
+
+  if (boss.state === 'defeated') {
+    c.globalAlpha = 0.52;
+    c.fillStyle = '#332c38';
+    c.fillRect(p.x - w / 2, p.y + h * 0.08, w, h * 0.42);
+    c.fillStyle = '#5c4e61';
+    c.fillRect(p.x - w * 0.36, p.y + h * 0.15, w * 0.72, h * 0.14);
+    c.restore();
+    return;
+  }
+
+  // Heavy bronze-iron clockwork chassis.
+  c.fillStyle = flashing ? '#fff3d6' : boss.state === 'vulnerable' ? '#364d59' : '#4a3040';
+  c.fillRect(p.x - w / 2, p.y - h / 2, w, h);
+  c.strokeStyle = boss.state === 'vulnerable' ? '#67e8f9' : phaseColor;
+  c.lineWidth = Math.max(2, s * 0.08);
+  c.strokeRect(p.x - w / 2, p.y - h / 2, w, h);
+
+  // Armored shoulder trim & core furnace window.
+  c.fillStyle = flashing ? '#ffffff' : '#73424c';
+  c.fillRect(p.x - w * 0.48, p.y - h * 0.46, w * 0.96, h * 0.2);
+  c.fillStyle = boss.state === 'dormant' ? '#667580' : phaseColor;
+  const eyeX = p.x + boss.facing * w * 0.18;
+  c.beginPath();
+  c.arc(eyeX, p.y - h * 0.12, s * 0.28, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = '#1b1426';
+  c.beginPath();
+  c.arc(eyeX + boss.facing * s * 0.08, p.y - h * 0.12, s * 0.11, 0, Math.PI * 2);
+  c.fill();
+
+  // Exposed glowing crown during vulnerable stomp window.
+  if (boss.state === 'vulnerable') {
+    const pulse = 0.78 + Math.sin(tick * 0.38) * 0.22;
+    c.fillStyle = `rgba(103, 232, 249, ${pulse.toFixed(2)})`;
+    c.beginPath();
+    c.moveTo(p.x - w * 0.34, p.y - h * 0.5);
+    c.lineTo(p.x - w * 0.18, p.y - h * 0.72);
+    c.lineTo(p.x, p.y - h * 0.54);
+    c.lineTo(p.x + w * 0.18, p.y - h * 0.72);
+    c.lineTo(p.x + w * 0.34, p.y - h * 0.5);
+    c.closePath();
+    c.fill();
+    c.fillStyle = '#cffafe';
+    c.font = 'bold 11px system-ui';
+    c.textAlign = 'center';
+    c.fillText('STOMP!', p.x, p.y - h * 0.78);
+  }
+  c.restore();
+}
+
+function drawBossHud(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState) {
+  const spec = level.boss;
+  const boss = state.boss;
+  if (!spec || !boss || boss.state === 'dormant' || boss.state === 'defeated') return;
+  const w = Math.min(280, cam.viewportWidth - 36);
+  const x = (cam.viewportWidth - w) / 2;
+  const y = cam.viewportWidth < 370 ? 184 : 122;
+  c.save();
+  c.fillStyle = 'rgba(22, 16, 30, 0.88)';
+  c.fillRect(x, y, w, 34);
+  c.strokeStyle = boss.phase === 3 ? '#ff5d6c' : boss.phase === 2 ? '#ffb347' : '#f5d061';
+  c.lineWidth = 1.5;
+  c.strokeRect(x, y, w, 34);
+  c.fillStyle = '#ffe5ae';
+  c.font = 'bold 11px system-ui';
+  c.textAlign = 'left';
+  const roman = boss.phase === 3 ? 'III' : boss.phase === 2 ? 'II' : 'I';
+  c.fillText(`${spec.name.toUpperCase()} · PHASE ${roman}`, x + 10, y + 13);
+  c.textAlign = 'right';
+  c.fillStyle = boss.state === 'vulnerable' ? '#67e8f9' : '#d7e7ea';
+  c.fillText(boss.state === 'intro' ? 'AWAKENING' : boss.state === 'vulnerable' ? 'EXPOSED' : `${boss.hp}/${boss.maxHp}`, x + w - 10, y + 13);
+  const segGap = 4;
+  const barW = w - 20;
+  const segW = (barW - segGap * (boss.maxHp - 1)) / boss.maxHp;
+  for (let i = 0; i < boss.maxHp; i++) {
+    c.fillStyle = i < boss.hp
+      ? (boss.phase === 3 ? '#ff5d6c' : boss.phase === 2 ? '#ffb347' : '#9ef3ce')
+      : 'rgba(255, 255, 255, 0.14)';
+    c.fillRect(x + 10 + i * (segW + segGap), y + 19, segW, 9);
+  }
+  c.restore();
 }
 
 export function alignRemoteRiderX(
@@ -621,6 +755,10 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       crateThrow: { sound: 'sweep', haptic: 'light' },
       npcStun: { sound: 'impact', haptic: 'light', hitStopMs: 28 },
       boltFire: { sound: 'sweep' },
+      bossIntro: { sound: 'sweep', haptic: 'heavy' },
+      bossSlam: { sound: 'impact', haptic: 'heavy', hitStopMs: 32 },
+      bossHit: { sound: 'impact', haptic: 'heavy', hitStopMs: 42 },
+      bossDefeat: { sound: 'chime', haptic: 'goal', hitStopMs: 65 },
       checkpoint: { sound: 'chime' },
       land: { sound: 'impact' },
       hazard: { sound: 'noise', haptic: 'heavy', hitStopMs: 40 },
@@ -652,6 +790,7 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       particles(c, cam, snapshot, drawTick);
       const goal = snapshot.match.finished ? 'Beacon reached · Crossing complete' : open ? level.goal.open : level.goal.locked;
       drawGoal(c, cam, goal, crossingReadout(snapshot.tick, state.finishedTick, options.localPlayerId));
+      drawBossHud(c, cam, level, state);
     },
   };
 }
