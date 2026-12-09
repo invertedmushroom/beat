@@ -5,6 +5,7 @@ import { buildPlatformerNavGraph, findNavPath, findTapNavPath, getPlatformerNavG
 import { npcTraversalProfile } from './npcs';
 
 const caverns = levelById('caverns');
+const floodgate = levelById('floodgate');
 const gatekeeper = levelById('gatekeeper');
 const powderworks = levelById('powderworks');
 const vault = levelById('vault');
@@ -191,5 +192,66 @@ describe('platformer Link-Graph A*', () => {
     expect(afterBoss?.at(-1)?.x).toBeCloseTo(22.4, 0);
     const toCatwalk = findNavPath(bossGraph, { x: -16, y: 5.29 }, { x: -9.5, y: 1.15 }, {}, 10);
     expect(toCatwalk?.some(w => w.action === 'bouncePad')).toBe(true);
+  });
+
+  it('routes tap-to-move onto live moving platforms across their full deck and height envelope while respecting closed gates', () => {
+    // West-docked ferry sits at x = -2.35 ([-4.05, -0.65]), deck top = 3.0 (standY = 2.29).
+    for (const tap of [
+      { x: -3.2, y: 2.5 },
+      { x: -2.35, y: 0.9 }, // comfortably above deck
+      { x: -1.2, y: 2.5 }, // far half of boat deck
+      { x: -2.0, y: 3.7 }, // boat hull
+    ]) {
+      const route = findTapNavPath(floodgate, { x: -5.5, y: 2.26 }, tap, { sluice: 1 }, 5);
+      expect(route, JSON.stringify(tap)).toBeDefined();
+      expect(route!.at(-1)!.x).toBeCloseTo(tap.x, 1);
+      expect(route!.at(-1)!.y).toBeCloseTo(2.29, 1);
+    }
+
+    // Closed gate blocks boarding from behind the gate; opening it routes straight through onto the ferry.
+    expect(findTapNavPath(floodgate, { x: -12, y: 2.26 }, { x: -2.35, y: 2.5 }, {}, 5)).toBeUndefined();
+    const throughGate = findTapNavPath(floodgate, { x: -12, y: 2.26 }, { x: -2.35, y: 2.5 }, { sluice: 1 }, 5);
+    expect(throughGate?.at(-1)?.x).toBeCloseTo(-2.35, 1);
+
+    // Ferry mid-harbour (unreachable from either quay) does not produce a bogus walk route.
+    expect(findTapNavPath(floodgate, { x: -5.5, y: 2.26 }, { x: 2.5, y: 2.5 }, { sluice: 1 }, 135)).toBeUndefined();
+
+    // East-docked ferry (toX = 7.35) can be boarded from east-quay when tapping above/across its deck.
+    const fromEast = findTapNavPath(floodgate, { x: 12, y: 2.26 }, { x: 6.2, y: 1.1 }, { sluice: 1 }, 200);
+    expect(fromEast?.at(-1)?.x).toBeCloseTo(6.2, 1);
+  });
+
+  it('preserves the launch node when replanning past the midpoint before a jump takeoff', () => {
+    const stalkerSpec = caverns.npcs!.find(n => n.id === 'cavern-stalker')!;
+    const climberGraph = getPlatformerNavGraph(caverns, npcTraversalProfile(stalkerSpec));
+    // At x = -16.5 on low-ceiling, nearest node snaps to takeoff node (-15.45, 1.79).
+    // findNavPath must prepend walk(-15.45) before doubleJump(-12.65) so the climber clears upper-gallery.
+    const route = findNavPath(climberGraph, { x: -16.5, y: 1.81 }, { x: -22, y: -2.31 }, {}, 0);
+    expect(route).toBeDefined();
+    expect(route![0].action).toBe('walk');
+    expect(route![0].x).toBeCloseTo(-15.45, 1);
+    expect(route![1].action).toBe('doubleJump');
+    expect(route![1].x).toBeCloseTo(-12.65, 1);
+  });
+
+  it('connects Gatekeeper crown-perch directly to lower catwalks via downward jump instead of detouring through the floor bounce pad', () => {
+    // crown-perch right edge (2.50, -1.85) -> east-catwalk left node (6.85, 1.15) is too wide for a walk-off drop,
+    // so the graph should expose a direct downward jump across the gap while still using drop/oneWayDrop onto chamber-floor.
+    const toEast = findTapNavPath(gatekeeper, { x: 2.3, y: -1.85 }, { x: 6.85, y: 1.15 }, {}, 10);
+    expect(toEast).toBeDefined();
+    expect(toEast!.some(w => w.action === 'jump')).toBe(true);
+    expect(toEast!.some(w => w.action === 'bouncePad')).toBe(false);
+    expect(toEast!.every(w => w.y < 2.0)).toBe(true);
+
+    const toWest = findTapNavPath(gatekeeper, { x: -2.3, y: -1.85 }, { x: -6.85, y: 1.15 }, {}, 10);
+    expect(toWest).toBeDefined();
+    expect(toWest!.some(w => w.action === 'jump')).toBe(true);
+    expect(toWest!.some(w => w.action === 'bouncePad')).toBe(false);
+
+    // Dropping straight down onto chamber-floor still uses drop/oneWayDrop (never a redundant downward jump).
+    const toFloor = findTapNavPath(gatekeeper, { x: 2.3, y: -1.85 }, { x: 5.75, y: 5.29 }, {}, 10);
+    expect(toFloor).toBeDefined();
+    expect(toFloor!.some(w => w.action === 'drop' || w.action === 'oneWayDrop')).toBe(true);
+    expect(toFloor!.some(w => w.action === 'jump' || w.action === 'doubleJump')).toBe(false);
   });
 });

@@ -27,6 +27,7 @@ const CLIMBER_AIR_JUMP_SPEED = 9.6;
 const CLIMBER_PAD_JUMP_SPEED = 16.8;
 const NAV_REPLAN_TICKS = 12;
 const NAV_FAILED_COOLDOWN_TICKS = 18;
+const CHASE_DISENGAGE_MULT = 1.45;
 export const DRONE_CHARGE_TICKS = 14;
 export const DRONE_BOLT_SPEED = 11.5;
 const DRONE_BOLT_LIFETIME = 75;
@@ -69,6 +70,7 @@ export class NpcActor {
   private waypointJumped = false;
   private usedAirJump = false;
   private stuckTicks = 0;
+  private chasedRiderId: string | undefined;
   /** Transient counter for diagnostics/tests; never replicated in wire snapshots. */
   navSearchCount = 0;
 
@@ -122,6 +124,7 @@ export class NpcActor {
   stun(tick: number, durationTicks = STUN_DURATION_TICKS, knockVx?: number, knockVy?: number) {
     this.stunUntil = Math.max(this.stunUntil ?? 0, tick + durationTicks);
     this.chargeTicks = 0;
+    this.chasedRiderId = undefined;
     const v = this.body.linvel();
     this.body.setLinvel({ x: knockVx ?? v.x * 0.4, y: knockVy ?? Math.min(v.y, -2.5) }, true);
   }
@@ -162,6 +165,7 @@ export class NpcActor {
     this.waypointJumped = false;
     this.usedAirJump = false;
     this.stuckTicks = 0;
+    this.chasedRiderId = undefined;
     this.collider.setEnabled(!this.heldBy);
     this.body.setTranslation({ x: state.x, y: state.y }, true);
     this.body.setLinvel({ x: state.vx, y: state.vy }, true);
@@ -234,6 +238,7 @@ export class NpcActor {
     this.waypointJumped = false;
     this.usedAirJump = false;
     this.stuckTicks = 0;
+    this.chasedRiderId = undefined;
     this.collider.setEnabled(true);
     this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, true);
     this.body.setLinvel({ x: 0, y: 0 }, true);
@@ -360,7 +365,7 @@ export class NpcActor {
       vx = chosenDir * (target ? baseSpeed * 1.28 : baseSpeed);
     }
     const feetY = pos.y + this.spec.height / 2;
-    const grounded = hasFloorAt(level, pos.x, feetY) && Math.abs(v.y) < 0.35;
+    const grounded = isSupportedByFloor(level, pos.x, feetY, this.spec.width / 2) && Math.abs(v.y) < 0.35;
     let nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
     if (
       this.spec.kind === 'climber'
@@ -388,10 +393,17 @@ export class NpcActor {
     const aggro = this.spec.aggroRange ?? 14;
     const baseSpeed = this.spec.speed ?? 3.4;
     const feetY = pos.y + this.spec.height / 2;
-    const grounded = hasFloorAt(level, pos.x, feetY) && Math.abs(v.y) < 0.35;
+    const grounded = isSupportedByFloor(level, pos.x, feetY, this.spec.width / 2) && Math.abs(v.y) < 0.35;
     if (grounded) this.usedAirJump = false;
 
-    const target = nearestTarget(pos, riders, aggro);
+    let target = nearestTarget(pos, riders, aggro);
+    if (!target && this.chasedRiderId) {
+      const tracked = riders.find(r => r.id === this.chasedRiderId);
+      if (tracked && Math.hypot(tracked.x - pos.x, tracked.y - pos.y) <= aggro * CHASE_DISENGAGE_MULT) {
+        target = tracked;
+      }
+    }
+    this.chasedRiderId = target?.id;
     const awayFromHome = Math.abs(pos.y - this.spec.y) > 1.2 || Math.abs(pos.x - this.spec.x) > this.spec.patrolRadius + 1.0;
     const destination = target ?? (awayFromHome ? { x: this.spec.x, y: this.spec.y } : undefined);
     if (!destination) {
@@ -445,6 +457,12 @@ export class NpcActor {
     while (this.navIndex < this.navPath.length) {
       const wp = this.navPath[this.navIndex];
       const nextAction = this.navPath[this.navIndex + 1]?.action;
+      const mustLandHere =
+        nextAction === 'jump'
+        || nextAction === 'doubleJump'
+        || nextAction === 'oneWayDrop'
+        || nextAction === 'bouncePad';
+      if (mustLandHere && !grounded) break;
       const upwardStep = wp.action === 'jump' || wp.action === 'doubleJump' || wp.action === 'bouncePad';
       const belowTolY = upwardStep ? 0.35 : 0.95;
       if (nextAction === 'bouncePad') {
@@ -460,8 +478,8 @@ export class NpcActor {
           break;
         }
       } else {
-        // Don't jump 0.65 m early before reaching a takeoff edge; wait until close to the launch node.
-        const tolX = nextAction === 'jump' || nextAction === 'doubleJump' ? 0.25 : 0.65;
+        // Don't launch/drop 0.65 m early before reaching the takeoff or one-way drop node.
+        const tolX = nextAction === 'jump' || nextAction === 'doubleJump' || nextAction === 'oneWayDrop' ? 0.25 : 0.65;
         if (Math.abs(wp.x - pos.x) <= tolX && pos.y - wp.y <= belowTolY && wp.y - pos.y <= 0.95) {
           this.navIndex += 1;
           this.waypointJumped = false;
@@ -546,7 +564,7 @@ export class NpcActor {
       // Hop cleanly over low floor lips (such as bounce-pad edges) that dynamic cuboids cannot auto-step.
       nextVy = -6.2;
       this.lastJumpTick = tick;
-    } else if (action === 'oneWayDrop' && grounded && dy > 0.35 && onOneWayLedge(level, pos.x, feetY)) {
+    } else if (action === 'oneWayDrop' && grounded && dy > 0.35 && onOneWayLedge(level, pos.x, feetY, this.spec.width / 2)) {
       // Nudge cleanly below the thin one-way shelf when dropping down a shaft.
       this.body.setTranslation({ x: pos.x, y: pos.y + 0.48 }, true);
       nextVy = Math.max(nextVy, 2.5);
@@ -578,7 +596,14 @@ export class NpcActor {
     const aggro = this.spec.aggroRange ?? 13;
     const speed = this.spec.speed ?? 3.6;
     const fireCooldown = this.spec.fireCooldownTicks ?? 84;
-    const target = nearestTarget(pos, riders, aggro);
+    let target = nearestTarget(pos, riders, aggro);
+    if (!target && this.chasedRiderId) {
+      const tracked = riders.find(r => r.id === this.chasedRiderId);
+      if (tracked && Math.hypot(tracked.x - pos.x, tracked.y - pos.y) <= aggro * CHASE_DISENGAGE_MULT) {
+        target = tracked;
+      }
+    }
+    this.chasedRiderId = target?.id;
 
     clearContextMap(this.contextMap);
     if (target) {
@@ -719,6 +744,17 @@ function hasFloorAt(level: PlatformerLevel, x: number, feetY: number): boolean {
   return level.solids.some(check) || level.oneWay.some(check) || level.bouncePads.some(check);
 }
 
+/** Matches Rapier's cuboid foot support so climbers overhanging a shelf lip still read as grounded. */
+function isSupportedByFloor(level: PlatformerLevel, x: number, feetY: number, halfW: number): boolean {
+  const reach = Math.max(0.05, halfW - 0.02);
+  const check = (rect: Rect) => {
+    if ((rect.angle ?? 0) !== 0) return false;
+    const top = rect.y - rect.height / 2;
+    return x + reach >= rect.x - rect.width / 2 && x - reach <= rect.x + rect.width / 2 && Math.abs(feetY - top) <= 0.32;
+  };
+  return level.solids.some(check) || level.oneWay.some(check) || level.bouncePads.some(check);
+}
+
 function bouncePadAt(level: PlatformerLevel, x: number, feetY: number): Rect | undefined {
   return level.bouncePads.find(pad => {
     const top = pad.y - pad.height / 2;
@@ -781,10 +817,10 @@ function overlapsAny(x: number, y: number, w: number, h: number, rects: readonly
   return rects.some(r => Math.abs(x - r.x) < (w + r.width) / 2 && Math.abs(y - r.y) < (h + r.height) / 2);
 }
 
-function onOneWayLedge(level: PlatformerLevel, x: number, feetY: number): boolean {
+function onOneWayLedge(level: PlatformerLevel, x: number, feetY: number, halfW: number): boolean {
   return level.oneWay.some(ledge => {
     const top = ledge.y - ledge.height / 2;
-    return Math.abs(x - ledge.x) <= ledge.width / 2 + 0.25 && Math.abs(feetY - top) <= 0.28;
+    return Math.abs(x - ledge.x) <= ledge.width / 2 + halfW + 0.05 && Math.abs(feetY - top) <= 0.28;
   });
 }
 

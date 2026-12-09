@@ -1765,3 +1765,104 @@ it('lets riders and NPCs pass freely through spent barrel pads and keeps resting
     expect(wayfindingPostTopY(level) + 2.6).toBeCloseTo(floor.y - floor.height / 2, 3);
   }
 });
+
+it('boards Floodgate Ferry cleanly via tap-to-move and lets cavern-stalker climb up to riders standing directly above it', () => {
+  // 1. Tap-to-move boards Floodgate Ferry when clicking the far side of the deck or comfortably above it.
+  for (const tap of [{ x: -1.2, y: 2.5 }, { x: -2.35, y: 0.9 }]) {
+    const m = match(undefined, floodgate.id);
+    m.add('rider', -5.5, 2.26);
+    m.advance(6);
+    const res = playTap(m, tap, 60);
+    const endSnap = res.frames.at(-1)!;
+    expect((endSnap.gameState as PlatformerState).riders[0].support, JSON.stringify({ tap, route: res.route, end: endSnap.players[0] })).toBe('ferry');
+    expect(endSnap.players[0].x).toBeGreaterThan(-3.8);
+  }
+
+  // 2. cavern-stalker reaches riders directly above on upper-gallery (-22), west on upper-gallery (-28),
+  // and across all three tiers from the cavern floor (-16, 5.5 -> -16, -2.31) without early-jump bonks or aggro drops.
+  for (const [label, stalkerStart, riderPos, budget] of [
+    ['direct-above', undefined, { x: -22, y: -2.31 }, 240],
+    ['west-gallery', undefined, { x: -28, y: -2.31 }, 280],
+    ['floor-three-tier', { x: -16, y: 5.5 }, { x: -16, y: -2.31 }, 240],
+  ] as const) {
+    const base = match(undefined, caverns.id);
+    base.add('rider', riderPos.x, riderPos.y);
+    let run = base;
+    if (stalkerStart) {
+      const s0 = base.sim.readSnapshot();
+      const st0 = s0.gameState as PlatformerState;
+      run = match({
+        ...s0,
+        gameState: {
+          ...st0,
+          npcs: {
+            ...st0.npcs!,
+            'cavern-stalker': { ...st0.npcs!['cavern-stalker'], x: stalkerStart.x, y: stalkerStart.y },
+          },
+        },
+      }, caverns.id);
+    }
+    const caught = until(run, s => s.players[0].respawnTick > 0, budget);
+    expect(caught.players[0].respawnTick, label).toBeGreaterThan(0);
+  }
+});
+
+it('descends cleanly from shaft-step-2 overhang (stuck_npc.beat) and jumps directly from Gatekeeper crown-perch to lower catwalks', () => {
+  // 1. Regression (stuck_npc.beat): cavern-stalker overhanging shaft-step-2 left lip (-13.54, 0.11)
+  // must read as grounded on the shelf, execute its descent without ping-ponging, and either drop through
+  // to chase a floor rider or return home cleanly to low-ceiling.
+  const chaseBase = match(undefined, caverns.id);
+  chaseBase.add('rider', -20, 5.29);
+  const c0 = chaseBase.sim.readSnapshot();
+  const c0State = c0.gameState as PlatformerState;
+  const chaseRun = match({
+    ...c0,
+    gameState: {
+      ...c0State,
+      npcs: {
+        ...c0State.npcs!,
+        'cavern-stalker': { x: -13.54, y: 0.11, vx: -3.3, vy: 0, facing: -1 },
+      },
+    },
+  }, caverns.id);
+  const droppedAndCaught = until(chaseRun, s => s.players[0].respawnTick > 0, 120);
+  expect(droppedAndCaught.players[0].respawnTick).toBeGreaterThan(0);
+
+  const homeBase = match(undefined, caverns.id);
+  homeBase.add('rider', -41, 5.29);
+  const h0 = homeBase.sim.readSnapshot();
+  const h0State = h0.gameState as PlatformerState;
+  const homeRun = match({
+    ...h0,
+    gameState: {
+      ...h0State,
+      npcs: {
+        ...h0State.npcs!,
+        'cavern-stalker': { x: -13.54, y: 0.11, vx: -3.3, vy: 0, facing: -1 },
+      },
+    },
+  }, caverns.id);
+  const returnedHome = until(
+    homeRun,
+    s => {
+      const n = (s.gameState as PlatformerState).npcs!['cavern-stalker'];
+      return Math.abs(n.x - (-22)) < 4.5 && Math.abs(n.y - 1.8) < 0.4;
+    },
+    140,
+  );
+  expect((returnedHome.gameState as PlatformerState).npcs!['cavern-stalker'].y).toBeCloseTo(1.8, 1);
+
+  // 2. Real-Rapier tap-to-move from Gatekeeper crown-perch directly to east-catwalk & west-catwalk
+  // jumps cleanly across the gap without dropping to the chamber floor / bounce pad.
+  for (const tap of [{ x: 6.85, y: 1.15 }, { x: 6.85, y: 0.7 }, { x: -6.85, y: 1.15 }]) {
+    const g = match(undefined, gatekeeper.id);
+    g.add('rider', tap.x > 0 ? 2.3 : -2.3, -1.85);
+    g.advance(6);
+    const res = playTap(g, tap, 45);
+    const end = res.frames.at(-1)!.players[0];
+    const maxY = Math.max(...res.frames.map(f => f.players[0].y));
+    expect(end.x, JSON.stringify({ tap, route: res.route, end })).toBeCloseTo(tap.x, 0);
+    expect(end.y, JSON.stringify({ tap, route: res.route, end })).toBeLessThan(1.4);
+    expect(maxY, JSON.stringify({ tap, route: res.route, maxY })).toBeLessThan(2.0);
+  }
+});
