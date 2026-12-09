@@ -16,12 +16,12 @@ import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
 import { platformerModule } from '.';
-import { ferryX, validatePlatformerLevel } from './levelSchema';
+import { ferryX, validatePlatformerLevel, type PlatformerLevel } from './levelSchema';
 import type { PlatformerState } from './state';
 import { createPlatformerPredictor } from './predictor';
 import { alignRemoteRiderX, wayfindingPostTopY } from './render';
 import { NpcActor } from './npcs';
-import { getPlatformerNavGraph } from './navGraph';
+import { findTapNavPath, getPlatformerNavGraph } from './navGraph';
 import {
   bossFixture,
   cavernFixture,
@@ -112,7 +112,7 @@ function playTap(m: ReturnType<typeof match>, target: { x: number; y: number }, 
     m.sim.submitInput(rider.playerId, input);
     frames.push(m.advance(1));
   }
-  return { frames, jumps, route };
+  return { frames, jumps, route, controls };
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +310,112 @@ it.each([-1, 1])('runs up and lands a level gap tap in direction %i', direction 
   expect(final.x).toBeCloseTo(direction * 4, 0);
   expect(final.y).toBeCloseTo(2.29, 1);
   expect(final.vy).toBeCloseTo(0);
+});
+
+function airTapLevel(overrides: Partial<PlatformerLevel> = {}): PlatformerLevel {
+  return {
+    ...ferryFixture, id: 'fixture-air-tap', movingPlatforms: [], doors: [], hazards: [],
+    solids: [
+      ...[-1, 1].map(side => ({ id: 'bank' + side, x: side * 7, y: 5, width: 8, height: 4 })),
+      { id: 'pit-floor', x: 0, y: 8, width: 6, height: 1 },
+    ],
+    ...overrides,
+  };
+}
+
+function airTapRoom(level = airTapLevel()) {
+  cleanup.push(registerPlatformerLevel(level));
+  return match(undefined, level.id);
+}
+
+it.each([-1, 1])('jumps once through a sideways air tap in direction %i', direction => {
+  const m = airTapRoom();
+  m.add('rider', -direction * 3.6, 2.29);
+  const start = m.advance(6).players[0];
+  const target = { x: start.x + direction * 3, y: start.y };
+  const { frames, jumps, controls } = playTap(m, target, 45);
+  expect(jumps).toBe(1);
+  expect(frames.some(({ players: [r] }) => r.vy > 1 &&
+    Math.hypot(r.x - target.x, r.y - target.y) < 0.35)).toBe(true);
+  expect(controls.target).toBeUndefined();
+  expect(controls.rejectedTarget).toBeUndefined();
+});
+
+it('rejects a sideways air tap under a low ceiling before moving', () => {
+  const level = airTapLevel();
+  level.solids.push({ id: 'ceiling', x: -3, y: 0.75, width: 8, height: 0.4 });
+  const m = airTapRoom(level);
+  m.add('rider', -3.6, 2.29);
+  const start = m.advance(6).players[0];
+  const target = { x: start.x + 3, y: start.y };
+  const { route, frames, jumps, controls } = playTap(m, target, 35);
+  expect(route?.length ?? 0).toBe(0);
+  expect(jumps).toBe(0);
+  expect(frames.at(-1)!.players[0].x).toBeCloseTo(start.x, 2);
+  expect(controls.rejectedTarget).toEqual(target);
+});
+
+it.each([-0.9, 0.4])('walks to a viable takeoff for an air tap with vertical offset %f', dy => {
+  const m = airTapRoom();
+  m.add('rider', -8, 2.29);
+  const start = m.advance(6).players[0];
+  const target = { x: 0.1, y: start.y + dy };
+  const { route, frames, jumps, controls } = playTap(m, target, 65);
+  expect(route?.at(-1)?.action).toBe('jumpToAir');
+  expect(frames[0].players[0].vy).toBe(0);
+  expect(frames[0].players[0].x).toBeGreaterThan(start.x);
+  expect(jumps).toBe(1);
+  expect(frames.some(({ players: [r] }) => r.vy > 0 && Math.hypot(r.x - target.x, r.y - target.y) < 0.35)).toBe(true);
+  expect(controls.rejectedTarget).toBeUndefined();
+});
+
+it('plans a sideways air tap through an open gate or a broken block', () => {
+  const barrier = { id: 'barrier', x: -2.2, y: 0.6, width: 0.08, height: 4 };
+  const gate = airTapLevel({ doors: [{ ...barrier, opensWhen: 'sluice' }] });
+  const block = airTapLevel({ breakables: [barrier] });
+  const from = { x: -3.6, y: 2.29 };
+  const target = { x: -0.6, y: from.y };
+  const groundJump = { tickRate: 30, obstacles: [] };
+  expect(findTapNavPath(gate, from, target, {}, 10, { groundJump })).toBeUndefined();
+  expect(findTapNavPath(gate, from, target, { sluice: 1 }, 10, { groundJump })?.at(-1)?.action).toBe('jumpToAir');
+  expect(findTapNavPath(block, from, target, {}, 10, { groundJump })).toBeUndefined();
+  expect(findTapNavPath(block, from, target, {}, 10, { groundJump, broken: { barrier: 2 } })?.at(-1)?.action).toBe('jumpToAir');
+});
+
+it.each([[-3.4, true], [-0.6, false]] as const)('checks a one-way shelf at x=%f during a sideways air tap', (x, reachable) => {
+  const level = airTapLevel({ oneWay: [{ id: 'shelf', x, y: 1.65, width: 1.2, height: 0.16 }] });
+  const m = airTapRoom(level);
+  m.add('rider', -3.6, 2.29);
+  const start = m.advance(6).players[0];
+  const target = { x: -0.6, y: start.y };
+  const { frames, jumps, controls } = playTap(m, target, 40);
+  expect(jumps).toBe(reachable ? 1 : 0);
+  expect(frames.some(({ players: [r] }) => r.vy > 0 && Math.hypot(r.x - target.x, r.y - target.y) < 0.35)).toBe(reachable);
+  expect(controls.rejectedTarget).toEqual(reachable ? undefined : target);
+});
+
+it.each([false, true])('uses the actual jump height for a sideways air tap with feather=%s', feather => {
+  const pickup = { id: 'feather', kind: 'feather' as const, x: -3.6, y: 2.29, width: 1, height: 1, durationTicks: 90, respawnTicks: 300 };
+  const m = airTapRoom(airTapLevel({ pickups: feather ? [pickup] : [] }));
+  m.add('rider', -3.6, 2.29);
+  const start = m.advance(6).players[0];
+  const target = { x: start.x + 2.5, y: start.y - 2.05 };
+  const { frames, jumps, controls } = playTap(m, target, 45);
+  expect(jumps).toBe(feather ? 1 : 0);
+  expect(frames.some(({ players: [r] }) => r.vy > 0 && Math.hypot(r.x - target.x, r.y - target.y) < 0.35)).toBe(feather);
+  expect(controls.rejectedTarget).toEqual(feather ? undefined : target);
+});
+
+it('routes a lower tap in the same gap to the pit floor', () => {
+  const m = airTapRoom();
+  m.add('rider', -3.6, 2.29);
+  const start = m.advance(6).players[0];
+  const target = { x: -0.6, y: start.y + 1.2 };
+  const { route, frames } = playTap(m, target, 75);
+  expect(route?.at(-1)?.y).toBeGreaterThan(6);
+  const rider = frames.at(-1)!.players[0];
+  expect(rider.y).toBeCloseTo(6.79, 1);
+  expect(Math.abs(rider.x - target.x)).toBeLessThan(0.5);
 });
 
 it('boards moving ferry via tap-to-move, avoids stray post-climb jumps, and jumps directly from crown-perch to catwalks', () => {

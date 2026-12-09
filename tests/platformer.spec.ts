@@ -5,9 +5,18 @@ import type { PlatformerState } from '../src/games/platformer/state';
 import { ferryX } from '../src/games/platformer/levelSchema';
 import { platformer } from '../src/games/platformer/descriptor';
 import { levelById, startingLevels } from '../src/games/platformer/levels';
-import { createCameraState, stepFollowCamera, worldToViewport } from '../src/render/camera';
+import { createCameraState, stepFollowCamera, worldToViewport, type FollowTargetSample, type Vec2 } from '../src/render/camera';
 
 const floodgate = levelById('floodgate');
+
+function floodgateTapPosition(
+  bounds: { width: number; height: number }, rider: FollowTargetSample, target: Vec2,
+) {
+  const cameraAt = (at: Vec2) =>
+    createCameraState(floodgate.worldBounds, bounds.width, bounds.height, at, 1, platformer.camera);
+  const center = stepFollowCamera(undefined, rider, bounds.width / cameraAt(rider).scale, 0, platformer.camera);
+  return worldToViewport(cameraAt(center), target.x, target.y);
+}
 
 async function start(page: Page, mode: 'Host' | 'Solo') {
   await page.getByRole('combobox', { name: 'Game', exact: true }).selectOption('platformer');
@@ -140,6 +149,36 @@ for (const { id: levelId } of startingLevels) {
 test.describe('Floodgate touch controls', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
+  test('a level tap over open water jumps through the tapped point after the ferry leaves', async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.goto('/');
+    await page.locator('#display-name').fill('Rider');
+    await start(page, 'Solo');
+    await (await openProfilePicker(page)).selectOption('tap-move');
+    await page.locator('#controls-close').click();
+
+    const bank = floodgate.solids.find(s => s.id === 'west-quay')!;
+    const lip = bank.x + bank.width / 2;
+    await walkTo(page, 'Rider', false, floodgate.switches[0].x);
+    await walkTo(page, 'Rider', true, lip - 1.4);
+    const ferry = floodgate.movingPlatforms[0];
+    await expect.poll(async () => {
+      const snap = await page.evaluate(() => window.__BEAT_SNAPSHOT__!);
+      return ferryX(ferry, snap.tick, (snap.gameState as PlatformerState).switches.sluice);
+    }, { timeout: 8_000 }).toBeGreaterThan(lip + 7);
+
+    const rider = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0]);
+    const target = { x: rider.x + 3, y: rider.y };
+    const bounds = (await page.locator('#arena').boundingBox())!;
+    const tap = floodgateTapPosition(bounds, rider, target);
+    await page.touchscreen.tap(bounds.x + tap.x, bounds.y + tap.y);
+    await page.waitForFunction(() => window.__BEAT_SNAPSHOT__!.players[0].vy < -1, undefined, { timeout: 2_000 });
+    await page.waitForFunction(target => {
+      const r = window.__BEAT_SNAPSHOT__!.players[0];
+      return r.vy > 0 && Math.hypot(r.x - target.x, r.y - target.y) < 0.5;
+    }, target, { timeout: 2_000 });
+  });
+
   test('a tap beyond the closed sluice gate flashes at the finger and expires', async ({ page }) => {
     await page.setViewportSize({ width: 844, height: 390 });
     await page.goto('/');
@@ -151,10 +190,7 @@ test.describe('Floodgate touch controls', () => {
     const canvas = page.locator('#arena');
     const bounds = (await canvas.boundingBox())!;
     const rider = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0]);
-    const cameraAt = (at: { x: number; y: number }) =>
-      createCameraState(floodgate.worldBounds, bounds.width, bounds.height, at, 1, platformer.camera);
-    const center = stepFollowCamera(undefined, rider, bounds.width / cameraAt(rider).scale, 0, platformer.camera);
-    const tap = worldToViewport(cameraAt(center), floodgate.doors[0].x + 1.5, rider.y);
+    const tap = floodgateTapPosition(bounds, rider, { x: floodgate.doors[0].x + 1.5, y: rider.y });
     const hasCross = () => canvas.evaluate((el: HTMLCanvasElement, p) => {
       const x = Math.round(p.x * el.width / el.clientWidth);
       const y = Math.round(p.y * el.height / el.clientHeight);

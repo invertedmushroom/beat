@@ -180,13 +180,16 @@ export interface GameSkillSlot {
   readonly cooldownTicks?: number;
 }
 
-export type GameNavAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
+export type GameNavAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad' | 'jumpToAir';
 
-export interface GameNavWaypoint {
-  readonly x: number;
-  readonly y: number;
-  readonly action: GameNavAction;
-}
+export type AirTapWaypoint = Readonly<Vec2> & {
+  readonly action: 'jumpToAir';
+  readonly takeoff: Vec2;
+  /** Maximum horizontal travel per input tick, used to settle at the requested column. */
+  readonly stride: number;
+};
+
+export type GameNavWaypoint = AirTapWaypoint | (Readonly<Vec2> & { readonly action: Exclude<GameNavAction, 'jumpToAir'> });
 
 export type GameSpeechTone = 'player' | 'quick' | 'npc' | 'boss' | 'system';
 
@@ -215,7 +218,7 @@ export interface GameClientModule extends GameFrameSampling {
   readonly pickRadius?: number;
   readonly skillSlots?: ReadonlyArray<GameSkillSlot | undefined>;
   readonly feedback?: Readonly<Record<string, FeedbackCue>>;
-  planNavPath?(from: Vec2, to: Vec2, snapshot: EngineSnapshot): readonly GameNavWaypoint[] | undefined;
+  planNavPath?(from: Vec2 & { playerId?: string }, to: Vec2, snapshot: EngineSnapshot): readonly GameNavWaypoint[] | undefined;
   /** Optional game-specific world anchor above a speaker (boss, NPC, ferry-aligned rider, trigger). */
   resolveActorAnchor?(actorId: string, snapshot: EngineSnapshot, options: GameRenderOptions): Vec2 | undefined;
   /** Optional active in-world speech bubbles for the current snapshot/frame (replays scrub cleanly). */

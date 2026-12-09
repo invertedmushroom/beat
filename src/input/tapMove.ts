@@ -1,5 +1,5 @@
 import type { PlayerInput, PlayerMovementMode, PlayerSnapshot } from '../engine/protocol';
-import type { GameNavWaypoint } from '../games/types';
+import type { AirTapWaypoint, GameNavWaypoint } from '../games/types';
 import type { Vec2 } from '../render/camera';
 
 export type TapMoveState = {
@@ -100,6 +100,7 @@ function classifyJumpTap(
   airborne: boolean,
   route?: readonly GameNavWaypoint[],
 ): 'approach' | 'airJump' | 'steer' | undefined {
+  if (route?.at(-1)?.action === 'jumpToAir') return undefined;
   const absDx = Math.abs(target.x - player.x);
   const rise = player.y - target.y;
   const overhead = absDx <= 1.2;
@@ -324,6 +325,7 @@ function followPlannedPlatformWaypoints(
   // Advance past any already-reached waypoints.
   while (state.waypointIndex < state.waypoints.length) {
     const wp = state.waypoints[state.waypointIndex];
+    if (wp.action === 'jumpToAir') return followAirTap(state, wp, player, grounded, input);
     const nextAction = state.waypoints[state.waypointIndex + 1]?.action;
     const mustLandHere =
       nextAction === 'jump'
@@ -425,6 +427,42 @@ function followPlannedPlatformWaypoints(
     return queueJumpPulse(input, moveX);
   }
   return { ...input, moveX, moveY: 0 };
+}
+
+function followAirTap(
+  state: TapMoveState, wp: AirTapWaypoint, player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy'>,
+  grounded: boolean, input: PlayerInput,
+): PlayerInput {
+  if (state.waypointJumpAttempts === 0) return approachAirTakeoff(state, wp, player, grounded, input);
+  const dy = player.y - wp.y;
+  if (player.vy > 0 && dy >= -0.15) {
+    if (dy > 0.45) rejectTapMove(state);
+    else if (Math.abs(player.x - wp.x) <= 0.25) setTapMoveTarget(state, undefined);
+  } else if ((grounded && state.ticksSinceJump > 4) || state.ticksSinceJump > 60) {
+    rejectTapMove(state);
+  }
+  const moveX = state.target ? Math.max(-1, Math.min(1, (wp.x - player.x) / wp.stride)) : 0;
+  return { ...input, moveX, moveY: 0 };
+}
+
+function approachAirTakeoff(
+  state: TapMoveState, wp: AirTapWaypoint, player: Vec2 & { vx: number }, grounded: boolean, input: PlayerInput,
+): PlayerInput {
+  state.stuckTicks = Math.abs(player.vx) < 0.18 ? state.stuckTicks + 1 : 0;
+  if (grounded && state.totalTicks < 360 && state.stuckTicks < 24) {
+    const dx = wp.takeoff.x - player.x;
+    if (Math.abs(dx) > 0.06) {
+      return { ...input, moveX: Math.max(-1, Math.min(1, dx / wp.stride)), moveY: 0 };
+    }
+    if (Math.abs(wp.takeoff.y - player.y) <= 0.15) {
+      state.waypointJumpAttempts++;
+      state.jumpedSinceGround = true;
+      state.ticksSinceJump = 0;
+      return queueJumpPulse(input, Math.max(-1, Math.min(1, (wp.x - player.x) / wp.stride)));
+    }
+  }
+  rejectTapMove(state);
+  return { ...input, moveX: 0, moveY: 0 };
 }
 
 function trackGroundState(

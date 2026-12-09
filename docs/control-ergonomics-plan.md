@@ -31,6 +31,8 @@
   tap-fire / hold-to-charge gesture flow.
 - In the platformer, tapping open air just below a shelf targets the first
   standable surface underneath the tap. Tapping the shelf itself targets its top.
+  From a stationary ledge, a sideways tap in open air near rider height asks
+  for one jump through that point. Tapping the far bank selects a landing.
   An unreachable or abandoned route flashes a red cross at the original tap for
   400 ms. Manual cancellation and arrival clear the active ring immediately.
 - **Rules support multiple movement modes**: `twinStick | tank | platform |

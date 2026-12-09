@@ -1,6 +1,9 @@
 import type { Vec2 } from '../../render/camera';
 import { ferryX, isDoorOpen, type DoorSpec, type PlatformerLevel, type Rect } from './levelSchema';
 import { projectTapToSurface } from './tapSurface';
+import type { GameNavWaypoint } from '../types';
+import { planSidewaysAirTap, type GroundJump } from './airTap';
+import { JUMP_SPEED, RIDER_GRAVITY, RUN_SPEED } from './riderKinematics';
 
 export type NavEdgeAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
 
@@ -52,9 +55,9 @@ export type TraversalProfile = {
 export const RIDER_TRAVERSAL_PROFILE: TraversalProfile = {
   halfWidth: 0.3,
   halfHeight: 0.69,
-  runSpeed: 6.4,
-  gravity: 27,
-  jumpSpeed: 10.2,
+  runSpeed: RUN_SPEED,
+  gravity: RIDER_GRAVITY,
+  jumpSpeed: JUMP_SPEED,
   airJumpSpeed: 9.4,
   airJumps: 1,
   padJumpSpeed: 16.0,
@@ -106,6 +109,7 @@ const tapGraphCache = new WeakMap<PlatformerLevel, PlatformerNavGraph>();
 export type TapNavOptions = {
   feather?: boolean;
   broken?: Readonly<Record<string, number>>;
+  groundJump?: GroundJump;
 };
 
 export function findTapNavPath(
@@ -115,20 +119,36 @@ export function findTapNavPath(
   switches: Readonly<Record<string, number>>,
   tick: number,
   options: TapNavOptions = {},
-): NavWaypoint[] | undefined {
+): GameNavWaypoint[] | undefined {
   // A tap on water aims for the water itself, even if a ledge is the nearest graph node.
   const tappedHazard = level.hazards.some(h => Math.abs(to.x - h.x) <= h.width / 2 && Math.abs(to.y - h.y) <= h.height / 2);
   if (tappedHazard) return [{ ...to, action: 'drop' }];
 
-  let graph = tapGraphCache.get(level);
-  if (!graph) {
-    // Hazard sensors still act in the simulation. Only NPCs treat them as navigation obstacles.
-    graph = level.hazards.length ? buildPlatformerNavGraph({ ...level, hazards: [] }) : getPlatformerNavGraph(level);
-    tapGraphCache.set(level, graph);
-  }
+  const graph = getTapGraph(level);
   const movingRoute = findMovingPlatformPath(graph, from, to, switches, tick, options.broken);
-  if (movingRoute) return movingRoute;
-  const goal = projectTapToSurface(graph, level, to, switches, tick, options.broken) ?? nearestGoal(graph, to);
+  if (movingRoute?.length) return movingRoute;
+  const surface = projectTapToSurface(graph, level, to, switches, tick, options.broken);
+  if (movingRoute === undefined && options.groundJump) {
+    const air = planSidewaysAirTap(graph, level, from, to, surface, switches, tick, options.groundJump, options.broken);
+    if (air) return air.length ? air : undefined;
+  }
+  return findTapSurfacePath(graph, from, to, surface, switches, tick, options);
+}
+
+function getTapGraph(level: PlatformerLevel): PlatformerNavGraph {
+  const cached = tapGraphCache.get(level);
+  if (cached) return cached;
+  // Hazard sensors still act in the simulation. Only NPCs treat them as graph obstacles.
+  const graph = level.hazards.length ? buildPlatformerNavGraph({ ...level, hazards: [] }) : getPlatformerNavGraph(level);
+  tapGraphCache.set(level, graph);
+  return graph;
+}
+
+function findTapSurfacePath(
+  graph: PlatformerNavGraph, from: Vec2, to: Vec2, surface: NavDestination | undefined,
+  switches: Readonly<Record<string, number>>, tick: number, options: TapNavOptions,
+): NavWaypoint[] | undefined {
+  const goal = surface ?? nearestGoal(graph, to);
   if (!goal) return undefined;
   const planned = findPathToGoal(graph, from, goal, switches, tick, { broken: options.broken });
   if (planned) return planned;
@@ -608,6 +628,7 @@ function findMovingPlatformPath(
   const maxSingleRise = singleJumpMaxRise(profile);
   const breakables = level.breakables ?? [];
 
+  let tappedDeck = false;
   for (const platform of level.movingPlatforms) {
     const fx = ferryX(platform, tick, switches[platform.startsWhen]);
     const halfW = platform.width / 2;
@@ -617,6 +638,7 @@ function findMovingPlatformPath(
     // Match taps anywhere on the hull, deck, or comfortably above the moving deck (below open-air jump threshold).
     if (to.x < fx - halfW - 0.5 || to.x > fx + halfW + 0.5) continue;
     if (to.y < deckY - 1.6 || to.y > deckBottom + 0.7) continue;
+    tappedDeck = true;
 
     const inset = Math.min(0.4, halfW * 0.35);
     const deckX = Math.max(fx - halfW + inset, Math.min(fx + halfW - inset, to.x));
@@ -721,7 +743,7 @@ function findMovingPlatformPath(
     if (bestPath) return bestPath;
   }
 
-  return undefined;
+  return tappedDeck ? [] : undefined;
 }
 
 function pathLength(from: Vec2, path: readonly NavWaypoint[]): number {

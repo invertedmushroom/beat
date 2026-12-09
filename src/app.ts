@@ -1378,7 +1378,7 @@ export class BeatApp {
         const player = snapshot?.players.find((p) => p.playerId === this.localPlayerId);
         const waypoints = player && snapshot && this.activeClientGame?.planNavPath
           ? this.activeClientGame.planNavPath(
-              { x: player.x, y: player.y },
+              { x: player.x, y: player.y, playerId: player.playerId },
               { x: intent.worldX, y: intent.worldY },
               snapshot,
             ) ?? []

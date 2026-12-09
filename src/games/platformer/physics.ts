@@ -8,24 +8,22 @@ import { crateRespawnTriggers, ferryX, isDoorOpen, isSwitchActive, type Encounte
 import { NpcActor, readNpcStates, type MovingThreat, type TargetPose } from './npcs';
 import { GuidedPress, type PressStates } from './springPress';
 import type { BoltState, BossState, CrateStates, NpcStates, RiderState } from './state';
+import { FEATHER_JUMP_MULTIPLIER, JUMP_SPEED, RIDER_CAPSULE_SEGMENT, RIDER_GRAVITY, RIDER_RADIUS, RUN_SPEED, riderRunSpeed } from './riderKinematics';
+export { RUN_SPEED, SWIFT_SPEED_MULTIPLIER } from './riderKinematics';
 
 type Context = Pick<GameInitContext<PlatformerConfig>, 'world' | 'rapier' | 'tickRate'>;
-export const RUN_SPEED = 6.4;
-export const SWIFT_SPEED_MULTIPLIER = 1.38;
 export const TETHER_RANGE = 6.8;
 export const THROW_SPEED = 12.2;
 export const CARRY_OFFSET_Y = 1.18;
 const PUSH_SPEED = 3.6;
 const REEL_SPEED = 24;
 const ZIP_SPEED = 14.5;
-const JUMP_SPEED = 10.2;
-const FEATHER_JUMP_MULTIPLIER = 1.14;
 const AIR_JUMP_SPEED = 9.4;
 const WALL_JUMP_Y_SPEED = 9.8;
 const WALL_JUMP_X_SPEED = RUN_SPEED * 1.15;
 const WALL_SLIDE_MAX_FALL = 3.2;
 const BASE_AIR_JUMPS = 1;
-const CAPSULE_HALF_HEIGHT = 0.69;
+const CAPSULE_HALF_HEIGHT = RIDER_CAPSULE_SEGMENT + RIDER_RADIUS;
 const KCC_OFFSET = 0.02;
 
 type Rider = { body: RAPIER.RigidBody; collider: RAPIER.Collider; player: PlayerSnapshot; motor: RiderState };
@@ -268,7 +266,7 @@ export class PlatformerWorld {
     // Membership 0x0002, filter 0xFFFB: collides with solids/crates/sensors (0x0001) but excludes NPC group (0x0004)
     // so kinematic riders cannot pinch stunned dynamic NPCs against static floors (rider<->NPC is handled in resolveNpcAndBoltInteractions).
     const collider = world.createCollider(
-      rapier.ColliderDesc.capsule(0.37, 0.32)
+      rapier.ColliderDesc.capsule(RIDER_CAPSULE_SEGMENT, RIDER_RADIUS)
         .setCollisionGroups(0x0002_fffb)
         .setActiveCollisionTypes(rapier.ActiveCollisionTypes.ALL),
       body,
@@ -881,7 +879,7 @@ export class PlatformerWorld {
       this.pendingCues.push({ kind: 'doubleJump', x: pos.x, y: pos.y + 0.55, playerId: player.playerId });
     }
 
-    const speed = RUN_SPEED * (hasSwift(motor, tick) ? SWIFT_SPEED_MULTIPLIER : 1);
+    const speed = riderRunSpeed(motor.boostUntil, tick);
     const vxDesired = (motor.wallJumpLockUntil ?? -10) > tick && motor.wallJumpVx !== undefined
       ? motor.wallJumpVx
       : motor.move * speed;
@@ -1502,7 +1500,7 @@ function resolveVerticalSpeed(player: PlayerSnapshot, motor: RiderState, tick: n
     if (tick - motor.lastGroundTick <= 4) {
       motor.jumpUntil = -10;
       motor.lastGroundTick = -10;
-      return { vy: -JUMP_SPEED * feather + 27 * dt, wallJumped: false, doubleJumped: false };
+      return { vy: -JUMP_SPEED * feather + RIDER_GRAVITY * dt, wallJumped: false, doubleJumped: false };
     }
     // 2. Wall jump off a vertical solid wall.
     const wallDir = motor.wallDir ?? 0;
@@ -1513,7 +1511,7 @@ function resolveVerticalSpeed(player: PlayerSnapshot, motor: RiderState, tick: n
       motor.wallJumpLockUntil = tick + 5;
       motor.wallJumpVx = -wallDir * WALL_JUMP_X_SPEED;
       player.facingDx = -wallDir;
-      return { vy: -WALL_JUMP_Y_SPEED * feather + 27 * dt, wallJumped: true, doubleJumped: false };
+      return { vy: -WALL_JUMP_Y_SPEED * feather + RIDER_GRAVITY * dt, wallJumped: true, doubleJumped: false };
     }
     // 3. Mid-air double jump.
     const jumpsLeft = motor.airJumpsLeft ?? BASE_AIR_JUMPS;
@@ -1522,13 +1520,13 @@ function resolveVerticalSpeed(player: PlayerSnapshot, motor: RiderState, tick: n
       motor.airJumpsLeft = jumpsLeft - 1;
       motor.wallJumpLockUntil = undefined;
       motor.wallJumpVx = undefined;
-      return { vy: -AIR_JUMP_SPEED * feather + 27 * dt, wallJumped: false, doubleJumped: true };
+      return { vy: -AIR_JUMP_SPEED * feather + RIDER_GRAVITY * dt, wallJumped: false, doubleJumped: true };
     }
   }
   const wallSliding = (motor.wallDir ?? 0) !== 0 && (motor.wallTouchUntil ?? -10) >= tick
     && player.vy >= 0 && motor.move * (motor.wallDir!) > 0.1;
   const maxFall = wallSliding ? WALL_SLIDE_MAX_FALL : 18;
-  return { vy: Math.min(maxFall, player.vy + 27 * dt), wallJumped: false, doubleJumped: false };
+  return { vy: Math.min(maxFall, player.vy + RIDER_GRAVITY * dt), wallJumped: false, doubleJumped: false };
 }
 
 function cleanExpiredTimers(motor: RiderState, tick: number) {
