@@ -72,6 +72,9 @@ export class NpcActor {
   private stuckTicks = 0;
   private chasedRiderId: string | undefined;
   private blockedChaseUntil = -999;
+  private patrolHomeX: number;
+  private patrolHomeY: number;
+  private returningHome = false;
   /** Transient counter for diagnostics/tests; never replicated in wire snapshots. */
   navSearchCount = 0;
 
@@ -80,6 +83,8 @@ export class NpcActor {
     this.traversalProfile = npcTraversalProfile(spec);
     const x = restored?.x ?? spec.x;
     const y = restored?.y ?? spec.y;
+    this.patrolHomeX = spec.x;
+    this.patrolHomeY = spec.y;
     this.facing = restored?.facing ?? -1;
     this.stunUntil = restored?.stunUntil;
     this.heldBy = restored?.heldBy;
@@ -168,6 +173,9 @@ export class NpcActor {
     this.stuckTicks = 0;
     this.chasedRiderId = undefined;
     this.blockedChaseUntil = -999;
+    this.patrolHomeX = this.spec.x;
+    this.patrolHomeY = this.spec.y;
+    this.returningHome = false;
     this.collider.setEnabled(!this.heldBy);
     this.body.setTranslation({ x: state.x, y: state.y }, true);
     this.body.setLinvel({ x: state.vx, y: state.vy }, true);
@@ -242,6 +250,9 @@ export class NpcActor {
     this.stuckTicks = 0;
     this.chasedRiderId = undefined;
     this.blockedChaseUntil = -999;
+    this.patrolHomeX = this.spec.x;
+    this.patrolHomeY = this.spec.y;
+    this.returningHome = false;
     this.collider.setEnabled(true);
     this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, true);
     this.body.setLinvel({ x: 0, y: 0 }, true);
@@ -278,7 +289,13 @@ export class NpcActor {
       this.clampToBounds(level.worldBounds);
       return;
     }
-    this.stunUntil = undefined;
+    if (this.stunUntil !== undefined) {
+      // Re-anchor patrol to its new area when waking up after being stunned, carried, or thrown.
+      this.patrolHomeX = pos.x;
+      this.patrolHomeY = pos.y;
+      this.returningHome = false;
+      this.stunUntil = undefined;
+    }
 
     if (this.spec.kind === 'walker') {
       this.stepWalker(tick, dt, level, switches, riders, broken, crates);
@@ -359,8 +376,9 @@ export class NpcActor {
 
     // Interest: escape off a bounce pad if nudged onto one; otherwise chase reachable riders or patrol safely.
     if (padUnder) {
-      const escapeDir: -1 | 1 = this.spec.x !== padUnder.x
-        ? (this.spec.x < padUnder.x ? -1 : 1)
+      const homeClearOfPad = Math.abs(this.patrolHomeX - padUnder.x) > padUnder.width / 2 + 0.5;
+      const escapeDir: -1 | 1 = homeClearOfPad
+        ? (this.patrolHomeX < padUnder.x ? -1 : 1)
         : (pos.x < padUnder.x ? -1 : 1);
       this.facing = escapeDir;
       this.blockedChaseUntil = tick + 30;
@@ -378,8 +396,12 @@ export class NpcActor {
         writeDirectionalInterest(this.contextMap, fallbackDir, 0, 0.85);
       }
     } else {
-      const offset = pos.x - this.spec.x;
-      if (this.spec.patrolRadius > 0 && Math.abs(offset) >= this.spec.patrolRadius) {
+      const offset = pos.x - this.patrolHomeX;
+      const opposite: -1 | 1 = this.facing === 1 ? -1 : 1;
+      if (blockedDir[this.facing] && !blockedDir[opposite]) {
+        this.facing = opposite;
+        this.steerMemory.fill(0);
+      } else if (this.spec.patrolRadius > 0 && Math.abs(offset) >= this.spec.patrolRadius) {
         this.facing = offset > 0 ? -1 : 1;
       }
       writeDirectionalInterest(this.contextMap, this.facing, 0, 0.85);
@@ -391,6 +413,19 @@ export class NpcActor {
       const chosenDir: -1 | 1 = heading.x < 0 ? -1 : 1;
       this.facing = chosenDir;
       vx = chosenDir * (target && !padUnder && !blockedDir[chosenDir] ? baseSpeed * 1.28 : baseSpeed);
+    }
+    // If two NPCs collide head-on or wedge against a pinned crate while walking, flip cleanly instead of locking up.
+    const stalled = grounded && Math.abs(vx) > 0.5 && Math.abs(v.x) < 0.35;
+    this.stuckTicks = stalled ? this.stuckTicks + 1 : 0;
+    if (this.stuckTicks >= 12 && !padUnder) {
+      const opposite: -1 | 1 = this.facing === 1 ? -1 : 1;
+      this.stuckTicks = 0;
+      if (!blockedDir[opposite]) {
+        this.facing = opposite;
+        this.blockedChaseUntil = tick + 24;
+        this.steerMemory.fill(0);
+        vx = opposite * baseSpeed;
+      }
     }
     let nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
     if (padUnder && grounded && tick - this.lastJumpTick >= 8) {
@@ -439,8 +474,20 @@ export class NpcActor {
       }
     }
     this.chasedRiderId = target?.id;
-    const awayFromHome = Math.abs(pos.y - this.spec.y) > 1.2 || Math.abs(pos.x - this.spec.x) > this.spec.patrolRadius + 1.0;
-    const destination = target ?? (awayFromHome ? { x: this.spec.x, y: this.spec.y } : undefined);
+    const homeDx = Math.abs(pos.x - this.patrolHomeX);
+    const homeDy = Math.abs(pos.y - this.patrolHomeY);
+    const enterReturnRadius = this.spec.patrolRadius + 1.5;
+    const exitReturnRadius = Math.max(0.8, this.spec.patrolRadius * 0.5);
+    if (target) {
+      this.returningHome = false;
+    } else if (homeDy > 1.2 || homeDx > enterReturnRadius) {
+      this.returningHome = true;
+    } else if (this.returningHome && homeDy <= 0.65 && homeDx <= exitReturnRadius) {
+      this.returningHome = false;
+      this.navPath = [];
+      this.navIndex = 0;
+    }
+    const destination = target ?? (this.returningHome ? { x: this.patrolHomeX, y: this.patrolHomeY } : undefined);
     if (!destination) {
       this.navPath = [];
       this.navIndex = 0;

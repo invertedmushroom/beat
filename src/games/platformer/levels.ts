@@ -5,9 +5,10 @@ import vault from '../../../tiled/levels/vault.tmj';
 import caverns from '../../../tiled/levels/caverns.tmj';
 import gatekeeper from '../../../tiled/levels/gatekeeper.tmj';
 import powderworks from '../../../tiled/levels/powderworks.tmj';
+import sunkenlock from '../../../tiled/levels/sunkenlock.tmj';
 import { validatePlatformerLevel, type PlatformerLevel } from './levelSchema';
 
-const levels = [floodgate, bellows, pressworks, vault, caverns, gatekeeper, powderworks];
+const levels = [floodgate, bellows, pressworks, vault, caverns, gatekeeper, powderworks, sunkenlock];
 const extraLevels = new Map<string, PlatformerLevel>();
 export const firstLevel = levels[0];
 export const startingLevels = levels.map(({ id, name }) => ({ id, label: name, config: { levelId: id } }));

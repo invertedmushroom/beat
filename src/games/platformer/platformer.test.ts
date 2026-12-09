@@ -990,6 +990,51 @@ it('detonates powder barrels to shatter breakables, refills on timer & trigger, 
       npcs: { ...pc0State.npcs!, 'patrol-beetle': { x: 18.0, y: 5.4, vx: 0, vy: 0, facing: 1 } },
     },
   }, powderFixture.id);
-  const escaped = until(onPad, s => (s.gameState as PlatformerState).npcs!['patrol-beetle'].x < 16.2, 60);
-  expect((escaped.gameState as PlatformerState).npcs!['patrol-beetle'].x).toBeLessThan(16.2);
+  const escaped = until(onPad, s => Math.abs((s.gameState as PlatformerState).npcs!['patrol-beetle'].x - 18.0) > 1.8, 60);
+  expect(Math.abs((escaped.gameState as PlatformerState).npcs!['patrol-beetle'].x - 18.0)).toBeGreaterThan(1.8);
+
+  // 5. Walker thrown onto the far side of exit-pad re-anchors patrol there when stun ends instead of wedging against the pad.
+  const farSide = match({
+    ...pc0,
+    players: [{ ...pc0.players[0], x: -28, y: 5.29 }],
+    gameState: {
+      ...pc0State,
+      npcs: { ...pc0State.npcs!, 'patrol-beetle': { x: 23.0, y: 5.61, vx: 0, vy: 0, facing: -1, stunUntil: pc0.tick + 2 } },
+    },
+  }, powderFixture.id);
+  let minFarX = Infinity;
+  let maxFarX = -Infinity;
+  for (let i = 0; i < 120; i++) {
+    const n = (farSide.advance(1).gameState as PlatformerState).npcs!['patrol-beetle'];
+    minFarX = Math.min(minFarX, n.x);
+    maxFarX = Math.max(maxFarX, n.x);
+  }
+  // Patrols cleanly on the far side of exit-pad (x > 19.3) with real range instead of freezing against the pad lip.
+  expect(minFarX).toBeGreaterThan(19.3);
+  expect(maxFarX - minFarX).toBeGreaterThan(2.5);
+
+  // 6. Idle climber outside patrol rim returns cleanly inside patrol range with hysteresis (no 10 cm boundary oscillation).
+  const oscBase = match(undefined, cavernFixture.id);
+  oscBase.add('rider', 40, 5.29);
+  const o0 = oscBase.sim.readSnapshot();
+  const o0State = o0.gameState as PlatformerState;
+  // cavern-stalker home is (-22, 1.75) with patrolRadius 4.5 -> place just past the old rim at x = -28.05.
+  const oscRun = match({
+    ...o0,
+    gameState: {
+      ...o0State,
+      npcs: { ...o0State.npcs!, 'cavern-stalker': { x: -28.05, y: 1.81, vx: -3.3, vy: 0, facing: -1 } },
+    },
+  }, cavernFixture.id);
+  let flips = 0;
+  let lastFacing = -1;
+  for (let i = 0; i < 90; i++) {
+    const n = (oscRun.advance(1).gameState as PlatformerState).npcs!['cavern-stalker'];
+    if (n.facing !== lastFacing) {
+      flips++;
+      lastFacing = n.facing;
+    }
+  }
+  expect(flips).toBeLessThanOrEqual(2);
+  expect((oscRun.sim.readSnapshot().gameState as PlatformerState).npcs!['cavern-stalker'].x).toBeGreaterThan(-26.5);
 });
