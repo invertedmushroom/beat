@@ -249,6 +249,7 @@ export class NpcActor {
     isBeingReeled: boolean,
     hasLineOfSight: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean,
     spawnBolt: (bolt: Omit<BoltState, 'id'>) => void,
+    broken?: Readonly<Record<string, number>>,
   ) {
     if (this.heldBy || isBeingReeled) return;
     if (!this.collider.isEnabled()) this.collider.setEnabled(true);
@@ -271,11 +272,11 @@ export class NpcActor {
     this.stunUntil = undefined;
 
     if (this.spec.kind === 'walker') {
-      this.stepWalker(tick, dt, level, switches, riders);
+      this.stepWalker(tick, dt, level, switches, riders, broken);
     } else if (this.spec.kind === 'climber') {
-      this.stepClimber(tick, dt, level, switches, riders);
+      this.stepClimber(tick, dt, level, switches, riders, broken);
     } else {
-      this.stepDrone(tick, dt, level, switches, riders, threats, hasLineOfSight, spawnBolt);
+      this.stepDrone(tick, dt, level, switches, riders, threats, hasLineOfSight, spawnBolt, broken);
     }
     this.clampToBounds(level.worldBounds);
   }
@@ -316,6 +317,7 @@ export class NpcActor {
     level: PlatformerLevel,
     switches: Readonly<Record<string, number>>,
     riders: readonly TargetPose[],
+    broken?: Readonly<Record<string, number>>,
   ) {
     const pos = this.body.translation();
     const v = this.body.linvel();
@@ -341,7 +343,7 @@ export class NpcActor {
       const probeX = pos.x + dir * (this.spec.width / 2 + 0.38);
       const feetY = pos.y + this.spec.height / 2;
       const safeFloor = hasFloorAt(level, probeX, feetY);
-      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45)
+      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45, broken)
         || (this.spec.kind === 'walker' && bouncePadLipAhead(level, pos.x, feetY, dir, this.spec.width / 2));
       const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
       const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
@@ -379,6 +381,7 @@ export class NpcActor {
     level: PlatformerLevel,
     switches: Readonly<Record<string, number>>,
     riders: readonly TargetPose[],
+    broken?: Readonly<Record<string, number>>,
   ) {
     const pos = this.body.translation();
     const v = this.body.linvel();
@@ -396,14 +399,18 @@ export class NpcActor {
       this.navIndex = 0;
       this.navUnreachableUntil = -999;
       this.stuckTicks = 0;
-      this.stepWalker(tick, dt, level, switches, []);
+      this.stepWalker(tick, dt, level, switches, [], broken);
       return;
     }
 
-    // Track dynamic door state so opening a gate immediately wakes a climber out of failed-search cooldown.
+    // Track dynamic door and breakable state so opening a gate or blasting a wall immediately wakes a climber out of cooldown.
     let doorMask = 0;
     for (let i = 0; i < level.doors.length; i++) {
       if (isDoorOpen(level.doors[i], level, switches, tick)) doorMask |= 1 << i;
+    }
+    const breakables = level.breakables ?? [];
+    for (let i = 0; i < breakables.length; i++) {
+      if (broken?.[breakables[i].id] !== undefined) doorMask |= 1 << (level.doors.length + i);
     }
     const doorsChanged = this.lastDoorMask !== -1 && doorMask !== this.lastDoorMask;
     this.lastDoorMask = doorMask;
@@ -419,7 +426,7 @@ export class NpcActor {
         : tick >= this.navUnreachableUntil);
     if (shouldReplan) {
       const graph = getPlatformerNavGraph(level, this.traversalProfile);
-      const planned = findNavPath(graph, pos, destination, switches, tick, { allowDoubleJump: this.traversalProfile.airJumps > 0 });
+      const planned = findNavPath(graph, pos, destination, switches, tick, { allowDoubleJump: this.traversalProfile.airJumps > 0, broken });
       this.navSearchCount += 1;
       this.navPath = planned ?? [];
       this.navIndex = 0;
@@ -431,7 +438,7 @@ export class NpcActor {
 
     // Pathfinding failure is a gameplay state: patrol safely on the current ledge instead of walking into closed gates.
     if (this.navPath.length === 0) {
-      this.stepWalker(tick, dt, level, switches, []);
+      this.stepWalker(tick, dt, level, switches, [], broken);
       return;
     }
 
@@ -488,7 +495,7 @@ export class NpcActor {
     const floorLead = approachingLaunch ? 0.1 : 0.36;
     for (const dir of [-1, 1] as const) {
       const probeX = pos.x + dir * (this.spec.width / 2 + floorLead);
-      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.42);
+      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.42, broken);
       const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
       const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
       const cliffGuard = action === 'walk' && !hasFloorAt(level, probeX, feetY);
@@ -565,6 +572,7 @@ export class NpcActor {
     threats: readonly MovingThreat[],
     hasLineOfSight: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean,
     spawnBolt: (bolt: Omit<BoltState, 'id'>) => void,
+    broken?: Readonly<Record<string, number>>,
   ) {
     const pos = this.body.translation();
     const aggro = this.spec.aggroRange ?? 13;
@@ -619,6 +627,11 @@ export class NpcActor {
     for (const door of level.doors) {
       if (!isDoorOpen(door, level, switches, tick)) {
         writeRectDanger(this.contextMap, pos, door, obstacleMargin);
+      }
+    }
+    for (const block of level.breakables ?? []) {
+      if (broken?.[block.id] === undefined) {
+        writeRectDanger(this.contextMap, pos, block, obstacleMargin);
       }
     }
     for (const hazard of level.hazards) {
@@ -734,6 +747,7 @@ function isHorizontallyBlocked(
   x: number,
   y: number,
   halfH: number,
+  broken?: Readonly<Record<string, number>>,
 ): boolean {
   const hits = (rect: Rect) =>
     Math.abs(x - rect.x) <= rect.width / 2 + 0.12 && Math.abs(y - rect.y) <= rect.height / 2 + halfH - 0.08;
@@ -742,6 +756,9 @@ function isHorizontallyBlocked(
   }
   for (const door of level.doors) {
     if (!isDoorOpen(door, level, switches, tick) && hits(door)) return true;
+  }
+  for (const block of level.breakables ?? []) {
+    if (broken?.[block.id] === undefined && hits(block)) return true;
   }
   return false;
 }

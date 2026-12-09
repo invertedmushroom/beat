@@ -6,6 +6,7 @@ import { npcTraversalProfile } from './npcs';
 
 const caverns = levelById('caverns');
 const gatekeeper = levelById('gatekeeper');
+const powderworks = levelById('powderworks');
 const vault = levelById('vault');
 
 describe('platformer Link-Graph A*', () => {
@@ -97,8 +98,8 @@ describe('platformer Link-Graph A*', () => {
     expect(vaultDown!.some(w => w.action === 'jump' || w.action === 'doubleJump')).toBe(false);
   });
 
-  it('builds deterministic, valid, in-bounds graphs across all six campaign stages', () => {
-    expect(startingLevels.map(l => l.id)).toEqual(['floodgate', 'bellows', 'pressworks', 'vault', 'caverns', 'gatekeeper']);
+  it('builds deterministic, valid, in-bounds graphs across all seven campaign stages', () => {
+    expect(startingLevels.map(l => l.id)).toEqual(['floodgate', 'bellows', 'pressworks', 'vault', 'caverns', 'gatekeeper', 'powderworks']);
     for (const { id } of startingLevels) {
       const level = levelById(id);
       expect(() => validatePlatformerLevel(level)).not.toThrow();
@@ -116,6 +117,24 @@ describe('platformer Link-Graph A*', () => {
     const r1 = findNavPath(graph, { x: -41, y: 5.29 }, { x: -21, y: -2.31 }, {}, 0);
     const r2 = findNavPath(graph, { x: -41, y: 5.29 }, { x: -21, y: -2.31 }, {}, 0);
     expect(r1).toEqual(r2);
+  });
+
+  it('gates breakable-crossing edges dynamically from broken state without rebuilding the graph', () => {
+    const graphA = getPlatformerNavGraph(powderworks);
+    const graphB = getPlatformerNavGraph(powderworks);
+    expect(graphB).toBe(graphA);
+
+    // breach-wall seals Room 1 -> Room 2 at x = -22.
+    expect(findNavPath(graphA, { x: -28, y: 5.29 }, { x: -19, y: 5.29 }, {}, 10)).toBeUndefined();
+    const breached = findNavPath(graphA, { x: -28, y: 5.29 }, { x: -19, y: 5.29 }, {}, 10, { broken: { 'breach-wall': 4 } });
+    expect(breached).toBeDefined();
+    expect(breached!.at(-1)?.x).toBeCloseTo(-19, 0);
+
+    // vault-wall seals the elevated foundry-switch chamber at x = -7.4.
+    expect(findNavPath(graphA, { x: -11.5, y: 2.75 }, { x: 0.5, y: 0.44 }, {}, 10)).toBeUndefined();
+    const vaultOpen = findNavPath(graphA, { x: -11.5, y: 2.75 }, { x: 0.5, y: 0.44 }, {}, 10, { broken: { 'vault-wall': 8 } });
+    expect(vaultOpen).toBeDefined();
+    expect(vaultOpen!.at(-1)?.x).toBeCloseTo(0.5, 0);
   });
 
   it('respects actor TraversalProfile speed/size/airJumps and caches graphs per profile', () => {

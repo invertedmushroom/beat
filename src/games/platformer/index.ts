@@ -26,7 +26,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
   const events = new RecentPresentationEvents(restored?.events);
   let switches = { ...state.switches };
   let pickups: Record<string, number> = { ...(state.pickups ?? {}) };
-  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses, state.crates, state.npcs, state.bolts, state.boss);
+  let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses, state.crates, state.npcs, state.bolts, state.boss, state.broken);
   if (restored) restorePlayers(scene, restored, state);
 
   function enterLevel(next: PlatformerLevel) {
@@ -69,12 +69,17 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
         scene.updateDoors(switches, tick);
         events.emit(tick, 'switch', scene.boss.x, scene.boss.y);
       }
-      scene.clampDynamicBodies();
+      scene.clampDynamicBodies(tick);
+      const { activated, pulsed } = scene.evaluateSwitches(switches, tick);
+      const pulsedIds = new Set(pulsed.map(sw => sw.id));
+      scene.triggerCrateRespawns(pulsedIds, tick);
       for (const cue of scene.drainCues()) {
         events.emit(tick, cue.kind, cue.x, cue.y, cue.playerId);
       }
-      const { activated } = scene.evaluateSwitches(switches, tick);
-      for (const sw of activated) {
+      const emittedSwitchIds = new Set<string>();
+      for (const sw of [...activated, ...pulsed]) {
+        if (emittedSwitchIds.has(sw.id)) continue;
+        emittedSwitchIds.add(sw.id);
         events.emit(tick, 'switch', sw.x, sw.y);
       }
       let crossed = false;
@@ -124,6 +129,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
           ...scene.npcState(tick),
           ...scene.bossState(),
           ...scene.boltState(),
+          ...scene.brokenState(),
           ...activePickupsState(),
           switches: { ...switches },
           finishedTick,

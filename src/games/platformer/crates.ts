@@ -1,7 +1,7 @@
 import type RAPIER from '@dimforge/rapier2d-compat';
 import type { WorldBounds } from '../../render/camera';
 import type { GameInitContext } from '../types';
-import type { CrateSpec, Rect } from './levelSchema';
+import { crateRespawnTriggers, type CrateSpec, type Rect } from './levelSchema';
 import type { CrateState, CrateStates } from './state';
 
 type Context = Pick<GameInitContext, 'world' | 'rapier'>;
@@ -13,6 +13,9 @@ export class CrateBody {
   readonly body: RAPIER.RigidBody;
   readonly collider: RAPIER.Collider;
   heldBy: string | undefined;
+  respawnAt: number | undefined;
+  preStepVx = 0;
+  preStepVy = 0;
   private ignoreRiderId: string | undefined;
   private ignoreRiderUntil = -10;
 
@@ -21,6 +24,7 @@ export class CrateBody {
     const x = restored?.x ?? spec.x;
     const y = restored?.y ?? spec.y;
     this.heldBy = restored?.heldBy;
+    this.respawnAt = restored?.respawnAt;
     this.body = world.createRigidBody(
       rapier.RigidBodyDesc.dynamic()
         .lockRotations()
@@ -32,38 +36,69 @@ export class CrateBody {
     this.collider = world.createCollider(
       rapier.ColliderDesc.cuboid(spec.width / 2, spec.height / 2)
         .setFriction(0.85)
-        .setRestitution(0.06)
+        .setRestitution(0)
         .setDensity(spec.mass ?? 1.5)
         .setActiveCollisionTypes(rapier.ActiveCollisionTypes.ALL)
         .setActiveEvents(rapier.ActiveEvents.COLLISION_EVENTS),
       this.body,
     );
-    if (this.heldBy) this.collider.setEnabled(false);
+    if (this.heldBy || this.isSpent()) this.collider.setEnabled(false);
+    if (this.isSpent()) this.body.setEnabled(false);
+  }
+
+  get isBarrel(): boolean {
+    return this.spec.kind === 'barrel';
+  }
+
+  isSpent(): boolean {
+    return this.respawnAt !== undefined;
   }
 
   read(): CrateState {
+    if (this.isSpent()) {
+      return {
+        x: this.spec.x,
+        y: this.spec.y,
+        vx: 0,
+        vy: 0,
+        respawnAt: this.respawnAt,
+      };
+    }
     const p = this.body.translation();
     const v = this.body.linvel();
+    const vx = Math.abs(v.x) < 0.01 ? 0 : v.x;
+    const vy = Math.abs(v.y) < 0.04 ? 0 : v.y;
+    const x = vx === 0 && vy === 0 ? Math.round(p.x * 1e3) / 1e3 : p.x;
+    const y = vx === 0 && vy === 0 ? Math.round(p.y * 1e3) / 1e3 : p.y;
     return {
-      x: p.x,
-      y: p.y,
-      vx: v.x,
-      vy: v.y,
+      x,
+      y,
+      vx,
+      vy,
       ...(this.heldBy ? { heldBy: this.heldBy } : {}),
     };
   }
 
   reset(state: CrateState) {
     this.heldBy = state.heldBy;
+    this.respawnAt = state.respawnAt;
+    this.preStepVx = 0;
+    this.preStepVy = 0;
     this.ignoreRiderId = undefined;
     this.ignoreRiderUntil = -10;
-    this.collider.setEnabled(!this.heldBy);
-    this.body.setTranslation({ x: state.x, y: state.y }, true);
-    this.body.setLinvel({ x: state.vx, y: state.vy }, true);
+    const spent = this.isSpent();
+    this.body.setEnabled(!spent);
+    this.collider.setEnabled(!this.heldBy && !spent);
+    this.body.setTranslation({ x: state.x, y: state.y }, !spent);
+    this.body.setLinvel({ x: state.vx, y: state.vy }, !spent);
   }
 
   setHeld(playerId: string | undefined, pos?: { x: number; y: number }, vel?: { x: number; y: number }) {
     this.heldBy = playerId;
+    this.respawnAt = undefined;
+    this.preStepVx = 0;
+    this.preStepVy = 0;
+    this.body.setEnabled(true);
     this.collider.setEnabled(!playerId);
     if (pos) this.body.setTranslation(pos, true);
     this.body.setLinvel(vel ?? { x: 0, y: 0 }, true);
@@ -101,32 +136,85 @@ export class CrateBody {
   }
 
   pushHorizontal(targetVx: number) {
-    if (this.heldBy || !this.collider.isEnabled()) return;
+    if (this.heldBy || this.isSpent() || !this.collider.isEnabled()) return;
     const v = this.body.linvel();
     const blended = Math.abs(targetVx) > Math.abs(v.x) || targetVx * v.x < 0 ? targetVx : v.x;
     this.body.setLinvel({ x: blended, y: v.y }, true);
   }
 
-  stepFree(dt: number, bounds: WorldBounds, hazards: readonly Rect[], isBeingReeled: boolean) {
-    if (this.heldBy || isBeingReeled) return;
+  hasCustomRespawnPolicy(): boolean {
+    return this.spec.respawnTicks !== undefined || crateRespawnTriggers(this.spec).length > 0;
+  }
+
+  shatter(tick: number) {
+    this.heldBy = undefined;
+    this.ignoreRiderId = undefined;
+    this.ignoreRiderUntil = -10;
+    this.preStepVx = 0;
+    this.preStepVy = 0;
+    const hasTriggers = crateRespawnTriggers(this.spec).length > 0;
+    if (this.spec.respawnTicks !== undefined && this.spec.respawnTicks > 0) {
+      this.respawnAt = tick + this.spec.respawnTicks;
+    } else if (hasTriggers) {
+      this.respawnAt = 0;
+    } else {
+      this.respawn();
+      return;
+    }
+    this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, false);
+    this.body.setLinvel({ x: 0, y: 0 }, false);
+    this.collider.setEnabled(false);
+    this.body.setEnabled(false);
+  }
+
+  stepFree(tick: number, dt: number, bounds: WorldBounds, hazards: readonly Rect[], isBeingReeled: boolean): boolean {
+    if (this.isSpent()) {
+      this.preStepVx = 0;
+      this.preStepVy = 0;
+      if (this.collider.isEnabled()) this.collider.setEnabled(false);
+      if (this.body.isEnabled()) this.body.setEnabled(false);
+      if (this.respawnAt! > 0 && tick >= this.respawnAt!) {
+        this.respawn();
+        return true;
+      }
+      return false;
+    }
+    if (this.heldBy || isBeingReeled) {
+      this.preStepVx = 0;
+      this.preStepVy = 0;
+      return false;
+    }
+    if (!this.body.isEnabled()) this.body.setEnabled(true);
     if (!this.collider.isEnabled()) this.collider.setEnabled(true);
     const pos = this.body.translation();
     if (pos.y > bounds.height / 2 + 0.4 || overlapsAny(pos.x, pos.y, this.spec.width, this.spec.height, hazards)) {
+      if (this.hasCustomRespawnPolicy()) {
+        this.shatter(tick);
+        return false;
+      }
       this.respawn();
-      return;
+      return true;
     }
     const v = this.body.linvel();
     const groundedLike = Math.abs(v.y) < 0.3;
     const nextVx = groundedLike ? (Math.abs(v.x) < 0.08 ? 0 : v.x * 0.84) : v.x * 0.99;
     const nextVy = Math.min(CRATE_MAX_FALL, v.y + CRATE_GRAVITY * dt);
+    this.preStepVx = nextVx;
+    this.preStepVy = nextVy;
     this.body.setLinvel({ x: nextVx, y: nextVy }, true);
-    this.clampToBounds(bounds);
+    this.clampToBounds(bounds, tick);
+    return false;
   }
 
-  clampToBounds(bounds: WorldBounds) {
+  clampToBounds(bounds: WorldBounds, tick = 0) {
+    if (this.isSpent()) return;
     const pos = this.body.translation();
     if (!this.heldBy && pos.y > bounds.height / 2 + 0.4) {
-      this.respawn();
+      if (this.hasCustomRespawnPolicy()) {
+        this.shatter(tick);
+      } else {
+        this.respawn();
+      }
       return;
     }
     const maxX = bounds.width / 2 - this.spec.width / 2 - 0.05;
@@ -155,15 +243,19 @@ export class CrateBody {
 
   respawn() {
     this.heldBy = undefined;
+    this.respawnAt = undefined;
+    this.preStepVx = 0;
+    this.preStepVy = 0;
     this.ignoreRiderId = undefined;
     this.ignoreRiderUntil = -10;
+    this.body.setEnabled(true);
     this.collider.setEnabled(true);
     this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, true);
     this.body.setLinvel({ x: 0, y: 0 }, true);
   }
 
   overlapsRect(rect: Rect): boolean {
-    if (this.heldBy || !this.collider.isEnabled()) return false;
+    if (this.heldBy || this.isSpent() || !this.collider.isEnabled()) return false;
     const pos = this.body.translation();
     return Math.abs(pos.x - rect.x) <= (this.spec.width + rect.width) / 2 + 0.05
       && Math.abs(pos.y - rect.y) <= (this.spec.height + rect.height) / 2 + 0.08;

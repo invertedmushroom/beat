@@ -3,7 +3,7 @@ import { findLevel } from './levels';
 import type { PlatformerLevel } from './levelSchema';
 import type { EngineSnapshot } from '../../engine/protocol';
 
-export type CrateState = { x: number; y: number; vx: number; vy: number; heldBy?: string };
+export type CrateState = { x: number; y: number; vx: number; vy: number; heldBy?: string; respawnAt?: number };
 export type CrateStates = Record<string, CrateState>;
 export type NpcState = {
   x: number;
@@ -89,6 +89,7 @@ export type PlatformerState = {
   boss?: BossState;
   bolts?: BoltState[];
   pickups?: Record<string, number>;
+  broken?: Record<string, number>;
   levelId: string; switches: Record<string, number>; riders: RiderState[]; finishedTick: number | null;
 };
 
@@ -145,7 +146,8 @@ function validCrates(raw: unknown, level: PlatformerLevel) {
       && typeof c.y === 'number' && Number.isFinite(c.y) && Math.abs(c.y) <= level.worldBounds.height / 2 + 1
       && typeof c.vx === 'number' && Number.isFinite(c.vx)
       && typeof c.vy === 'number' && Number.isFinite(c.vy)
-      && (c.heldBy === undefined || typeof c.heldBy === 'string');
+      && (c.heldBy === undefined || typeof c.heldBy === 'string')
+      && (c.respawnAt === undefined || (tick(c.respawnAt) && c.respawnAt >= 0));
   });
 }
 function validPresses(raw: unknown, level: PlatformerLevel) {
@@ -163,6 +165,12 @@ function validPickups(raw: unknown, level: PlatformerLevel) {
   if (!record(raw)) return false;
   const specs = level.pickups ?? [];
   return Object.entries(raw).every(([id, n]) => specs.some(p => p.id === id) && tick(n) && n >= 0);
+}
+function validBroken(raw: unknown, level: PlatformerLevel) {
+  if (raw === undefined) return true;
+  if (!record(raw)) return false;
+  const specs = level.breakables ?? [];
+  return Object.entries(raw).every(([id, n]) => specs.some(b => b.id === id) && tick(n) && n >= 0);
 }
 function validNpcs(raw: unknown, level: PlatformerLevel) {
   const npcs = level.npcs ?? [];
@@ -231,6 +239,7 @@ export function isPlatformerState(raw: unknown): raw is PlatformerState {
     && validBoss(raw.boss, level)
     && validBolts(raw.bolts, level)
     && validPickups(raw.pickups, level)
+    && validBroken(raw.broken, level)
     && validFinish(raw.finishedTick)
     && Object.entries(raw.switches).every(([id, n]) => (level.switches.some(s => s.id === id) || level.boss?.id === id) && tick(n) && n >= 0);
 }
@@ -241,5 +250,6 @@ export function isPlatformerFrame(snapshot: Pick<EngineSnapshot, 'tick' | 'match
   if (snapshot.match.finished !== (state.finishedTick !== null) || (state.finishedTick ?? 0) > snapshot.tick) return false;
   const riderIds = new Set(state.riders.map(r => r.playerId));
   return riderIds.size === state.riders.length && snapshot.players.every(p => riderIds.delete(p.playerId))
-    && Object.values(state.switches).every(t => t <= snapshot.tick);
+    && Object.values(state.switches).every(t => t <= snapshot.tick)
+    && Object.values(state.broken ?? {}).every(t => t <= snapshot.tick);
 }

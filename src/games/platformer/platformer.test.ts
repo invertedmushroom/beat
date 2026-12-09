@@ -11,7 +11,7 @@ import { applyTapMove, createTapMoveState, setTapMoveTarget } from '../../input/
 import { promotionRoster } from '../../net/promotionRoster';
 import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } from '../registry';
-import { levelById } from './levels';
+import { levelById, startingLevels } from './levels';
 import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
@@ -19,7 +19,7 @@ import { platformerModule, singleCrossingModule } from '.';
 import { ferryX, validatePlatformerLevel } from './levelSchema';
 import type { PlatformerState } from './state';
 import { createPlatformerPredictor } from './predictor';
-import { alignRemoteRiderX } from './render';
+import { alignRemoteRiderX, wayfindingPostTopY } from './render';
 import { NpcActor } from './npcs';
 
 const floodgate = levelById('floodgate');
@@ -28,6 +28,7 @@ const pressworks = levelById('pressworks');
 const vault = levelById('vault');
 const caverns = levelById('caverns');
 const gatekeeper = levelById('gatekeeper');
+const powderworks = levelById('powderworks');
 
 const cleanup: (() => void)[] = [];
 beforeAll(initializeRapier);
@@ -284,12 +285,12 @@ it('takes both riders through the gallery, over its spillway and through the tim
   expect(intoBoss.match.finished).toBe(false);
   expect(intoBoss.players.map(p => p.x)).toEqual([gatekeeper.spawns[0].x]);
 
-  // Reaching gatekeeper-beacon after defeating The Gatekeeper completes the 6-stage campaign.
+  // Reaching gatekeeper-beacon after defeating The Gatekeeper advances into Stage 7 (Powderworks).
   const bossBase = match(undefined, gatekeeper.id);
   bossBase.add('rider', 20.5, 5.2);
   const bSnap = bossBase.sim.readSnapshot();
   const bState = bSnap.gameState as PlatformerState;
-  const finishRun = match({
+  const intoPowderworksRun = match({
     ...bSnap,
     gameState: {
       ...bState,
@@ -297,9 +298,26 @@ it('takes both riders through the gallery, over its spillway and through the tim
       boss: { ...bState.boss!, hp: 0, state: 'defeated' },
     },
   }, gatekeeper.id);
+  intoPowderworksRun.input('rider', 1);
+  const intoPowderworks = until(intoPowderworksRun, s => s.gameState?.levelId === powderworks.id, 40);
+  expect(intoPowderworks.match.finished).toBe(false);
+  expect(intoPowderworks.players.map(p => p.x)).toEqual([powderworks.spawns[0].x]);
+
+  // Reaching powder-beacon with foundry-switch active completes the 7-stage campaign.
+  const powderBase = match(undefined, powderworks.id);
+  powderBase.add('rider', 41.5, 0.8);
+  const pSnap = powderBase.sim.readSnapshot();
+  const pState = pSnap.gameState as PlatformerState;
+  const finishRun = match({
+    ...pSnap,
+    gameState: {
+      ...pState,
+      switches: { 'foundry-switch': 1 },
+    },
+  }, powderworks.id);
   finishRun.input('rider', 1);
   const finished = until(finishRun, s => s.match.finished, 40);
-  expect(finished.gameState?.levelId).toBe(gatekeeper.id);
+  expect(finished.gameState?.levelId).toBe(powderworks.id);
 });
 
 it('replicates wide positions and restores a moving spring on its original cycle', () => {
@@ -1532,8 +1550,218 @@ it('runs The Gatekeeper 3-phase boss fight with intro, volley/slam/charge attack
   const defeated = until(finalBase, s => (s.gameState as PlatformerState).boss?.state === 'defeated', 20);
   expect((defeated.gameState as PlatformerState).switches['gatekeeper-warden']).toBeDefined();
   expect(defeated.events?.some(e => e.kind === 'bossDefeat')).toBe(true);
-  // Rider walks straight through the opened boss-gate to gatekeeper-beacon to finish the match!
+  // Rider walks straight through the opened boss-gate to gatekeeper-beacon to advance to Powderworks!
   finalBase.input('rider', 1);
-  const victory = until(finalBase, s => s.match.finished, 80);
-  expect(victory.gameState?.levelId).toBe(gatekeeper.id);
+  const nextStage = until(finalBase, s => s.gameState?.levelId === powderworks.id, 80);
+  expect(nextStage.match.finished).toBe(false);
+});
+
+it('detonates powder barrels to shatter cracked walls, refills via timer and switch/boss triggers, and preserves state across codec & prediction', async () => {
+  // 1. Resting crates zero out tiny residual velocities so idle crates emit zero delta jitter.
+  const m = match(undefined, powderworks.id);
+  m.add('rider', -31.5, 5.2);
+  const settled = m.advance(10);
+  const restingBarrel = (settled.gameState as PlatformerState).crates!['intro-barrel'];
+  expect(restingBarrel.vx).toBe(0);
+  expect(restingBarrel.vy).toBe(0);
+
+  // Before breach-wall is blasted, client planNavPath blocks routing from Room 1 to Room 2.
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: powderworks.id } };
+  const client = createGameClientModule(setup);
+  expect(client.planNavPath?.({ x: -31.5, y: 5.29 }, { x: -19, y: 5.29 }, settled)).toBeUndefined();
+
+  // 2. Tether-grab intro-barrel and throw it east into breach-wall -> detonates, shatters wall, and sets respawnAt.
+  m.input('rider', 0, false, 0, { aimDx: 1, aimDy: 0, slotPresses: [1], slotReleases: [1] });
+  const carried = until(m, s => (s.gameState as PlatformerState).riders[0].heldCrate === 'intro-barrel', 20);
+  expect((carried.gameState as PlatformerState).crates!['intro-barrel'].heldBy).toBe('rider');
+
+  // Walk close enough so thrown barrel impacts breach-wall cleanly.
+  m.input('rider', 1);
+  until(m, s => s.players[0].x >= -26.5, 60);
+  m.input('rider', 0, false, 0, { aimDx: 0.98, aimDy: -0.2, slotPresses: [1], slotReleases: [1] });
+  const blasted = until(m, s => (s.gameState as PlatformerState).broken?.['breach-wall'] !== undefined, 45);
+  const bState = blasted.gameState as PlatformerState;
+  expect(bState.broken!['breach-wall']).toBeGreaterThan(0);
+  expect(bState.crates!['intro-barrel'].respawnAt).toBeGreaterThan(blasted.tick);
+
+  // Dynamic A* immediately routes through the breached wall with zero graph rebuild.
+  const openedRoute = client.planNavPath?.({ x: -26, y: 5.29 }, { x: -19, y: 5.29 }, blasted);
+  expect(openedRoute).toBeDefined();
+
+  // Codec v4 encode/decode + checkpoint restore preserves broken wall and barrel respawnAt verbatim.
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(blasted)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  const restored = match(decoded!, powderworks.id);
+  expect(restored.sim.readSnapshot().gameState).toEqual(blasted.gameState);
+
+  // Client predictor walks smoothly through the breached wall without colliding with the old collider.
+  const predictor = await createPlatformerPredictor({ levelId: powderworks.id });
+  try {
+    const nearBreachSnap: EngineSnapshot = {
+      ...blasted,
+      players: [{ ...blasted.players[0], x: -23.1, y: 5.29, vx: 0, vy: 0 }],
+    };
+    const pending = Array.from({ length: 6 }, (_, i) => ({
+      sequence: nearBreachSnap.players[0].lastInputSequence + i + 1,
+      moveX: 1,
+      moveY: 0,
+      aimDx: 1,
+      aimDy: 0,
+      sampledAtMs: 0,
+      slotPresses: [],
+      slotReleases: [],
+      castSlots: [],
+    }));
+    expect(predictor.predictLocalPlayer!(nearBreachSnap.players[0], pending, 1 / 30, nearBreachSnap).x).toBeGreaterThan(-22.2);
+  } finally {
+    predictor.destroy();
+  }
+
+  // 3. Timed barrel respawns cleanly once tick reaches respawnAt.
+  const respawned = until(m, s => (s.gameState as PlatformerState).crates!['intro-barrel'].respawnAt === undefined, 110);
+  expect(respawned.events?.some(e => e.kind === 'crateRespawn')).toBe(true);
+
+  // 4. Pure trigger-refilled barrel (east-barrel, respawnWhen: east-dispenser, no respawnTicks) stays spent until switch is pulsed!
+  const dispBase = match(undefined, powderworks.id);
+  dispBase.add('rider', 23.0, 5.2);
+  const dSnap = dispBase.advance(4);
+  const dState = dSnap.gameState as PlatformerState;
+  const spentMatch = match({
+    ...dSnap,
+    gameState: {
+      ...dState,
+      crates: {
+        ...dState.crates!,
+        'east-barrel': { x: 27.8, y: 5.5, vx: 0, vy: 0, respawnAt: 0 },
+      },
+    },
+  }, powderworks.id);
+  // Waiting without hitting east-dispenser keeps east-barrel spent indefinitely (respawnAt === 0).
+  const stillSpent = spentMatch.advance(30);
+  expect((stillSpent.gameState as PlatformerState).crates!['east-barrel'].respawnAt).toBe(0);
+  // Walk right onto east-dispenser (x = 25.5, toggle) -> immediately refills east-barrel!
+  spentMatch.input('rider', 1);
+  const refilled = until(spentMatch, s => (s.gameState as PlatformerState).crates!['east-barrel'].respawnAt === undefined, 45);
+  expect(refilled.events?.some(e => e.kind === 'crateRespawn')).toBe(true);
+
+  // 5. Generalized boss-slam refill: a crate/barrel with respawnWhen pointing at a boss refills when bossSlam fires!
+  const world = new RAPIER.World({ x: 0, y: 0 });
+  const queue = new RAPIER.EventQueue(true);
+  cleanup.push(() => { queue.free(); world.free(); });
+  world.timestep = 1 / platformer.tickRate;
+  const slamLevel = {
+    ...gatekeeper,
+    crates: gatekeeper.crates!.map(c => ({ ...c, respawnWhen: gatekeeper.boss!.id })),
+  };
+  const { PlatformerWorld } = await import('./physics');
+  const slamScene = new PlatformerWorld(
+    { rapier: RAPIER, world, tickRate: platformer.tickRate },
+    slamLevel,
+    10,
+    {},
+    undefined,
+    {
+      'boss-crate-west': { x: -9.5, y: 1.35, vx: 0, vy: 0, respawnAt: 0 },
+      'boss-crate-east': { x: 9.5, y: 1.35, vx: 0, vy: 0 },
+    },
+    undefined,
+    undefined,
+    {
+      x: 13.8, y: 4.5, vx: 12, vy: 0, facing: 1, hp: 4, maxHp: 6, phase: 2,
+      state: 'charge', stateUntil: 40, attackIndex: 1,
+    },
+  );
+  slamScene.add({ playerId: 'rider', peerId: 'rider', displayName: 'rider', local: true, hue: 20, spawnPoint: { x: -15, y: 5.2 } });
+  const sw: Record<string, number> = {};
+  let refilledByBoss = false;
+  for (let t = 11; t < 25; t++) {
+    slamScene.advance(t, sw);
+    world.step(queue);
+    slamScene.resolveNpcAndBoltInteractions(t);
+    slamScene.triggerCrateRespawns(new Set(), t);
+    if (!slamScene.crates.get('boss-crate-west')!.isSpent()) {
+      refilledByBoss = true;
+      break;
+    }
+  }
+  expect(refilledByBoss).toBe(true);
+  slamScene.dispose();
+});
+
+it('lets riders and NPCs pass freely through spent barrel pads and keeps resting crates 0-delta across ticks', () => {
+  // 1. Resting crate produces identical pose and exact zero velocity across consecutive ticks (0 delta bytes on wire).
+  const rest = match(undefined, powderworks.id);
+  rest.add('rider', -42, 5.2);
+  const frameA = rest.advance(25);
+  const frameB = rest.advance(1);
+  const crateA = (frameA.gameState as PlatformerState).crates!['intro-barrel'];
+  const crateB = (frameB.gameState as PlatformerState).crates!['intro-barrel'];
+  expect(crateA.vx).toBe(0);
+  expect(crateA.vy).toBe(0);
+  expect(crateB).toEqual(crateA);
+
+  // 2. Rider walks straight through a spent/respawning barrel placeholder without colliding or stopping.
+  const m = match(undefined, powderworks.id);
+  m.add('rider', 26.2, 5.2);
+  const base = m.advance(4);
+  const baseState = base.gameState as PlatformerState;
+  const spent = match({
+    ...base,
+    gameState: {
+      ...baseState,
+      crates: {
+        ...baseState.crates!,
+        'east-barrel': { x: 27.8, y: 5.5, vx: 0, vy: 0, respawnAt: 0 },
+      },
+      npcs: {
+        ...baseState.npcs!,
+        'east-beetle': { x: 29.2, y: 5.5, vx: 0, vy: 0, facing: -1 },
+      },
+    },
+  }, powderworks.id);
+  // Rider walks right across x = 27.8 (spent east-barrel pad) without getting blocked.
+  spent.input('rider', 1);
+  const passedRider = until(spent, s => s.players[0].x > 28.6, 35);
+  expect(passedRider.players[0].x).toBeGreaterThan(28.6);
+
+  // 3. NPC (east-beetle) walks left straight through x = 27.8 (spent east-barrel pad) without getting blocked.
+  const npcTest = match({
+    ...base,
+    players: [{ ...base.players[0], x: 22.0, y: 5.2 }],
+    gameState: {
+      ...baseState,
+      crates: {
+        ...baseState.crates!,
+        'east-barrel': { x: 27.8, y: 5.5, vx: 0, vy: 0, respawnAt: 0 },
+      },
+      npcs: {
+        ...baseState.npcs!,
+        'east-beetle': { x: 29.1, y: 5.5, vx: -2.7, vy: 0, facing: -1 },
+      },
+    },
+  }, powderworks.id);
+  const passedNpc = until(npcTest, s => (s.gameState as PlatformerState).npcs!['east-beetle'].x < 26.8, 60);
+  expect((passedNpc.gameState as PlatformerState).npcs!['east-beetle'].x).toBeLessThan(26.8);
+
+  // 3b. Live-shattered barrel (not just checkpoint-restored) also lets riders walk right across its pad immediately.
+  const live = match(undefined, powderworks.id);
+  live.add('rider', -31.5, 5.2);
+  live.advance(6);
+  live.input('rider', 0, false, 0, { aimDx: 1, aimDy: 0, slotPresses: [1], slotReleases: [1] });
+  until(live, s => (s.gameState as PlatformerState).riders[0].heldCrate === 'intro-barrel', 20);
+  live.input('rider', 0, false, 0, { aimDx: 1, aimDy: -0.2, slotPresses: [1], slotReleases: [1] });
+  until(live, s => (s.gameState as PlatformerState).crates!['intro-barrel'].respawnAt !== undefined, 45);
+  live.input('rider', 1);
+  const passedLivePad = until(live, s => s.players[0].x > -27.8, 45);
+  expect(passedLivePad.players[0].x).toBeGreaterThan(-27.8);
+
+  // 4. Every stage plants its level-name signpost flush onto its spawn floor (never floating in mid-air).
+  for (const { id } of startingLevels) {
+    const level = levelById(id);
+    const signX = level.spawns[0].x + 3;
+    const floor = level.solids.find(s => (s.angle ?? 0) === 0 && signX >= s.x - s.width / 2 && signX <= s.x + s.width / 2 && s.y - s.height / 2 >= level.spawns[0].y - 0.1)!;
+    expect(wayfindingPostTopY(level) + 2.6).toBeCloseTo(floor.y - floor.height / 2, 3);
+  }
 });

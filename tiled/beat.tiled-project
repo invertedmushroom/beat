@@ -31,6 +31,14 @@
       "valuesAsFlags": false
     },
     {
+      "id": 4,
+      "name": "CrateKind",
+      "storageType": "string",
+      "type": "enum",
+      "values": ["crate", "barrel"],
+      "valuesAsFlags": false
+    },
+    {
       "color": "#ff314550",
       "id": 10,
       "members": [],
@@ -118,7 +126,12 @@
       "color": "#ffd99a4e",
       "id": 18,
       "members": [
-        { "name": "mass", "type": "float", "value": 1.5 }
+        { "name": "kind", "propertyType": "CrateKind", "type": "string", "value": "crate" },
+        { "name": "mass", "type": "float", "value": 1.5 },
+        { "name": "respawnTicks", "type": "int", "value": 0 },
+        { "name": "respawnWhen", "type": "object", "value": 0 },
+        { "name": "respawnWhen2", "type": "object", "value": 0 },
+        { "name": "blastRadius", "type": "float", "value": 0 }
       ],
       "name": "Crate",
       "type": "class",
@@ -215,6 +228,14 @@
       "name": "BeatMap",
       "type": "class",
       "useAs": ["map"]
+    },
+    {
+      "color": "#ffc26d4a",
+      "id": 27,
+      "members": [],
+      "name": "Breakable",
+      "type": "class",
+      "useAs": ["object", "layer"]
     }
   ]
 }

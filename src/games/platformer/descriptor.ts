@@ -5,7 +5,7 @@ import { isPlatformerFrame } from './state';
 export type PlatformerConfig = { levelId: string };
 export const platformer: GameDescriptor<PlatformerConfig> = {
   id: 'platformer', version: 2, name: 'Floodgate Ferry', tickRate: 30, maxPlayers: 2,
-  description: 'A co-op platformer for 1–2 players. Ride the ferry, climb the bellows gallery, cross the counterweight works, unlock the sluice vault, brave the tidal caverns, and face The Gatekeeper.',
+  description: 'A co-op platformer for 1–2 players. Ride the ferry, climb the bellows gallery, cross the counterweight works, unlock the sluice vault, brave the tidal caverns, face The Gatekeeper, and breach the powderworks.',
   controlModes: { movement: 'platform', aim: 'free' },
   worldBounds: campaignBounds,
   camera: {

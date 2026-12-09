@@ -64,7 +64,14 @@ function interpolateCrates(
   const nextCrates: Record<string, unknown> = {};
   for (const [id, curr] of Object.entries(currCrates)) {
     const prev = prevCrates[id];
-    if (isCrate(curr) && isCrate(prev) && curr.heldBy === prev.heldBy && Math.hypot(curr.x - prev.x, curr.y - prev.y) < 3.5) {
+    if (
+      isCrate(curr)
+      && isCrate(prev)
+      && curr.heldBy === prev.heldBy
+      && curr.respawnAt === undefined
+      && prev.respawnAt === undefined
+      && Math.hypot(curr.x - prev.x, curr.y - prev.y) < 3.5
+    ) {
       nextCrates[id] = {
         ...curr,
         x: curr.x + (prev.x - curr.x) * towardOther,

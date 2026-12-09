@@ -3,6 +3,7 @@ import {
   validatePlatformerLevel,
   type AnchorSpec,
   type BossSpec,
+  type CrateKind,
   type CrateSpec,
   type DoorSpec,
   type ExitSpec,
@@ -83,6 +84,8 @@ const LAYER_DEFAULT_CLASS: Record<string, string> = {
   presses: 'Press',
   pickups: 'Pickup',
   crates: 'Crate',
+  breakables: 'Breakable',
+  cracked: 'Breakable',
   anchors: 'Anchor',
   npcs: 'Npc',
   boss: 'Boss',
@@ -210,6 +213,7 @@ export function importTiledLevel(map: TiledMap, fallbackId = 'tiled-level'): Pla
   const presses: SpringPress[] = [];
   const pickups: PickupSpec[] = [];
   const crates: CrateSpec[] = [];
+  const breakables: Rect[] = [];
   const anchors: AnchorSpec[] = [];
   const npcs: NpcSpec[] = [];
   const checkpoints: Rect[] = [];
@@ -292,13 +296,27 @@ export function importTiledLevel(map: TiledMap, fallbackId = 'tiled-level'): Pla
       }
       case 'crate': {
         const rect = toWorldRect(obj, beatId);
+        const rawKind = optString(props.get('kind'));
+        const crateKind = rawKind ? (rawKind as CrateKind) : undefined;
         const mass = optPosNumber(props.get('mass'));
+        const respawnTicks = optPosInt(props.get('respawnTicks'));
+        const respawnRefs = resolveRefList(props, 'respawnWhen', ['respawnWhen2', 'respawnWhen3']);
+        const blastRadius = optPosNumber(props.get('blastRadius'));
         crates.push({
           ...rect,
+          ...(crateKind && crateKind !== 'crate' ? { kind: crateKind } : {}),
           ...(mass !== undefined ? { mass } : {}),
+          ...(respawnTicks !== undefined ? { respawnTicks } : {}),
+          ...(respawnRefs.length ? { respawnWhen: respawnRefs.length === 1 ? respawnRefs[0] : respawnRefs } : {}),
+          ...(blastRadius !== undefined ? { blastRadius } : {}),
         });
         break;
       }
+      case 'breakable':
+      case 'cracked':
+      case 'crackedblock':
+        breakables.push(toWorldRect(obj, beatId));
+        break;
       case 'anchor': {
         const pt = obj.point ? toWorldPoint(obj.x, obj.y) : toWorldRect(obj, beatId);
         const radius = optPosNumber(props.get('radius')) ?? (obj.point ? 0.45 : round4(Math.max(obj.width ?? 0, obj.height ?? 0) / (2 * ppm)) || 0.45);
@@ -390,6 +408,7 @@ export function importTiledLevel(map: TiledMap, fallbackId = 'tiled-level'): Pla
     exit,
     ...(pickups.length ? { pickups } : {}),
     ...(crates.length ? { crates } : {}),
+    ...(breakables.length ? { breakables } : {}),
     ...(anchors.length ? { anchors } : {}),
     ...(npcs.length ? { npcs } : {}),
     ...(boss ? { boss } : {}),
@@ -438,6 +457,11 @@ function optPosNumber(prop?: TiledProperty): number | undefined {
 function optInt(prop?: TiledProperty): number | undefined {
   const n = optNumber(prop);
   return n !== undefined && Number.isSafeInteger(n) ? n : undefined;
+}
+
+function optPosInt(prop?: TiledProperty): number | undefined {
+  const n = optInt(prop);
+  return n !== undefined && n > 0 ? n : undefined;
 }
 
 function round4(n: number): number {

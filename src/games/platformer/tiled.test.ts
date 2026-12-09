@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { levelById } from './levels';
 import { importTiledLevel, type TiledMap } from './tiled';
 
 describe('Tiled platformer map importer', () => {
@@ -116,5 +117,72 @@ describe('Tiled platformer map importer', () => {
       }],
     };
     expect(() => importTiledLevel(badClass)).toThrow(/Unknown Beat Tiled object class/);
+  });
+
+  it('imports exploding barrels with respawnWhen/respawnTicks/blastRadius and Breakable blocks', () => {
+    const map: TiledMap = {
+      type: 'map',
+      orientation: 'orthogonal',
+      width: 40,
+      height: 16,
+      tilewidth: 32,
+      tileheight: 32,
+      properties: [{ name: 'levelId', type: 'string', value: 'blast-lab' }],
+      layers: [
+        {
+          name: 'Solids',
+          type: 'objectgroup',
+          objects: [{ id: 1, name: 'floor', x: 0, y: 12 * 32, width: 40 * 32, height: 4 * 32 }],
+        },
+        {
+          name: 'Breakables',
+          type: 'objectgroup',
+          objects: [{ id: 2, name: 'cracked-gate', x: 20 * 32, y: 9 * 32, width: 32, height: 96 }],
+        },
+        {
+          name: 'Objects',
+          type: 'objectgroup',
+          objects: [
+            { id: 3, name: 'spawn', class: 'Spawn', x: 4 * 32, y: 11 * 32, point: true },
+            { id: 4, name: 'dispenser', class: 'Switch', x: 8 * 32, y: 11 * 32, width: 32, height: 32, properties: [{ name: 'mode', type: 'string', value: 'toggle' }] },
+            {
+              id: 5,
+              name: 'powder-keg',
+              class: 'Crate',
+              x: 10 * 32,
+              y: 11 * 32,
+              width: 32,
+              height: 32,
+              properties: [
+                { name: 'kind', type: 'string', value: 'barrel' },
+                { name: 'respawnWhen', type: 'object', value: 4 },
+                { name: 'respawnTicks', type: 'int', value: 180 },
+                { name: 'blastRadius', type: 'float', value: 3.6 },
+              ],
+            },
+            { id: 6, name: 'exit', class: 'Exit', x: 34 * 32, y: 10 * 32, width: 48, height: 64 },
+          ],
+        },
+      ],
+    };
+
+    const level = importTiledLevel(map);
+    expect(level.breakables).toHaveLength(1);
+    expect(level.breakables![0].id).toBe('cracked-gate');
+    expect(level.crates![0]).toMatchObject({
+      id: 'powder-keg',
+      kind: 'barrel',
+      respawnWhen: 'dispenser',
+      respawnTicks: 180,
+      blastRadius: 3.6,
+    });
+
+    const powderworks = levelById('powderworks');
+    expect(powderworks.breakables?.map(b => b.id)).toEqual(['breach-wall', 'vault-wall', 'sanctum-wall']);
+    expect(powderworks.crates?.map(c => ({ id: c.id, kind: c.kind, respawnWhen: c.respawnWhen }))).toEqual([
+      { id: 'intro-barrel', kind: 'barrel', respawnWhen: undefined },
+      { id: 'chute-barrel', kind: 'barrel', respawnWhen: 'dispenser-lever' },
+      { id: 'east-barrel', kind: 'barrel', respawnWhen: 'east-dispenser' },
+    ]);
   });
 });

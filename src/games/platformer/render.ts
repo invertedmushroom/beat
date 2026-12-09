@@ -101,11 +101,34 @@ function drawFerry(c: Ctx, cam: CameraState, deck: Rect) {
 }
 
 function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, tick: number) {
-  c.fillStyle = '#ffe4a0';
   for (const e of snapshot.events ?? []) {
     const age = tick - e.tick;
-    if (age < 0 || age > 12) continue;
+    if (age < 0 || age > 14) continue;
     const p = worldToViewport(cam, e.x, e.y);
+    if (e.kind === 'barrelBlast') {
+      const progress = age / 14;
+      const radius = (0.4 + progress * 3.1) * cam.scale;
+      c.save();
+      c.strokeStyle = `rgba(255, 145, 72, ${(1 - progress).toFixed(2)})`;
+      c.lineWidth = Math.max(2, cam.scale * (0.22 * (1 - progress * 0.6)));
+      c.beginPath();
+      c.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      c.stroke();
+      c.fillStyle = `rgba(255, 224, 130, ${(0.55 * (1 - progress)).toFixed(2)})`;
+      c.beginPath();
+      c.arc(p.x, p.y, radius * 0.52, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ff9d5c';
+      for (let i = 0; i < 10; i++) {
+        const a = (i * Math.PI * 2) / 10 + 0.3;
+        const d = radius * (0.6 + (i % 3) * 0.22);
+        c.fillRect(p.x + Math.cos(a) * d - 2, p.y + Math.sin(a) * d - 2, 4, 4);
+      }
+      c.restore();
+      continue;
+    }
+    if (age > 12) continue;
+    c.fillStyle = e.kind === 'blockBreak' ? '#d98a5f' : e.kind === 'crateRespawn' ? '#9ef3ce' : '#ffe4a0';
     for (let i = 0; i < 7; i++) {
       const a = i * 0.49 + Math.PI;
       const d = age * cam.scale / 13;
@@ -136,8 +159,24 @@ function drawMachinery(c: Ctx, cam: CameraState, level: PlatformerLevel, state: 
   }
 }
 
+export function wayfindingPostTopY(level: PlatformerLevel): number {
+  const spawn = level.spawns[0];
+  const signX = spawn.x + 3;
+  let bestGroundY: number | undefined;
+  for (const solid of level.solids) {
+    if ((solid.angle ?? 0) !== 0) continue;
+    if (signX < solid.x - solid.width / 2 || signX > solid.x + solid.width / 2) continue;
+    const topY = solid.y - solid.height / 2;
+    if (topY >= spawn.y - 0.1 && (bestGroundY === undefined || topY < bestGroundY)) {
+      bestGroundY = topY;
+    }
+  }
+  const groundY = bestGroundY ?? (spawn.y + 0.72);
+  return groundY - 2.6;
+}
+
 function wayfinding(c: Ctx, cam: CameraState, level: PlatformerLevel) {
-  const pos = worldToViewport(cam, level.spawns[0].x + 3, 0.45);
+  const pos = worldToViewport(cam, level.spawns[0].x + 3, wayfindingPostTopY(level));
   c.textAlign = 'center'; c.font = 'bold 14px system-ui';
   const w = c.measureText(level.name).width + 20;
   c.fillStyle = '#524238'; c.fillRect(pos.x - 3, pos.y, 6, cam.scale * 2.6);
@@ -202,27 +241,116 @@ function drawAnchors(c: Ctx, cam: CameraState, anchors: readonly AnchorSpec[] | 
   }
 }
 
-function drawCrates(c: Ctx, cam: CameraState, specs: readonly CrateSpec[] | undefined, state: PlatformerState) {
+function drawBreakables(c: Ctx, cam: CameraState, breakables: readonly Rect[] | undefined, state: PlatformerState) {
+  if (!breakables?.length) return;
+  for (const r of breakables) {
+    if (state.broken?.[r.id] !== undefined) continue;
+    block(c, cam, r, '#7b4c3a', '#e3a874');
+    const p = worldToViewport(cam, r.x, r.y);
+    const w = r.width * cam.scale;
+    const h = r.height * cam.scale;
+    c.save();
+    c.translate(p.x, p.y);
+    c.strokeStyle = '#2d1c17';
+    c.lineWidth = Math.max(1.5, cam.scale * 0.065);
+    c.beginPath();
+    c.moveTo(-w * 0.34, -h * 0.28);
+    c.lineTo(-w * 0.05, -h * 0.04);
+    c.lineTo(-w * 0.22, h * 0.22);
+    c.moveTo(-w * 0.05, -h * 0.04);
+    c.lineTo(w * 0.28, h * 0.14);
+    c.moveTo(w * 0.12, -h * 0.3);
+    c.lineTo(w * 0.02, -h * 0.06);
+    c.stroke();
+    c.strokeStyle = 'rgba(255, 206, 130, 0.55)';
+    c.lineWidth = Math.max(1, cam.scale * 0.035);
+    c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
+    c.restore();
+  }
+}
+
+function drawCrates(c: Ctx, cam: CameraState, specs: readonly CrateSpec[] | undefined, state: PlatformerState, tick: number) {
   if (!specs?.length || !state.crates) return;
   for (const spec of specs) {
     const live = state.crates[spec.id];
     if (!live) continue;
-    const p = worldToViewport(cam, live.x, live.y);
+    const isBarrel = spec.kind === 'barrel';
     const w = spec.width * cam.scale;
     const h = spec.height * cam.scale;
+    if (live.respawnAt !== undefined) {
+      // Spent/shattered crate or barrel: draw a dashed ghost silhouette & progress ring at its pad.
+      const pad = worldToViewport(cam, spec.x, spec.y);
+      c.save();
+      c.translate(pad.x, pad.y);
+      c.strokeStyle = isBarrel ? 'rgba(255, 132, 102, 0.45)' : 'rgba(216, 165, 103, 0.42)';
+      c.lineWidth = Math.max(1.25, cam.scale * 0.05);
+      c.setLineDash([4, 4]);
+      c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
+      c.setLineDash([]);
+      if (live.respawnAt > 0 && spec.respawnTicks) {
+        const progress = Math.max(0, Math.min(1, 1 - (live.respawnAt - tick) / spec.respawnTicks));
+        c.strokeStyle = isBarrel ? '#ff8b6a' : '#ffe599';
+        c.lineWidth = Math.max(2, cam.scale * 0.07);
+        c.beginPath();
+        c.arc(0, 0, Math.min(w, h) * 0.32, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+        c.stroke();
+      } else {
+        // Trigger-refilled pad (e.g. switch dispenser or boss slam): subtle waiting diamond.
+        const r = Math.min(w, h) * 0.18;
+        c.fillStyle = isBarrel ? 'rgba(255, 145, 110, 0.55)' : 'rgba(158, 243, 206, 0.5)';
+        c.beginPath();
+        c.moveTo(0, -r);
+        c.lineTo(r, 0);
+        c.lineTo(0, r);
+        c.lineTo(-r, 0);
+        c.closePath();
+        c.fill();
+      }
+      c.restore();
+      continue;
+    }
+    const p = worldToViewport(cam, live.x, live.y);
     c.save();
     c.translate(p.x, p.y);
-    c.fillStyle = live.heldBy ? '#b9783f' : '#8f5830';
-    c.fillRect(-w / 2, -h / 2, w, h);
-    c.strokeStyle = live.heldBy ? '#ffe599' : '#d8a567';
-    c.lineWidth = Math.max(1.5, cam.scale * 0.075);
-    c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
-    c.beginPath();
-    c.moveTo(-w / 2 + 2, -h / 2 + 2);
-    c.lineTo(w / 2 - 2, h / 2 - 2);
-    c.moveTo(w / 2 - 2, -h / 2 + 2);
-    c.lineTo(-w / 2 + 2, h / 2 - 2);
-    c.stroke();
+    if (isBarrel) {
+      // Exploding powder barrel: crimson staves, iron hoops, hazard diamond, glowing fuse spark.
+      c.fillStyle = live.heldBy ? '#c94338' : '#a1312a';
+      c.beginPath();
+      c.roundRect(-w / 2, -h / 2, w, h, Math.max(3, cam.scale * 0.18));
+      c.fill();
+      c.fillStyle = '#333b45';
+      c.fillRect(-w / 2 + 1, -h * 0.3, w - 2, Math.max(2.5, h * 0.12));
+      c.fillRect(-w / 2 + 1, h * 0.18, w - 2, Math.max(2.5, h * 0.12));
+      c.strokeStyle = live.heldBy ? '#ffe599' : '#ff9f7a';
+      c.lineWidth = Math.max(1.5, cam.scale * 0.065);
+      c.stroke();
+      const d = Math.min(w, h) * 0.18;
+      c.fillStyle = '#ffd166';
+      c.beginPath();
+      c.moveTo(0, -d);
+      c.lineTo(d, 0);
+      c.lineTo(0, d);
+      c.lineTo(-d, 0);
+      c.closePath();
+      c.fill();
+      const sparkR = Math.max(2, cam.scale * (0.075 + 0.025 * Math.sin(tick * 0.45 + spec.x)));
+      c.fillStyle = '#fff1a8';
+      c.beginPath();
+      c.arc(0, -h / 2 - sparkR * 0.5, sparkR, 0, Math.PI * 2);
+      c.fill();
+    } else {
+      c.fillStyle = live.heldBy ? '#b9783f' : '#8f5830';
+      c.fillRect(-w / 2, -h / 2, w, h);
+      c.strokeStyle = live.heldBy ? '#ffe599' : '#d8a567';
+      c.lineWidth = Math.max(1.5, cam.scale * 0.075);
+      c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
+      c.beginPath();
+      c.moveTo(-w / 2 + 2, -h / 2 + 2);
+      c.lineTo(w / 2 - 2, h / 2 - 2);
+      c.moveTo(w / 2 - 2, -h / 2 + 2);
+      c.lineTo(-w / 2 + 2, h / 2 - 2);
+      c.stroke();
+    }
     c.restore();
   }
 }
@@ -377,6 +505,7 @@ function drawTethers(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, state: 
 
 function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
   for (const r of level.solids) quay(c, cam, r);
+  drawBreakables(c, cam, level.breakables, state);
   wayfinding(c, cam, level);
   drawMachinery(c, cam, level, state);
   drawAnchors(c, cam, level.anchors, tick);
@@ -423,7 +552,7 @@ function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: Plat
     block(c, cam, { ...r, x: r.x + 0.25, y: r.y - 0.56, width: 0.53, height: 0.32 }, '#f1a65f', '#ffd28a');
   }
   for (const r of level.movingPlatforms) drawFerry(c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
-  drawCrates(c, cam, level.crates, state);
+  drawCrates(c, cam, level.crates, state, tick);
   drawNpcsAndBolts(c, cam, level.npcs, state, tick);
   drawBoss(c, cam, level, state, tick);
   portal(c, cam, level.exit, open);
@@ -677,7 +806,7 @@ function drawNavDebug(
       const blocked = edge.doorIds.some(id => {
         const door = graph.doorsById.get(id);
         return door && !isDoorOpen(door, level, state.switches, tick);
-      });
+      }) || edge.breakableIds.some(id => state.broken?.[id] === undefined);
       c.strokeStyle = blocked ? 'rgba(255, 95, 95, 0.35)' : NAV_EDGE_COLORS[edge.action];
       c.setLineDash(blocked || edge.action === 'doubleJump' ? [5, 4] : edge.action === 'oneWayDrop' || edge.action === 'drop' ? [2, 3] : []);
       c.beginPath();
@@ -759,6 +888,9 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       bossSlam: { sound: 'impact', haptic: 'heavy', hitStopMs: 32 },
       bossHit: { sound: 'impact', haptic: 'heavy', hitStopMs: 42 },
       bossDefeat: { sound: 'chime', haptic: 'goal', hitStopMs: 65 },
+      barrelBlast: { sound: 'noise', haptic: 'heavy', hitStopMs: 44 },
+      blockBreak: { sound: 'impact', haptic: 'light', hitStopMs: 22 },
+      crateRespawn: { sound: 'chime' },
       checkpoint: { sound: 'chime' },
       land: { sound: 'impact' },
       hazard: { sound: 'noise', haptic: 'heavy', hitStopMs: 40 },
@@ -773,7 +905,7 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       const rider = snapshot.players.find(p => Math.hypot(p.x - from.x, p.y - from.y) < 0.05);
       const riderState = rider ? snapshot.gameState.riders.find(r => r.playerId === rider.playerId) : undefined;
       const feather = riderState ? hasFeather(riderState, snapshot.tick) : false;
-      return findTapNavPath(level, from, to, snapshot.gameState.switches, snapshot.tick, { feather });
+      return findTapNavPath(level, from, to, snapshot.gameState.switches, snapshot.tick, { feather, broken: snapshot.gameState.broken });
     },
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {

@@ -51,7 +51,7 @@ export async function createPlatformerPredictor(config: PlatformerConfig): Promi
         if (!pending.length) {
           nextTarget = player;
         } else {
-          const rider = scene.resetPrediction(player, motor, snapshot.tick, state.switches, state.presses, state.crates, state.npcs);
+          const rider = scene.resetPrediction(player, motor, snapshot.tick, state.switches, state.presses, state.crates, state.npcs, state.broken);
           let tick = snapshot.tick;
           for (const input of pending) {
             scene.input(player.playerId, input, tick);

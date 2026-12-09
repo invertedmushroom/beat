@@ -4,7 +4,7 @@ import type { GameInitContext, GameRapierEvents } from '../types';
 import { GatekeeperBoss } from './boss';
 import { CrateBody, readCrateStates } from './crates';
 import type { PlatformerConfig } from './descriptor';
-import { ferryX, isDoorOpen, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
+import { crateRespawnTriggers, ferryX, isDoorOpen, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
 import { NpcActor, readNpcStates, type MovingThreat, type TargetPose } from './npcs';
 import { GuidedPress, type PressStates } from './springPress';
 import type { BoltState, BossState, CrateStates, NpcStates, RiderState } from './state';
@@ -43,7 +43,10 @@ export type MovementCue = {
     | 'bossIntro'
     | 'bossSlam'
     | 'bossHit'
-    | 'bossDefeat';
+    | 'bossDefeat'
+    | 'barrelBlast'
+    | 'blockBreak'
+    | 'crateRespawn';
   x: number;
   y: number;
   playerId?: string;
@@ -59,6 +62,9 @@ export class PlatformerWorld {
   private readonly byNpcCollider = new Map<number, NpcActor>();
   private readonly triggers = new Map<number, Trigger>();
   private readonly doors = new Map<string, RAPIER.Collider>();
+  private readonly breakables = new Map<string, RAPIER.Collider>();
+  private readonly broken: Record<string, number>;
+  private readonly firedTriggers = new Set<string>();
   private readonly ferries = new Map<string, RAPIER.RigidBody>();
   private readonly supports = new Map<number, string>();
   private readonly fixedGeometry: RAPIER.Collider[] = [];
@@ -81,8 +87,10 @@ export class PlatformerWorld {
     npcStates?: NpcStates,
     boltStates?: readonly BoltState[],
     bossState?: BossState,
+    brokenState?: Readonly<Record<string, number>>,
   ) {
     const { world, rapier } = ctx;
+    this.broken = { ...(brokenState ?? {}) };
     this.controller = world.createCharacterController(KCC_OFFSET);
     this.controller.setUp({ x: 0, y: -1 });
     this.controller.enableAutostep(0.28, 0.18, false);
@@ -92,7 +100,9 @@ export class PlatformerWorld {
     for (const ledge of level.oneWay) this.ledgeTops.set(this.fixed(ledge).handle, ledge.y - ledge.height / 2);
     for (const pad of level.bouncePads) this.pads.add(this.fixed(pad).handle);
     for (const door of level.doors) this.doors.set(door.id, this.fixed(door));
+    for (const block of level.breakables ?? []) this.breakables.set(block.id, this.fixed(block));
     this.updateDoors(switches, tick);
+    this.updateBreakables();
     for (const ferry of level.movingPlatforms) {
       const body = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased().setTranslation(ferryX(ferry, tick, switches[ferry.startsWhen]), ferry.y));
       const collider = world.createCollider(rapier.ColliderDesc.cuboid(ferry.width / 2, ferry.height / 2), body);
@@ -168,6 +178,10 @@ export class PlatformerWorld {
     return this.bolts.length ? { bolts: this.bolts.map(b => ({ ...b })) } : {};
   }
 
+  brokenState(): { broken?: Record<string, number> } {
+    return Object.keys(this.broken).length ? { broken: { ...this.broken } } : {};
+  }
+
   private fixed(rect: Rect) {
     const collider = this.ctx.world.createCollider(this.ctx.rapier.ColliderDesc.cuboid(rect.width / 2, rect.height / 2)
       .setTranslation(rect.x, rect.y).setRotation(rect.angle ?? 0));
@@ -184,6 +198,12 @@ export class PlatformerWorld {
   updateDoors(switches: Record<string, number>, tick = 0) {
     for (const door of this.level.doors) {
       this.doors.get(door.id)!.setEnabled(!isDoorOpen(door, this.level, switches, tick));
+    }
+  }
+
+  updateBreakables() {
+    for (const block of this.level.breakables ?? []) {
+      this.breakables.get(block.id)!.setEnabled(this.broken[block.id] === undefined);
     }
   }
 
@@ -205,8 +225,12 @@ export class PlatformerWorld {
     motions?: PressStates,
     crateStates?: CrateStates,
     npcStates?: NpcStates,
+    brokenState?: Readonly<Record<string, number>>,
   ) {
+    for (const id of Object.keys(this.broken)) delete this.broken[id];
+    if (brokenState) Object.assign(this.broken, brokenState);
     this.updateDoors(switches, tick);
+    this.updateBreakables();
     for (const ferry of this.level.movingPlatforms) {
       const body = this.ferries.get(ferry.id)!;
       const pos = { x: ferryX(ferry, tick, switches[ferry.startsWhen]), y: ferry.y };
@@ -313,6 +337,7 @@ export class PlatformerWorld {
 
   advance(tick: number, switches: Record<string, number>) {
     const dt = 1 / this.ctx.tickRate;
+    this.firedTriggers.clear();
     for (const press of this.presses) press.advance(tick);
     const carry = new Map<string, number>();
     for (const ferry of this.level.movingPlatforms) {
@@ -334,7 +359,9 @@ export class PlatformerWorld {
       this.syncSkillBarState(rider, tick);
     }
     for (const [id, crate] of this.crates) {
-      crate.stepFree(dt, this.level.worldBounds, this.level.hazards, reeledCrates.has(id));
+      if (crate.stepFree(tick, dt, this.level.worldBounds, this.level.hazards, reeledCrates.has(id))) {
+        this.pendingCues.push({ kind: 'crateRespawn', x: crate.spec.x, y: crate.spec.y });
+      }
     }
     if (this.npcs.size > 0 || this.boss) {
       const targetPoses: TargetPose[] = [...this.riders.values()].map(r => {
@@ -344,7 +371,7 @@ export class PlatformerWorld {
       if (this.npcs.size > 0) {
         const threats: MovingThreat[] = [];
         for (const crate of this.crates.values()) {
-          if (crate.heldBy) continue;
+          if (crate.heldBy || crate.isSpent()) continue;
           const v = crate.body.linvel();
           if (Math.hypot(v.x, v.y) > 2.5) {
             const p = crate.body.translation();
@@ -370,7 +397,7 @@ export class PlatformerWorld {
           npc.step(tick, dt, this.level, switches, targetPoses, threats, reeledNpcs.has(id), hasLos, bolt => {
             this.bolts.push({ id: this.nextBoltId++, ...bolt });
             this.pendingCues.push({ kind: 'boltFire', x: bolt.x, y: bolt.y });
-          });
+          }, this.broken);
         }
       }
       if (this.boss) {
@@ -383,6 +410,9 @@ export class PlatformerWorld {
           },
           cue => {
             this.pendingCues.push(cue);
+            if (cue.kind === 'bossSlam' && this.boss) {
+              this.firedTriggers.add(this.boss.spec.id);
+            }
           },
         );
         if (res.defeatedSwitch && switches[res.defeatedSwitch] === undefined) {
@@ -396,10 +426,56 @@ export class PlatformerWorld {
   resolveNpcAndBoltInteractions(tick: number): Rider[] {
     const hurt = new Set<Rider>();
     const dt = 1 / this.ctx.tickRate;
+    const toDetonate: CrateBody[] = [];
+
+    // 0. Check thrown exploding barrels hitting walls, floors, cracked blocks, or boss slams.
+    for (const crate of this.crates.values()) {
+      if (crate.heldBy || crate.isSpent() || !crate.isBarrel) continue;
+      const cv = crate.body.linvel();
+      const cp = crate.body.translation();
+      const preSpeed = Math.hypot(crate.preStepVx, crate.preStepVy);
+      const postSpeed = Math.hypot(cv.x, cv.y);
+      const hitWallHard = Math.abs(crate.preStepVx) >= 4.5 && Math.abs(cv.x) <= Math.abs(crate.preStepVx) * 0.55;
+      const hitFloorThrown = Math.abs(crate.preStepVx) >= 4.0 && crate.preStepVy > 2.5 && cv.y < 0.9;
+      const hitHeavyImpact = preSpeed >= 10.5 && preSpeed - postSpeed >= 4.2;
+      let hitBreakable = false;
+      if (Math.max(preSpeed, postSpeed) >= 3.5 && this.level.breakables?.length) {
+        for (const b of this.level.breakables) {
+          if (this.broken[b.id] !== undefined) continue;
+          if (Math.abs(cp.x - b.x) <= (crate.spec.width + b.width) / 2 + 0.18
+            && Math.abs(cp.y - b.y) <= (crate.spec.height + b.height) / 2 + 0.18) {
+            hitBreakable = true;
+            break;
+          }
+        }
+      }
+      if (hitWallHard || hitFloorThrown || hitHeavyImpact || hitBreakable) {
+        toDetonate.push(crate);
+      }
+    }
+    if (this.boss && this.firedTriggers.has(this.boss.spec.id)) {
+      const bx = this.boss.x;
+      const by = this.boss.y;
+      for (const crate of this.crates.values()) {
+        if (crate.heldBy || crate.isSpent() || !crate.isBarrel) continue;
+        const cp = crate.body.translation();
+        if (Math.hypot(cp.x - bx, cp.y - by) <= 4.2) toDetonate.push(crate);
+      }
+      let brokeAny = false;
+      for (const b of this.level.breakables ?? []) {
+        if (this.broken[b.id] !== undefined) continue;
+        if (rectDistance(bx, by, b) <= 3.2) {
+          this.broken[b.id] = tick;
+          this.pendingCues.push({ kind: 'blockBreak', x: b.x, y: b.y });
+          brokeAny = true;
+        }
+      }
+      if (brokeAny) this.updateBreakables();
+    }
 
     // 1. Thrown crates and fast-thrown stunned NPCs stun active (non-stunned) NPCs once on impact.
     for (const crate of this.crates.values()) {
-      if (crate.heldBy) continue;
+      if (crate.heldBy || crate.isSpent()) continue;
       const cv = crate.body.linvel();
       const cp = crate.body.translation();
       for (const npc of this.npcs.values()) {
@@ -411,6 +487,10 @@ export class PlatformerWorld {
         const np = npc.body.translation();
         if (Math.abs(cp.x - np.x) <= (crate.spec.width + npc.spec.width) / 2 + 0.08
           && Math.abs(cp.y - np.y) <= (crate.spec.height + npc.spec.height) / 2 + 0.08) {
+          if (crate.isBarrel) {
+            toDetonate.push(crate);
+            break;
+          }
           const hitFromAbove = cp.y < np.y - 0.15 && relVy > 1.8;
           if (hitFromAbove) {
             npc.stun(tick, 150, relVx * 0.25, Math.max(0, nv.y));
@@ -471,7 +551,7 @@ export class PlatformerWorld {
     if (this.boss && this.boss.isActive()) {
       const boss = this.boss;
       for (const crate of this.crates.values()) {
-        if (crate.heldBy || !boss.canTakeDamage(tick)) continue;
+        if (crate.heldBy || crate.isSpent() || !boss.canTakeDamage(tick)) continue;
         const cv = crate.body.linvel();
         // Only an actively thrown/moving crate hurts the boss; leaping/charging past a stationary shelf crate must not self-damage.
         if (Math.hypot(cv.x, cv.y) < 3.5) continue;
@@ -481,10 +561,17 @@ export class PlatformerWorld {
         if (Math.hypot(relVx, relVy) < 3.5) continue;
         if (Math.abs(cp.x - boss.x) <= crate.spec.width / 2 + boss.halfW + 0.1
           && Math.abs(cp.y - boss.y) <= crate.spec.height / 2 + boss.halfH + 0.1) {
-          if (boss.applyDamage(tick, Math.sign(cv.x || relVx || 1), cue => this.pendingCues.push(cue))) {
-            // Rebound physically off the boss chassis onto the arena floor so players must retrieve or rotate crates.
-            const reboundDir = Math.sign(cp.x - boss.x) || -Math.sign(cv.x || 1);
-            crate.body.setLinvel({ x: reboundDir * 4.2, y: -4.8 }, true);
+          if (crate.isBarrel) {
+            toDetonate.push(crate);
+          } else if (boss.applyDamage(tick, Math.sign(cv.x || relVx || 1), cue => this.pendingCues.push(cue))) {
+            if (crate.hasCustomRespawnPolicy()) {
+              crate.shatter(tick);
+              this.pendingCues.push({ kind: 'blockBreak', x: cp.x, y: cp.y });
+            } else {
+              // Rebound physically off the boss chassis onto the arena floor so players must retrieve or rotate crates.
+              const reboundDir = Math.sign(cp.x - boss.x) || -Math.sign(cv.x || 1);
+              crate.body.setLinvel({ x: reboundDir * 4.2, y: -4.8 }, true);
+            }
           }
         }
       }
@@ -541,12 +628,14 @@ export class PlatformerWorld {
       if (Math.abs(bolt.x) > this.level.worldBounds.width / 2 || Math.abs(bolt.y) > this.level.worldBounds.height / 2) {
         continue;
       }
-      // Carried or free crates shield riders from incoming bolts!
+      // Carried or free crates shield riders from incoming bolts (barrels detonate on bolt impact!).
       let blockedByCrate = false;
       for (const crate of this.crates.values()) {
+        if (crate.isSpent()) continue;
         const cp = crate.body.translation();
         if (Math.abs(bolt.x - cp.x) <= crate.spec.width / 2 + 0.24 && Math.abs(bolt.y - cp.y) <= crate.spec.height / 2 + 0.24) {
           blockedByCrate = true;
+          if (crate.isBarrel && !crate.heldBy) toDetonate.push(crate);
           break;
         }
       }
@@ -563,11 +652,99 @@ export class PlatformerWorld {
       if (!hitRider) surviving.push(bolt);
     }
     this.bolts = surviving;
+
+    // 4. Resolve queued barrel explosions and chain reactions deterministically.
+    while (toDetonate.length > 0) {
+      const barrel = toDetonate.shift()!;
+      if (barrel.isSpent()) continue;
+      this.detonateBarrel(barrel, tick, toDetonate);
+    }
     return [...hurt];
   }
 
-  clampDynamicBodies() {
-    for (const crate of this.crates.values()) crate.clampToBounds(this.level.worldBounds);
+  private detonateBarrel(barrel: CrateBody, tick: number, chainQueue: CrateBody[]) {
+    const bp = barrel.body.translation();
+    const bx = bp.x;
+    const by = bp.y;
+    const radius = barrel.spec.blastRadius ?? 3.4;
+    if (barrel.heldBy) {
+      const carrier = this.riders.get(barrel.heldBy);
+      if (carrier?.motor.heldCrate === barrel.spec.id) carrier.motor.heldCrate = undefined;
+    }
+    barrel.shatter(tick);
+    this.pendingCues.push({ kind: 'barrelBlast', x: bx, y: by });
+
+    // Break cracked blocks within blast radius.
+    let brokeAny = false;
+    for (const block of this.level.breakables ?? []) {
+      if (this.broken[block.id] !== undefined) continue;
+      if (rectDistance(bx, by, block) <= radius) {
+        this.broken[block.id] = tick;
+        this.pendingCues.push({ kind: 'blockBreak', x: block.x, y: block.y });
+        brokeAny = true;
+      }
+    }
+    if (brokeAny) this.updateBreakables();
+
+    // Stun and knock back NPCs inside blast radius.
+    for (const npc of this.npcs.values()) {
+      if (npc.heldBy) continue;
+      const np = npc.body.translation();
+      const dx = np.x - bx;
+      const dy = np.y - by;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= radius + Math.max(npc.spec.width, npc.spec.height) / 2) {
+        const dir = dist > 0.05 ? dx / dist : 1;
+        npc.stun(tick, 210, dir * 5.2, -4.2);
+        this.pendingCues.push({ kind: 'npcStun', x: np.x, y: np.y });
+      }
+    }
+
+    // Damage boss if inside blast radius.
+    if (this.boss && this.boss.isActive() && this.boss.canTakeDamage(tick)) {
+      const dx = this.boss.x - bx;
+      const dy = this.boss.y - by;
+      if (Math.hypot(dx, dy) <= radius + Math.max(this.boss.halfW, this.boss.halfH)) {
+        this.boss.applyDamage(tick, Math.sign(dx || 1), cue => this.pendingCues.push(cue));
+      }
+    }
+
+    // Chain-detonate nearby barrels and shove nearby plain crates radially.
+    for (const other of this.crates.values()) {
+      if (other === barrel || other.heldBy || other.isSpent()) continue;
+      const op = other.body.translation();
+      const dx = op.x - bx;
+      const dy = op.y - by;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius + Math.max(other.spec.width, other.spec.height) / 2) continue;
+      if (other.isBarrel) {
+        chainQueue.push(other);
+      } else {
+        const dir = dist > 0.05 ? dx / dist : 1;
+        other.body.setLinvel({ x: dir * 6.0, y: -4.2 }, true);
+      }
+    }
+  }
+
+  triggerCrateRespawns(extraTriggers: ReadonlySet<string>, tick: number) {
+    if (!this.crates.size) return;
+    if (!this.firedTriggers.size && !extraTriggers.size) return;
+    for (const crate of this.crates.values()) {
+      if (crate.heldBy) continue;
+      const refs = crateRespawnTriggers(crate.spec);
+      if (!refs.length) continue;
+      if (!refs.some(id => this.firedTriggers.has(id) || extraTriggers.has(id))) continue;
+      const pos = crate.body.translation();
+      if (crate.isSpent() || Math.hypot(pos.x - crate.spec.x, pos.y - crate.spec.y) > 0.35) {
+        crate.respawn();
+        this.pendingCues.push({ kind: 'crateRespawn', x: crate.spec.x, y: crate.spec.y });
+      }
+    }
+    void tick;
+  }
+
+  clampDynamicBodies(tick = 0) {
+    for (const crate of this.crates.values()) crate.clampToBounds(this.level.worldBounds, tick);
     for (const npc of this.npcs.values()) npc.clampToBounds(this.level.worldBounds);
   }
 
@@ -581,13 +758,17 @@ export class PlatformerWorld {
       undefined,
       undefined,
       undefined,
-      other => !this.byCollider.has(other.handle) && !this.byNpcCollider.has(other.handle) && !this.ledgeTops.has(other.handle),
+      other => !this.byCollider.has(other.handle)
+        && !this.byNpcCollider.has(other.handle)
+        && !this.ledgeTops.has(other.handle)
+        && !this.byCrateCollider.get(other.handle)?.isSpent(),
     );
     return hit ? hit.timeOfImpact : range;
   }
 
-  evaluateSwitches(switches: Record<string, number>, tick: number): { activated: SwitchSpec[]; changed: boolean } {
+  evaluateSwitches(switches: Record<string, number>, tick: number): { activated: SwitchSpec[]; pulsed: SwitchSpec[]; changed: boolean } {
     const activated: SwitchSpec[] = [];
+    const pulsed: SwitchSpec[] = [];
     let changed = false;
     for (const sw of this.level.switches) {
       const mode = sw.mode ?? 'latch';
@@ -597,12 +778,14 @@ export class PlatformerWorld {
         if (occupied && !wasActive) {
           switches[sw.id] = tick;
           activated.push(sw);
+          pulsed.push(sw);
           changed = true;
         }
       } else if (mode === 'pressure') {
         if (occupied && !wasActive) {
           switches[sw.id] = tick;
           activated.push(sw);
+          pulsed.push(sw);
           changed = true;
         } else if (!occupied && wasActive) {
           delete switches[sw.id];
@@ -611,7 +794,10 @@ export class PlatformerWorld {
       } else if (mode === 'timed') {
         const duration = sw.durationTicks ?? 150;
         if (occupied) {
-          if (!wasActive) activated.push(sw);
+          if (!wasActive) {
+            activated.push(sw);
+            pulsed.push(sw);
+          }
           switches[sw.id] = tick;
           changed = true;
         } else if (wasActive && tick - switches[sw.id] >= duration) {
@@ -628,6 +814,7 @@ export class PlatformerWorld {
             switches[sw.id] = tick;
             activated.push(sw);
           }
+          pulsed.push(sw);
           changed = true;
         } else if (!occupied && wasOccupied) {
           this.toggleOccupied.delete(sw.id);
@@ -635,7 +822,7 @@ export class PlatformerWorld {
       }
     }
     if (changed) this.updateDoors(switches, tick);
-    return { activated, changed };
+    return { activated, pulsed, changed };
   }
 
   private isSwitchOccupied(sw: SwitchSpec, tick: number): boolean {
@@ -856,7 +1043,7 @@ export class PlatformerWorld {
   private pickTetherTarget(origin: { x: number; y: number }, dir: { x: number; y: number }, maxDist: number, tick: number) {
     let best: { kind: 'crate' | 'npc' | 'anchor'; id: string; x: number; y: number; score: number } | undefined;
     for (const [id, crate] of this.crates) {
-      if (crate.heldBy) continue;
+      if (crate.heldBy || crate.isSpent()) continue;
       const p = crate.body.translation();
       const dx = p.x - origin.x;
       const dy = p.y - origin.y;
@@ -959,7 +1146,7 @@ export class PlatformerWorld {
     }
     if (tether.kind === 'crate' && tether.targetId) {
       const crate = this.crates.get(tether.targetId);
-      if (!crate || (crate.heldBy && crate.heldBy !== rider.player.playerId)) {
+      if (!crate || crate.isSpent() || (crate.heldBy && crate.heldBy !== rider.player.playerId)) {
         rider.motor.tether = undefined;
         return;
       }
@@ -1052,7 +1239,8 @@ export class PlatformerWorld {
     if (!this.crates.size) return false;
     for (let i = 0; i < this.controller.numComputedCollisions(); i++) {
       const hit = this.controller.computedCollision(i);
-      if (hit?.collider && this.byCrateCollider.has(hit.collider.handle) && Math.abs(hit.normal1.x) > 0.5) return true;
+      const crate = hit?.collider ? this.byCrateCollider.get(hit.collider.handle) : undefined;
+      if (crate && !crate.isSpent() && !crate.heldBy && Math.abs(hit!.normal1.x) > 0.5) return true;
     }
     return false;
   }
@@ -1068,7 +1256,7 @@ export class PlatformerWorld {
   ) {
     if (this.byCollider.has(other.handle) || this.byNpcCollider.has(other.handle) || (deck && this.supports.get(other.handle) === deck)) return false;
     const crate = this.byCrateCollider.get(other.handle);
-    if (crate && (crate.heldBy || (riderId && crate.isIgnoringRider(riderId, tick)))) return false;
+    if (crate && (crate.heldBy || crate.isSpent() || (riderId && crate.isIgnoringRider(riderId, tick)))) return false;
     const top = this.ledgeTops.get(other.handle);
     return top === undefined || (!dropThrough && vy >= 0 && feet <= top + 0.04);
   }
@@ -1345,4 +1533,10 @@ function animate(p: PlayerSnapshot, move: number, grounded: boolean, landed: boo
 
 function playingImpact(p: PlayerSnapshot, tick: number) {
   return p.anim && ['hurt', 'land'].includes(p.anim.clip) && tick - p.anim.startTick < 4;
+}
+
+function rectDistance(x: number, y: number, rect: Rect): number {
+  const dx = Math.max(0, Math.abs(x - rect.x) - rect.width / 2);
+  const dy = Math.max(0, Math.abs(y - rect.y) - rect.height / 2);
+  return Math.hypot(dx, dy);
 }

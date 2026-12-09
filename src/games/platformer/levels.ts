@@ -4,8 +4,9 @@ import pressworks from '../../../tiled/levels/pressworks.tmj';
 import vault from '../../../tiled/levels/vault.tmj';
 import caverns from '../../../tiled/levels/caverns.tmj';
 import gatekeeper from '../../../tiled/levels/gatekeeper.tmj';
+import powderworks from '../../../tiled/levels/powderworks.tmj';
 
-const levels = [floodgate, bellows, pressworks, vault, caverns, gatekeeper];
+const levels = [floodgate, bellows, pressworks, vault, caverns, gatekeeper, powderworks];
 export const firstLevel = levels[0];
 export const startingLevels = levels.map(({ id, name }) => ({ id, label: name, config: { levelId: id } }));
 // Every stage in this version uses one coordinate envelope on the wire and in archives.

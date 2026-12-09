@@ -12,7 +12,14 @@ export type SwitchMode = 'latch' | 'pressure' | 'timed' | 'toggle';
 export type SwitchSpec = Rect & { mode?: SwitchMode; durationTicks?: number };
 export type DoorSpec = Rect & { opensWhen: string | readonly string[] };
 export type ExitSpec = Rect & { requires?: readonly string[] };
-export type CrateSpec = Rect & { mass?: number };
+export type CrateKind = 'crate' | 'barrel';
+export type CrateSpec = Rect & {
+  kind?: CrateKind;
+  mass?: number;
+  respawnTicks?: number;
+  respawnWhen?: string | readonly string[];
+  blastRadius?: number;
+};
 export type AnchorSpec = Vec2 & { id: string; radius?: number };
 export type NpcKind = 'walker' | 'drone' | 'climber';
 export type NpcSpec = Rect & {
@@ -36,6 +43,7 @@ export type PlatformerLevel = {
   oneWay: Rect[]; bouncePads: Rect[]; presses: SpringPress[];
   pickups?: PickupSpec[];
   crates?: CrateSpec[];
+  breakables?: Rect[];
   anchors?: AnchorSpec[];
   npcs?: NpcSpec[];
   boss?: BossSpec;
@@ -45,6 +53,11 @@ export type PlatformerLevel = {
 
 export function doorRequirements(door: DoorSpec): readonly string[] {
   return typeof door.opensWhen === 'string' ? [door.opensWhen] : door.opensWhen;
+}
+
+export function crateRespawnTriggers(crate: CrateSpec): readonly string[] {
+  if (!crate.respawnWhen) return [];
+  return typeof crate.respawnWhen === 'string' ? [crate.respawnWhen] : crate.respawnWhen;
 }
 
 export function isSwitchActive(spec: SwitchSpec, switches: Readonly<Record<string, number>>, tick: number): boolean {
@@ -90,7 +103,7 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   if (!level.spawns.length || ![level.worldBounds.width, level.worldBounds.height].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid level bounds or spawns');
   const ids = new Set<string>();
   const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
-    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), ...(level.npcs ?? []),
+    ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), ...(level.breakables ?? []), ...(level.npcs ?? []),
     ...(level.boss ? [level.boss] : []), level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
@@ -142,8 +155,20 @@ function validateSwitchesAndCrates(level: PlatformerLevel) {
     }
   }
   for (const crate of level.crates ?? []) {
-    if ((crate.angle ?? 0) !== 0 || (crate.mass !== undefined && !(Number.isFinite(crate.mass) && crate.mass > 0))) {
+    const kind = crate.kind ?? 'crate';
+    if (
+      (kind !== 'crate' && kind !== 'barrel')
+      || (crate.angle ?? 0) !== 0
+      || (crate.mass !== undefined && !(Number.isFinite(crate.mass) && crate.mass > 0))
+      || (crate.respawnTicks !== undefined && (!Number.isSafeInteger(crate.respawnTicks) || crate.respawnTicks <= 0))
+      || (crate.blastRadius !== undefined && !(Number.isFinite(crate.blastRadius) && crate.blastRadius > 0 && crate.blastRadius <= 10))
+    ) {
       throw new Error('Invalid crate: ' + crate.id);
+    }
+  }
+  for (const block of level.breakables ?? []) {
+    if ((block.angle ?? 0) !== 0) {
+      throw new Error('Breakable blocks must be axis-aligned: ' + block.id);
     }
   }
   for (const npc of level.npcs ?? []) {
@@ -191,6 +216,11 @@ function validateRoutes(level: PlatformerLevel): void {
   }
   for (const ref of level.exit.requires ?? []) {
     if (!triggers.has(ref)) throw new Error('Unknown exit switch or boss: ' + ref);
+  }
+  for (const crate of level.crates ?? []) {
+    for (const ref of crateRespawnTriggers(crate)) {
+      if (!triggers.has(ref)) throw new Error('Unknown crate respawn trigger: ' + ref);
+    }
   }
   for (const ferry of level.movingPlatforms) {
     if (![ferry.travelTicks, ferry.dockTicks].every(n => Number.isSafeInteger(n) && n > 0)
