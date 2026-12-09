@@ -2,7 +2,7 @@ import type { Vec2 } from '../../render/camera';
 import { ferryX, isDoorOpen, type DoorSpec, type PlatformerLevel, type Rect } from './levelSchema';
 import { projectTapToSurface } from './tapSurface';
 import type { GameNavWaypoint } from '../types';
-import { planSidewaysAirTap, type GroundJump } from './airTap';
+import { planGroundJumpForTap, type GroundJump } from './airTap';
 import { JUMP_SPEED, RIDER_GRAVITY, RUN_SPEED } from './riderKinematics';
 
 export type NavEdgeAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
@@ -129,8 +129,8 @@ export function findTapNavPath(
   if (movingRoute?.length) return movingRoute;
   const surface = projectTapToSurface(graph, level, to, switches, tick, options.broken);
   if (movingRoute === undefined && options.groundJump) {
-    const air = planSidewaysAirTap(graph, level, from, to, surface, switches, tick, options.groundJump, options.broken);
-    if (air) return air.length ? air : undefined;
+    const jump = planGroundJumpForTap(graph, level, from, to, surface, switches, tick, options.groundJump, options.broken);
+    if (jump) return jump.length ? jump : undefined;
   }
   return findTapSurfacePath(graph, from, to, surface, switches, tick, options);
 }

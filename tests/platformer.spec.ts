@@ -2,18 +2,18 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../src/replay/archive';
 import type { PlatformerState } from '../src/games/platformer/state';
-import { ferryX } from '../src/games/platformer/levelSchema';
+import { ferryX, type PlatformerLevel } from '../src/games/platformer/levelSchema';
 import { platformer } from '../src/games/platformer/descriptor';
 import { levelById, startingLevels } from '../src/games/platformer/levels';
 import { createCameraState, stepFollowCamera, worldToViewport, type FollowTargetSample, type Vec2 } from '../src/render/camera';
 
 const floodgate = levelById('floodgate');
 
-function floodgateTapPosition(
-  bounds: { width: number; height: number }, rider: FollowTargetSample, target: Vec2,
+function platformerTapPosition(
+  level: PlatformerLevel, bounds: { width: number; height: number }, rider: FollowTargetSample, target: Vec2,
 ) {
   const cameraAt = (at: Vec2) =>
-    createCameraState(floodgate.worldBounds, bounds.width, bounds.height, at, 1, platformer.camera);
+    createCameraState(level.worldBounds, bounds.width, bounds.height, at, 1, platformer.camera);
   const center = stepFollowCamera(undefined, rider, bounds.width / cameraAt(rider).scale, 0, platformer.camera);
   return worldToViewport(cameraAt(center), target.x, target.y);
 }
@@ -170,7 +170,7 @@ test.describe('Floodgate touch controls', () => {
     const rider = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0]);
     const target = { x: rider.x + 3, y: rider.y };
     const bounds = (await page.locator('#arena').boundingBox())!;
-    const tap = floodgateTapPosition(bounds, rider, target);
+    const tap = platformerTapPosition(floodgate, bounds, rider, target);
     await page.touchscreen.tap(bounds.x + tap.x, bounds.y + tap.y);
     await page.waitForFunction(() => window.__BEAT_SNAPSHOT__!.players[0].vy < -1, undefined, { timeout: 2_000 });
     await page.waitForFunction(target => {
@@ -190,7 +190,7 @@ test.describe('Floodgate touch controls', () => {
     const canvas = page.locator('#arena');
     const bounds = (await canvas.boundingBox())!;
     const rider = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0]);
-    const tap = floodgateTapPosition(bounds, rider, { x: floodgate.doors[0].x + 1.5, y: rider.y });
+    const tap = platformerTapPosition(floodgate, bounds, rider, { x: floodgate.doors[0].x + 1.5, y: rider.y });
     const hasCross = () => canvas.evaluate((el: HTMLCanvasElement, p) => {
       const x = Math.round(p.x * el.width / el.clientWidth);
       const y = Math.round(p.y * el.height / el.clientHeight);
@@ -201,6 +201,40 @@ test.describe('Floodgate touch controls', () => {
     await page.touchscreen.tap(bounds.x + tap.x, bounds.y + tap.y);
     await expect.poll(hasCross, { intervals: [16], timeout: 1_000 }).toBe(true);
     await expect.poll(hasCross).toBe(false);
+  });
+
+  test('tapping the Bellows bank from beside its lip jumps up before steering onto it', async ({ page, context }) => {
+    const level = levelById('bellows');
+    const bank = level.solids.find(s => s.id === 'bank-top')!;
+    const floor = level.solids.find(s => s.id === 'outflow')!;
+    const lip = bank.x + bank.width / 2;
+    const standY = bank.y - bank.height / 2 - 0.71;
+    const spawn = { x: lip + 0.36, y: floor.y - floor.height / 2 - 0.71 };
+    // Start beside the real campaign ledge so this single tap can be exercised in isolation.
+    await context.route(/\/tiled\/levels\/bellows\.tmj(?:\?|$)/, route => route.fulfill({
+      contentType: 'application/javascript', body: 'export default ' + JSON.stringify({ ...level, spawns: [spawn] }),
+    }));
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.goto('/');
+    await page.getByRole('combobox', { name: 'Game', exact: true }).selectOption('platformer');
+    await page.getByRole('combobox', { name: 'Starting level' }).selectOption(level.id);
+    await page.getByRole('button', { name: 'Solo', exact: true }).click();
+    await (await openProfilePicker(page)).selectOption('tap-move');
+    await page.locator('#controls-close').click();
+    const rider = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0]);
+    expect(rider.x).toBeCloseTo(spawn.x, 1);
+    const target = { x: lip - 0.8, y: bank.y - bank.height / 2 + 0.05 };
+    const bounds = (await page.locator('#arena').boundingBox())!;
+    const tap = platformerTapPosition(level, bounds, rider, target);
+    await page.touchscreen.tap(bounds.x + tap.x, bounds.y + tap.y);
+    await page.waitForFunction(() => {
+      const r = window.__BEAT_SNAPSHOT__!.players[0];
+      return r.vy < -1 && Math.abs(r.vx) < 0.05;
+    }, undefined, { timeout: 2_000 });
+    await page.waitForFunction(({ target, standY }) => {
+      const r = window.__BEAT_SNAPSHOT__!.players[0];
+      return Math.abs(r.x - target.x) < 0.45 && Math.abs(r.y - standY) < 0.08 && r.vy === 0;
+    }, { target, standY }, { timeout: 2_000 });
   });
 
   test('starts with platform buttons and supports jumping from either pad with Platform touch', async ({ page, context }) => {

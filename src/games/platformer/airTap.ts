@@ -1,5 +1,5 @@
 import type { Vec2 } from '../../render/camera';
-import type { AirTapWaypoint } from '../types';
+import type { AirTapWaypoint, GameNavWaypoint } from '../types';
 import type { PlayerSnapshot } from '../../engine/protocol';
 import { ferryX, isDoorOpen, type PlatformerLevel, type Rect } from './levelSchema';
 import type { PlatformerState, RiderState } from './state';
@@ -80,37 +80,48 @@ function nextX(trial: Trial, x: number, goalX: number, tick: number): number {
   return x + moveX * riderRunSpeed(trial.launch.boostUntil, tick) / trial.launch.tickRate;
 }
 
-function reachesAirTarget(trial: Trial, start: Vec2, takeoffTick: number): boolean {
-  const { launch, graph, target } = trial;
-  const boost = (launch.featherUntil ?? -1) > takeoffTick ? FEATHER_JUMP_MULTIPLIER : 1;
-  let vy = -graph.profile.jumpSpeed * boost;
-  const gravity = graph.profile.gravity;
-  const discriminant = vy * vy + 2 * gravity * (target.y - start.y);
+function withinJumpRange(trial: Trial, start: Vec2, tick: number, vy: number): boolean {
+  const gravity = trial.graph.profile.gravity;
+  const discriminant = vy * vy + 2 * gravity * (trial.target.y - start.y);
   if (discriminant < 0) return false;
   const maxTime = (-vy + Math.sqrt(discriminant)) / gravity;
-  if (Math.abs(target.x - start.x) > riderRunSpeed(launch.boostUntil, takeoffTick) * maxTime + 0.15) return false;
+  return Math.abs(trial.target.x - start.x) <= riderRunSpeed(trial.launch.boostUntil, tick) * maxTime + 0.15;
+}
+
+function jumpVelocity(trial: Trial, tick: number): number {
+  const feather = (trial.launch.featherUntil ?? -1) > tick ? FEATHER_JUMP_MULTIPLIER : 1;
+  return -trial.graph.profile.jumpSpeed * feather;
+}
+
+function crossesTarget(trial: Trial, from: Vec2, to: Vec2, tick: number): boolean {
+  if (from.y > trial.target.y) return false;
+  const fraction = (trial.target.y - from.y) / (to.y - from.y);
+  const crossing = { x: from.x + fraction * (to.x - from.x), y: trial.target.y };
+  return Math.abs(crossing.x - trial.target.x) <= 0.15 && trial.clear(from, crossing, tick);
+}
+
+function arrivalTick(trial: Trial, start: Vec2, takeoffTick: number, steerAtY = Infinity): number | undefined {
+  const { launch, graph, target } = trial;
+  let vy = jumpVelocity(trial, takeoffTick);
+  if (!withinJumpRange(trial, start, takeoffTick, vy)) return undefined;
   let pos = start;
-  // The target can be at most one body half-height below takeoff. Two seconds covers the full jump.
   for (let i = 0; i < 2 * launch.tickRate; i++) {
     const tick = takeoffTick + i;
     vy += graph.profile.gravity / launch.tickRate;
-    const next = { x: nextX(trial, pos.x, target.x, tick), y: pos.y + vy / launch.tickRate };
-    if (!trial.clear(pos, next, tick)) return false;
-    if (vy > 0 && next.y >= target.y) {
-      if (pos.y > target.y) return false;
-      const fraction = (target.y - pos.y) / (next.y - pos.y);
-      return Math.abs(pos.x + fraction * (next.x - pos.x) - target.x) <= 0.15;
-    }
+    const x = pos.y <= steerAtY ? nextX(trial, pos.x, target.x, tick) : pos.x;
+    const next = { x, y: pos.y + vy / launch.tickRate };
+    if (vy > 0 && next.y >= target.y) return crossesTarget(trial, pos, next, tick) ? tick : undefined;
+    if (!trial.clear(pos, next, tick)) return undefined;
     pos = next;
   }
-  return false;
+  return undefined;
 }
 
 function findTakeoff(trial: Trial, span: NavSpan, lipX: number): AirTapWaypoint[] {
   let pos = trial.from;
   for (let i = 1; i < 360; i++) {
     const tick = trial.startTick + i;
-    if (reachesAirTarget(trial, pos, tick)) {
+    if (arrivalTick(trial, pos, tick) !== undefined) {
       return [{ ...trial.target, action: 'jumpToAir', takeoff: { x: pos.x, y: pos.y }, stride: trial.stride }];
     }
     if (Math.abs(lipX - pos.x) <= 0.06) break;
@@ -122,23 +133,89 @@ function findTakeoff(trial: Trial, span: NavSpan, lipX: number): AirTapWaypoint[
   return [];
 }
 
-/** Undefined delegates to normal surface navigation. An empty route rejects a recognized but blocked air tap. */
-export function planSidewaysAirTap(
-  graph: PlatformerNavGraph, level: PlatformerLevel, from: Vec2, target: Vec2,
-  floor: NavDestination | undefined, switches: Readonly<Record<string, number>>, tick: number,
-  launch: GroundJump, broken?: Readonly<Record<string, number>>,
-): AirTapWaypoint[] | undefined {
-  if (target.y > from.y + graph.profile.halfHeight || (floor && floor.standY - target.y <= 1.25)) return undefined;
-  const span = graph.spans.find(s => from.x >= s.minX && from.x <= s.maxX
-    && Math.abs(from.y - spanHeight(graph, s, from.x)) <= 0.12);
-  if (!span || graph.nodes[span.nodeIds[0]].bouncePad) return undefined;
+function ledgeSteeringHeights(jump: Trial): number[] {
+  const tick = jump.startTick + 1;
+  let vy = jumpVelocity(jump, tick);
+  if (!withinJumpRange(jump, jump.from, tick, vy) || arrivalTick(jump, jump.from, tick) !== undefined) return [];
+  const heights: number[] = [];
+  let y = jump.from.y;
+  while (y > jump.target.y) {
+    vy += jump.graph.profile.gravity / jump.launch.tickRate;
+    if (vy >= 0) return [];
+    const nextY = y + vy / jump.launch.tickRate;
+    // A height between samples triggers on the same rising tick despite small pose rounding.
+    heights.push(Math.max(jump.target.y, (y + nextY) / 2));
+    y = nextY;
+  }
+  // Prefer extra clearance, then try steering earlier if the remaining airtime is too short.
+  return heights.reverse();
+}
+
+function clearWalkAfterLanding(trial: Trial, landing: Vec2, target: Vec2, landingTick: number): boolean {
+  let at = landing;
+  // The follower confirms grounding for one input tick before starting its final walk.
+  for (let i = 0; i < 110; i++) {
+    if (Math.abs(target.x - at.x) <= 0.45) return true;
+    const tick = landingTick + 2 + i;
+    const speed = riderRunSpeed(trial.launch.boostUntil, tick);
+    const next = { x: at.x + Math.sign(target.x - at.x) * speed / trial.launch.tickRate, y: at.y };
+    if (!trial.clear(at, next, tick)) return false;
+    at = next;
+  }
+  return false;
+}
+
+function ledgeLanding(trial: Trial, floor: NavDestination, level: PlatformerLevel): Vec2 | undefined {
+  const solid = level.solids.find(rect => rect.id === floor.node.surfaceId);
+  if (!solid || solid.angle) return undefined;
+  const span = trial.graph.spans.find(s => s.nodeIds.includes(floor.node.id));
+  if (!span) return undefined;
+  if (trial.from.x >= span.minX && trial.from.x <= span.maxX) return undefined;
+  // Keep the accepted crossing and the entire rider over the landing surface.
+  const inset = RIDER_RADIUS + 0.15;
+  if (span.maxX - span.minX < 2 * inset) return undefined;
+  const x = trial.from.x < span.minX ? span.minX + inset : span.maxX - inset;
+  return { x, y: floor.standY };
+}
+
+/** A flat solid ledge can block a diagonal ascent from beside its lip. */
+function planLedgeJump(trial: Trial, floor: NavDestination, level: PlatformerLevel): GameNavWaypoint[] | undefined {
+  const landing = ledgeLanding(trial, floor, level);
+  if (!landing) return undefined;
+  const jump = { ...trial, target: landing };
+  for (const steerAtY of ledgeSteeringHeights(jump)) {
+    const tick = arrivalTick(jump, trial.from, trial.startTick + 1, steerAtY);
+    if (tick === undefined) continue;
+    if (!clearWalkAfterLanding(trial, landing, floor.point, tick)) return undefined;
+    return [{ ...landing, action: 'jumpToLedge', steerAtY, stride: trial.stride }, { ...floor.point, action: 'walk' }];
+  }
+  return undefined;
+}
+
+function planAirJump(trial: Trial, span: NavSpan): AirTapWaypoint[] | undefined {
+  const { from, target } = trial;
   const dir = Math.sign(target.x - from.x);
   const lip = dir > 0 ? span.maxX : span.minX;
-  if ((target.x - lip) * dir <= graph.profile.halfWidth) return undefined;
-  const trial: Trial = { graph, from, target, launch, startTick: tick,
-    stride: riderRunSpeed(launch.boostUntil, tick) / launch.tickRate,
-    clear: stepValidator(graph, level, switches, broken, launch.obstacles) };
+  if ((target.x - lip) * dir <= trial.graph.profile.halfWidth) return undefined;
   // Keep the entire run-up supported, including riders already closer than one radius to the lip.
   const runUp = Math.max(0, (lip - from.x) * dir - RIDER_RADIUS);
   return findTakeoff(trial, span, from.x + dir * runUp);
+}
+
+/** Undefined delegates to surface navigation. An empty route rejects a recognized but blocked air tap. */
+export function planGroundJumpForTap(
+  graph: PlatformerNavGraph, level: PlatformerLevel, from: Vec2, target: Vec2,
+  floor: NavDestination | undefined, switches: Readonly<Record<string, number>>, tick: number,
+  launch: GroundJump, broken?: Readonly<Record<string, number>>,
+): GameNavWaypoint[] | undefined {
+  if (target.y > from.y + graph.profile.halfHeight) return undefined;
+  const surface = floor && floor.standY - target.y <= 1.25 ? floor : undefined;
+  if (surface && surface.standY >= from.y - 0.02) return undefined;
+  const span = graph.spans.find(s => from.x >= s.minX && from.x <= s.maxX
+    && Math.abs(from.y - spanHeight(graph, s, from.x)) <= 0.12);
+  if (!span || graph.nodes[span.nodeIds[0]].bouncePad) return undefined;
+  const trial: Trial = { graph, from, target, launch, startTick: tick,
+    stride: riderRunSpeed(launch.boostUntil, tick) / launch.tickRate,
+    clear: stepValidator(graph, level, switches, broken, launch.obstacles) };
+  return surface ? planLedgeJump(trial, surface, level) : planAirJump(trial, span);
 }

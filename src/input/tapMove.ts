@@ -1,5 +1,5 @@
 import type { PlayerInput, PlayerMovementMode, PlayerSnapshot } from '../engine/protocol';
-import type { AirTapWaypoint, GameNavWaypoint } from '../games/types';
+import type { AirTapWaypoint, GameNavWaypoint, LedgeJumpWaypoint } from '../games/types';
 import type { Vec2 } from '../render/camera';
 
 export type TapMoveState = {
@@ -100,34 +100,26 @@ function classifyJumpTap(
   airborne: boolean,
   route?: readonly GameNavWaypoint[],
 ): 'approach' | 'airJump' | 'steer' | undefined {
-  if (route?.at(-1)?.action === 'jumpToAir') return undefined;
-  const absDx = Math.abs(target.x - player.x);
+  if (route?.some(isPlannedJump)) return undefined;
   const rise = player.y - target.y;
-  const overhead = absDx <= 1.2;
-  const minRise = airborne || overhead ? 0.85 : 1.65;
-
-  // An empty route from a nav planner means no walk/jump floor path (e.g. closed gate or wide grapple chasm).
-  // Reject grounded run-ups into closed gates, while always allowing mid-air steering / double-jumps over chasms.
-  if (route && route.length === 0) {
+  if (route?.length === 0) {
     if (!airborne) return undefined;
     return rise > 0.85 ? 'airJump' : 'steer';
   }
+  return elevatedJumpTap(target, player, airborne, route?.at(-1));
+}
 
-  if (rise <= minRise) return undefined;
+function elevatedJumpTap(target: Vec2, player: Vec2, airborne: boolean, landing?: Vec2): 'approach' | 'airJump' | undefined {
+  const overhead = Math.abs(target.x - player.x) <= 1.2;
+  const minRise = airborne || overhead ? 0.85 : 1.65;
+  if (player.y - target.y <= minRise) return undefined;
+  if (landing && reachesTappedLedge(landing, target, player)) return undefined;
+  if (airborne) return 'airJump';
+  return overhead || landing ? 'approach' : undefined;
+}
 
-  if (!route) {
-    if (airborne) return 'airJump';
-    return overhead ? 'approach' : undefined;
-  }
-
-  const landing = route.at(-1)!;
-  // Follow a route to a tapped upper ledge. A floor node snapped underneath open air is incidental.
-  const reachesTappedLedge = landing.y < player.y - 0.85
-    && Math.abs(landing.y - target.y) <= 1.5
-    && Math.abs(landing.x - target.x) <= 2.5;
-  if (reachesTappedLedge) return undefined;
-
-  return airborne ? 'airJump' : 'approach';
+function reachesTappedLedge(landing: Vec2, target: Vec2, player: Vec2): boolean {
+  return landing.y < player.y - 0.85 && Math.abs(landing.y - target.y) <= 1.5 && Math.abs(landing.x - target.x) <= 2.5;
 }
 
 export type TapMoveContext = {
@@ -325,7 +317,7 @@ function followPlannedPlatformWaypoints(
   // Advance past any already-reached waypoints.
   while (state.waypointIndex < state.waypoints.length) {
     const wp = state.waypoints[state.waypointIndex];
-    if (wp.action === 'jumpToAir') return followAirTap(state, wp, player, grounded, input);
+    if (isPlannedJump(wp)) return followPlannedJump(state, wp, player, grounded, input);
     const nextAction = state.waypoints[state.waypointIndex + 1]?.action;
     const mustLandHere =
       nextAction === 'jump'
@@ -342,12 +334,7 @@ function followPlannedPlatformWaypoints(
     const aboveTolY = wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05;
     const dyFromWp = player.y - wp.y;
     if (Math.abs(wp.x - player.x) <= tolX && dyFromWp <= belowTolY && -dyFromWp <= aboveTolY) {
-      state.waypointIndex += 1;
-      state.waypointTicks = 0;
-      state.waypointJumpAttempts = 0;
-      state.stuckTicks = 0;
-      state.noProgressTicks = 0;
-      state.bestDistToGoal = Infinity;
+      advanceWaypoint(state);
     } else {
       break;
     }
@@ -427,6 +414,53 @@ function followPlannedPlatformWaypoints(
     return queueJumpPulse(input, moveX);
   }
   return { ...input, moveX, moveY: 0 };
+}
+
+function advanceWaypoint(state: TapMoveState): void {
+  state.waypointIndex++;
+  state.waypointTicks = 0;
+  state.waypointJumpAttempts = 0;
+  state.stuckTicks = 0;
+  state.noProgressTicks = 0;
+  state.bestDistToGoal = Infinity;
+}
+
+function isPlannedJump(wp: GameNavWaypoint): wp is AirTapWaypoint | LedgeJumpWaypoint {
+  return wp.action === 'jumpToAir' || wp.action === 'jumpToLedge';
+}
+
+function followPlannedJump(
+  state: TapMoveState, wp: AirTapWaypoint | LedgeJumpWaypoint, player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy'>,
+  grounded: boolean, input: PlayerInput,
+): PlayerInput {
+  return wp.action === 'jumpToLedge' ? followLedgeJump(state, wp, player, grounded, input) : followAirTap(state, wp, player, grounded, input);
+}
+
+function followLedgeJump(
+  state: TapMoveState, wp: LedgeJumpWaypoint, player: Vec2, grounded: boolean, input: PlayerInput,
+): PlayerInput {
+  const idle = { ...input, moveX: 0, moveY: 0 };
+  if (state.waypointJumpAttempts === 0) {
+    if (!grounded) {
+      rejectTapMove(state);
+      return idle;
+    }
+    state.waypointJumpAttempts++;
+    state.jumpedSinceGround = true;
+    state.ticksSinceJump = 0;
+    return queueJumpPulse(idle, 0);
+  }
+  const dy = player.y - wp.y;
+  if (grounded && state.ticksSinceJump > 4) {
+    if (Math.abs(dy) < 0.1 && Math.abs(player.x - wp.x) <= 0.35) advanceWaypoint(state);
+    else rejectTapMove(state);
+    return idle;
+  }
+  if (state.ticksSinceJump > 60) {
+    rejectTapMove(state);
+    return idle;
+  }
+  return player.y <= wp.steerAtY ? { ...idle, moveX: Math.max(-1, Math.min(1, (wp.x - player.x) / wp.stride)) } : idle;
 }
 
 function followAirTap(

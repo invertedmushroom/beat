@@ -328,6 +328,64 @@ function airTapRoom(level = airTapLevel()) {
   return match(undefined, level.id);
 }
 
+function overhangRoom(side: number, offset = 0.45, rise = 1.62, obstacles: PlatformerLevel['solids'] = []) {
+  const m = airTapRoom(airTapLevel({ solids: [
+    { id: 'step', x: -side * offset, y: 3.5, width: 0.85, height: 1 },
+    { id: 'shelf', x: side * 2, y: 3 - rise + 0.06, width: 4, height: 0.12 },
+    ...obstacles,
+  ] }));
+  m.add('rider', -side * offset, 2.29);
+  m.advance(6);
+  return m;
+}
+
+it.each([-1, 1])('jumps beside the overhang then steers onto the tapped shelf in direction %i', side => {
+  const m = overhangRoom(side);
+  const { frames, jumps, controls } = playTap(m, { x: side * 1.1, y: 1.38 }, 60);
+  const end = frames.at(-1)!.players[0];
+  expect(end.y).toBeCloseTo(0.67, 1);
+  expect(Math.abs(end.x - side * 1.1)).toBeLessThan(0.45);
+  expect(end.vy).toBe(0);
+  expect(jumps).toBe(1);
+  const rising = frames.find(f => f.players[0].vy < -1)!.players[0];
+  expect(Math.abs(rising.vx)).toBeLessThan(0.05);
+  expect(controls.target).toBeUndefined();
+  expect(controls.rejectedTarget).toBeUndefined();
+});
+
+it('starts steering earlier across a wider gap and walks to a tap beyond the landing', () => {
+  const m = overhangRoom(1, 0.92, 1.70);
+  const { frames, jumps, controls } = playTap(m, { x: 3.4, y: 1.30 }, 60);
+  const firstSteer = frames.findIndex(f => f.players[0].vx > 1);
+  expect(firstSteer).toBeGreaterThan(0);
+  // The rider starts moving across the gap before its feet clear the shelf, and clears the lip in time.
+  expect(frames[firstSteer - 1].players[0].y).toBeGreaterThan(0.59);
+  const end = frames.at(-1)!.players[0];
+  expect(end.y).toBeCloseTo(0.59, 1);
+  expect(Math.abs(end.x - 3.4)).toBeLessThan(0.45);
+  expect(end.vy).toBe(0);
+  expect(jumps).toBe(1);
+  expect(controls.rejectedTarget).toBeUndefined();
+});
+
+it('rules out the ledge jump when a low ceiling obstructs the vertical ascent', () => {
+  const m = overhangRoom(1, 0.45, 1.62, [{ id: 'ceiling', x: -0.6, y: 0.25, width: 1.10, height: 0.12 }]);
+  const { route, frames } = playTap(m, { x: 1.1, y: 1.38 }, 60);
+  expect(route?.some(wp => wp.action === 'jumpToLedge') ?? false).toBe(false);
+  expect(frames.some(f => f.players[0].x > 0 && Math.abs(f.players[0].y - 0.67) < 0.08)).toBe(false);
+});
+
+it.each([8, 90])('checks a gate on the walk after landing with %i open ticks left', durationTicks => {
+  const m = overhangRoom(1);
+  const snapshot = m.sim.readSnapshot();
+  const level = levelById(snapshot.gameState!.levelId);
+  const gate = { id: 'shelf-gate', x: 1.6, y: 0.3, width: 0.15, height: 2, opensWhen: 'sluice' };
+  const timed = { ...level, doors: [gate], switches: [{ ...level.switches[0], mode: 'timed' as const, durationTicks }] };
+  const route = findTapNavPath(timed, snapshot.players[0], { x: 2.5, y: 1.38 }, { sluice: snapshot.tick }, snapshot.tick,
+    { groundJump: { tickRate: platformer.tickRate, obstacles: [] } });
+  expect(route?.some(wp => wp.action === 'jumpToLedge') ?? false).toBe(durationTicks === 90);
+});
+
 it.each([-1, 1])('jumps once through a sideways air tap in direction %i', direction => {
   const m = airTapRoom();
   m.add('rider', -direction * 3.6, 2.29);

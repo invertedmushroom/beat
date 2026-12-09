@@ -62,6 +62,7 @@ The registry supplies a first-use hint for `tap-move`, `tap-fire`, and `tank-sin
 With `tap-move` in the platformer:
 
 - Tapping a shelf targets its top. Tapping open air just below a shelf targets the first standable surface under the tap.
+- Standing beside a raised solid ledge, tap its top to climb it. If a diagonal jump would clip the lip, the rider can jump straight up, start steering partway through the rise, then land and walk to the tap. The right edge of the raised bank in Bellows is one place to try this.
 - Tapping the far bank selects a landing. The planner routes through walks, drops, jumps, and bounce pads.
 - From a ledge, a sideways tap in open air near rider height requests one jump through that point.
 - A tap above the rider jumps.

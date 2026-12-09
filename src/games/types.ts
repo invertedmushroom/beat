@@ -180,7 +180,7 @@ export interface GameSkillSlot {
   readonly cooldownTicks?: number;
 }
 
-export type GameNavAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad' | 'jumpToAir';
+type SurfaceNavAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
 
 export type AirTapWaypoint = Readonly<Vec2> & {
   readonly action: 'jumpToAir';
@@ -189,7 +189,15 @@ export type AirTapWaypoint = Readonly<Vec2> & {
   readonly stride: number;
 };
 
-export type GameNavWaypoint = AirTapWaypoint | (Readonly<Vec2> & { readonly action: Exclude<GameNavAction, 'jumpToAir'> });
+/** Start steering onto this landing when the rising rider reaches steerAtY (world y increases downward). */
+export type LedgeJumpWaypoint = Readonly<Vec2> & {
+  readonly action: 'jumpToLedge';
+  readonly steerAtY: number;
+  readonly stride: number;
+};
+
+export type GameNavWaypoint = AirTapWaypoint | LedgeJumpWaypoint | (Readonly<Vec2> & { readonly action: SurfaceNavAction });
+export type GameNavAction = GameNavWaypoint['action'];
 
 export type GameSpeechTone = 'player' | 'quick' | 'npc' | 'boss' | 'system';
 
