@@ -71,6 +71,7 @@ export class NpcActor {
   private usedAirJump = false;
   private stuckTicks = 0;
   private chasedRiderId: string | undefined;
+  private blockedChaseUntil = -999;
   /** Transient counter for diagnostics/tests; never replicated in wire snapshots. */
   navSearchCount = 0;
 
@@ -166,6 +167,7 @@ export class NpcActor {
     this.usedAirJump = false;
     this.stuckTicks = 0;
     this.chasedRiderId = undefined;
+    this.blockedChaseUntil = -999;
     this.collider.setEnabled(!this.heldBy);
     this.body.setTranslation({ x: state.x, y: state.y }, true);
     this.body.setLinvel({ x: state.vx, y: state.vy }, true);
@@ -239,6 +241,7 @@ export class NpcActor {
     this.usedAirJump = false;
     this.stuckTicks = 0;
     this.chasedRiderId = undefined;
+    this.blockedChaseUntil = -999;
     this.collider.setEnabled(true);
     this.body.setTranslation({ x: this.spec.x, y: this.spec.y }, true);
     this.body.setLinvel({ x: 0, y: 0 }, true);
@@ -255,6 +258,7 @@ export class NpcActor {
     hasLineOfSight: (from: { x: number; y: number }, to: { x: number; y: number }) => boolean,
     spawnBolt: (bolt: Omit<BoltState, 'id'>) => void,
     broken?: Readonly<Record<string, number>>,
+    crates: readonly Rect[] = [],
   ) {
     if (this.heldBy || isBeingReeled) return;
     if (!this.collider.isEnabled()) this.collider.setEnabled(true);
@@ -277,9 +281,9 @@ export class NpcActor {
     this.stunUntil = undefined;
 
     if (this.spec.kind === 'walker') {
-      this.stepWalker(tick, dt, level, switches, riders, broken);
+      this.stepWalker(tick, dt, level, switches, riders, broken, crates);
     } else if (this.spec.kind === 'climber') {
-      this.stepClimber(tick, dt, level, switches, riders, broken);
+      this.stepClimber(tick, dt, level, switches, riders, broken, crates);
     } else {
       this.stepDrone(tick, dt, level, switches, riders, threats, hasLineOfSight, spawnBolt, broken);
     }
@@ -323,18 +327,56 @@ export class NpcActor {
     switches: Readonly<Record<string, number>>,
     riders: readonly TargetPose[],
     broken?: Readonly<Record<string, number>>,
+    crates: readonly Rect[] = [],
   ) {
     const pos = this.body.translation();
     const v = this.body.linvel();
     const aggro = this.spec.aggroRange ?? 7.5;
     const baseSpeed = this.spec.speed ?? 2.6;
+    const feetY = pos.y + this.spec.height / 2;
+    const grounded = isSupportedByFloor(level, pos.x, feetY, this.spec.width / 2) && Math.abs(v.y) < 0.35;
+    const padUnder = this.spec.kind === 'walker' ? bouncePadAt(level, pos.x, feetY) : undefined;
     const target = nearestTarget(pos, riders, aggro, 2.4);
 
     clearContextMap(this.contextMap);
-    // Interest: chase nearby rider on similar elevation, otherwise patrol around home anchor.
-    if (target) {
-      const chaseDir = Math.sign(target.x - pos.x) || this.facing;
-      writeDirectionalInterest(this.contextMap, chaseDir, 0, 1);
+
+    // Cliff-drop, hazard, closed-door, bounce-pad lip, and wall Danger Masking (D = 1.0 prevents walking off ledges).
+    const blockedDir: Record<-1 | 1, boolean> = { '-1': false, '1': false };
+    for (const dir of [-1, 1] as const) {
+      const probeX = pos.x + dir * (this.spec.width / 2 + 0.38);
+      const safeFloor = hasFloorAt(level, probeX, feetY);
+      const entersPad = this.spec.kind === 'walker'
+        && !padUnder
+        && bouncePadLipAhead(level, pos.x, feetY, dir, this.spec.width / 2);
+      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45, broken) || entersPad;
+      const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
+      const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
+      if ((!safeFloor && !padUnder) || blocked || hazardAhead || outOfBounds) {
+        blockedDir[dir] = true;
+        writeDirectionalDanger(this.contextMap, dir, 0, 1, 0.05);
+      }
+    }
+
+    // Interest: escape off a bounce pad if nudged onto one; otherwise chase reachable riders or patrol safely.
+    if (padUnder) {
+      const escapeDir: -1 | 1 = this.spec.x !== padUnder.x
+        ? (this.spec.x < padUnder.x ? -1 : 1)
+        : (pos.x < padUnder.x ? -1 : 1);
+      this.facing = escapeDir;
+      this.blockedChaseUntil = tick + 30;
+      writeDirectionalInterest(this.contextMap, escapeDir, 0, 1);
+    } else if (target && tick >= this.blockedChaseUntil) {
+      const chaseDir: -1 | 1 = target.x < pos.x ? -1 : 1;
+      if (!blockedDir[chaseDir]) {
+        writeDirectionalInterest(this.contextMap, chaseDir, 0, 1);
+      } else {
+        // Target is blocked by a bounce pad, wall, or cliff: turn around cleanly with hysteresis instead of jittering on the lip.
+        const fallbackDir: -1 | 1 = chaseDir === 1 ? -1 : 1;
+        this.facing = fallbackDir;
+        this.blockedChaseUntil = tick + 30;
+        this.steerMemory.fill(0);
+        writeDirectionalInterest(this.contextMap, fallbackDir, 0, 0.85);
+      }
     } else {
       const offset = pos.x - this.spec.x;
       if (this.spec.patrolRadius > 0 && Math.abs(offset) >= this.spec.patrolRadius) {
@@ -343,39 +385,31 @@ export class NpcActor {
       writeDirectionalInterest(this.contextMap, this.facing, 0, 0.85);
     }
 
-    // Cliff-drop, hazard, closed-door, bounce-pad lip, and wall Danger Masking (D = 1.0 prevents walking off ledges).
-    for (const dir of [-1, 1] as const) {
-      const probeX = pos.x + dir * (this.spec.width / 2 + 0.38);
-      const feetY = pos.y + this.spec.height / 2;
-      const safeFloor = hasFloorAt(level, probeX, feetY);
-      const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.45, broken)
-        || (this.spec.kind === 'walker' && bouncePadLipAhead(level, pos.x, feetY, dir, this.spec.width / 2));
-      const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
-      const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
-      if (!safeFloor || blocked || hazardAhead || outOfBounds) {
-        writeDirectionalDanger(this.contextMap, dir, 0, 1, 0.05);
-      }
-    }
-
     const heading = resolveContextHeading(this.contextMap, this.steerMemory, { hysteresis: 0.72, dangerThreshold: 0.7 });
     let vx = 0;
     if (heading && Math.abs(heading.x) > 0.25) {
       const chosenDir: -1 | 1 = heading.x < 0 ? -1 : 1;
       this.facing = chosenDir;
-      vx = chosenDir * (target ? baseSpeed * 1.28 : baseSpeed);
+      vx = chosenDir * (target && !padUnder && !blockedDir[chosenDir] ? baseSpeed * 1.28 : baseSpeed);
     }
-    const feetY = pos.y + this.spec.height / 2;
-    const grounded = isSupportedByFloor(level, pos.x, feetY, this.spec.width / 2) && Math.abs(v.y) < 0.35;
     let nextVy = Math.min(MAX_FALL, v.y + GRAVITY * dt);
-    if (
+    if (padUnder && grounded && tick - this.lastJumpTick >= 8) {
+      // Hop cleanly off a bounce pad if a walker gets pushed or dropped onto one.
+      nextVy = -6.2;
+      this.lastJumpTick = tick;
+    } else if (
       this.spec.kind === 'climber'
       && grounded
       && Math.abs(vx) > 0.5
       && tick - this.lastJumpTick >= 8
-      && bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2)
     ) {
-      nextVy = -6.2;
-      this.lastJumpTick = tick;
+      if (crateAhead(crates, pos.x, pos.y, feetY, Math.sign(vx), this.spec.width / 2, this.spec.height / 2)) {
+        nextVy = -8.6;
+        this.lastJumpTick = tick;
+      } else if (bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2)) {
+        nextVy = -6.2;
+        this.lastJumpTick = tick;
+      }
     }
     this.body.setLinvel({ x: vx, y: nextVy }, true);
   }
@@ -387,6 +421,7 @@ export class NpcActor {
     switches: Readonly<Record<string, number>>,
     riders: readonly TargetPose[],
     broken?: Readonly<Record<string, number>>,
+    crates: readonly Rect[] = [],
   ) {
     const pos = this.body.translation();
     const v = this.body.linvel();
@@ -411,7 +446,7 @@ export class NpcActor {
       this.navIndex = 0;
       this.navUnreachableUntil = -999;
       this.stuckTicks = 0;
-      this.stepWalker(tick, dt, level, switches, [], broken);
+      this.stepWalker(tick, dt, level, switches, [], broken, crates);
       return;
     }
 
@@ -450,7 +485,7 @@ export class NpcActor {
 
     // Pathfinding failure is a gameplay state: patrol safely on the current ledge instead of walking into closed gates.
     if (this.navPath.length === 0) {
-      this.stepWalker(tick, dt, level, switches, [], broken);
+      this.stepWalker(tick, dt, level, switches, [], broken, crates);
       return;
     }
 
@@ -516,7 +551,7 @@ export class NpcActor {
       const blocked = isHorizontallyBlocked(level, switches, tick, probeX, pos.y, this.spec.height * 0.42, broken);
       const hazardAhead = overlapsAny(probeX, pos.y + 0.4, 0.6, 1.4, level.hazards);
       const outOfBounds = Math.abs(probeX) > level.worldBounds.width / 2 - 0.5;
-      const cliffGuard = action === 'walk' && !hasFloorAt(level, probeX, feetY);
+      const cliffGuard = action === 'walk' && grounded && !hasFloorAt(level, probeX, feetY);
       if ((blocked && action === 'walk') || hazardAhead || outOfBounds || cliffGuard) {
         writeDirectionalDanger(this.contextMap, dir, 0, 1, 0.05);
       }
@@ -544,6 +579,8 @@ export class NpcActor {
     const wantsTakeoff = (action === 'jump' || action === 'doubleJump') && grounded && stillNeedsTakeoff && tick - this.lastJumpTick >= 8;
     const needsDoubleBoost = dy < -0.35 || (Math.abs(dx) > 0.55 && pos.y >= goalY - 0.55);
     const wantsAirJump = action === 'doubleJump' && !grounded && !this.usedAirJump && v.y >= 0.25 && needsDoubleBoost && tick - this.lastJumpTick >= 8;
+    const wantsCrateHop = !onPad && grounded && Math.abs(vx) > 0.5 && tick - this.lastJumpTick >= 10
+      && crateAhead(crates, pos.x, pos.y, feetY, Math.sign(vx), this.spec.width / 2, this.spec.height / 2);
     const wantsLipStepHop = !onPad && grounded && Math.abs(vx) > 0.5 && tick - this.lastJumpTick >= 8
       && (bouncePadLipAhead(level, pos.x, feetY, Math.sign(vx), this.spec.width / 2) || this.stuckTicks >= 5);
 
@@ -559,6 +596,10 @@ export class NpcActor {
     } else if (wantsAirJump) {
       nextVy = -CLIMBER_AIR_JUMP_SPEED;
       this.usedAirJump = true;
+      this.lastJumpTick = tick;
+    } else if (wantsCrateHop) {
+      // Hop cleanly over crates blocking the path instead of bulldozing them into corners or off switches.
+      nextVy = -8.6;
       this.lastJumpTick = tick;
     } else if (wantsLipStepHop) {
       // Hop cleanly over low floor lips (such as bounce-pad edges) that dynamic cuboids cannot auto-step.
@@ -777,6 +818,26 @@ function bouncePadAt(level: PlatformerLevel, x: number, feetY: number): Rect | u
 
 function onBouncePad(level: PlatformerLevel, x: number, feetY: number): boolean {
   return bouncePadAt(level, x, feetY) !== undefined;
+}
+
+function crateAhead(
+  crates: readonly Rect[],
+  x: number,
+  y: number,
+  feetY: number,
+  dir: number,
+  halfW: number,
+  halfH: number,
+): boolean {
+  if (dir === 0 || !crates.length) return false;
+  const frontX = x + dir * (halfW + 0.42);
+  return crates.some(c => {
+    const top = c.y - c.height / 2;
+    const bottom = c.y + c.height / 2;
+    return Math.abs(frontX - c.x) <= c.width / 2 + 0.18
+      && feetY > top + 0.15
+      && y - halfH < bottom - 0.1;
+  });
 }
 
 function bouncePadLipAhead(level: PlatformerLevel, x: number, feetY: number, dir: number, halfW: number): boolean {

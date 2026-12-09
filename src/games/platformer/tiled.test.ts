@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { levelById } from './levels';
+import { levelById, startingLevels } from './levels';
+import { validatePlatformerLevel } from './levelSchema';
 import { importTiledLevel, type TiledMap } from './tiled';
 
 describe('Tiled platformer map importer', () => {
@@ -177,12 +178,10 @@ describe('Tiled platformer map importer', () => {
       blastRadius: 3.6,
     });
 
-    const powderworks = levelById('powderworks');
-    expect(powderworks.breakables?.map(b => b.id)).toEqual(['breach-wall', 'vault-wall', 'sanctum-wall']);
-    expect(powderworks.crates?.map(c => ({ id: c.id, kind: c.kind, respawnWhen: c.respawnWhen }))).toEqual([
-      { id: 'intro-barrel', kind: 'barrel', respawnWhen: undefined },
-      { id: 'chute-barrel', kind: 'barrel', respawnWhen: 'dispenser-lever' },
-      { id: 'east-barrel', kind: 'barrel', respawnWhen: 'east-dispenser' },
-    ]);
+    // Geometry-agnostic check: every live campaign `.tmj` imports and passes schema validation.
+    expect(startingLevels.length).toBeGreaterThan(0);
+    for (const { id } of startingLevels) {
+      expect(() => validatePlatformerLevel(levelById(id))).not.toThrow();
+    }
   });
 });

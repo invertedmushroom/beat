@@ -370,11 +370,13 @@ export class PlatformerWorld {
       });
       if (this.npcs.size > 0) {
         const threats: MovingThreat[] = [];
-        for (const crate of this.crates.values()) {
+        const crateObstacles: Rect[] = [];
+        for (const [crateId, crate] of this.crates) {
           if (crate.heldBy || crate.isSpent()) continue;
+          const p = crate.body.translation();
+          crateObstacles.push({ id: crateId, x: p.x, y: p.y, width: crate.spec.width, height: crate.spec.height });
           const v = crate.body.linvel();
           if (Math.hypot(v.x, v.y) > 2.5) {
-            const p = crate.body.translation();
             threats.push({ x: p.x, y: p.y, vx: v.x, vy: v.y, radius: Math.max(crate.spec.width, crate.spec.height) / 2 });
           }
         }
@@ -397,7 +399,7 @@ export class PlatformerWorld {
           npc.step(tick, dt, this.level, switches, targetPoses, threats, reeledNpcs.has(id), hasLos, bolt => {
             this.bolts.push({ id: this.nextBoltId++, ...bolt });
             this.pendingCues.push({ kind: 'boltFire', x: bolt.x, y: bolt.y });
-          }, this.broken);
+          }, this.broken, crateObstacles);
         }
       }
       if (this.boss) {
@@ -477,6 +479,8 @@ export class PlatformerWorld {
     for (const crate of this.crates.values()) {
       if (crate.heldBy || crate.isSpent()) continue;
       const cv = crate.body.linvel();
+      // Only an actively moving/thrown crate stuns an NPC; hopping onto a resting floor crate must not self-stun.
+      if (Math.hypot(cv.x, cv.y) < 2.2) continue;
       const cp = crate.body.translation();
       for (const npc of this.npcs.values()) {
         if (npc.heldBy || npc.isStunned(tick)) continue;
