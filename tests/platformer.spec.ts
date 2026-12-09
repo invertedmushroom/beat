@@ -203,14 +203,14 @@ test.describe('Floodgate touch controls', () => {
     await expect.poll(hasCross).toBe(false);
   });
 
-  test('tapping the Bellows bank from beside its lip jumps up before steering onto it', async ({ page, context }) => {
+  test('jumps up beside the Bellows bank and walks to a second tap on the shelf', async ({ page, context }) => {
     const level = levelById('bellows');
     const bank = level.solids.find(s => s.id === 'bank-top')!;
     const floor = level.solids.find(s => s.id === 'outflow')!;
     const lip = bank.x + bank.width / 2;
     const standY = bank.y - bank.height / 2 - 0.71;
     const spawn = { x: lip + 0.36, y: floor.y - floor.height / 2 - 0.71 };
-    // Start beside the real campaign ledge so this single tap can be exercised in isolation.
+    // Start beside the campaign ledge so the first tap launches the rider immediately.
     await context.route(/\/tiled\/levels\/bellows\.tmj(?:\?|$)/, route => route.fulfill({
       contentType: 'application/javascript', body: 'export default ' + JSON.stringify({ ...level, spawns: [spawn] }),
     }));
@@ -231,10 +231,13 @@ test.describe('Floodgate touch controls', () => {
       const r = window.__BEAT_SNAPSHOT__!.players[0];
       return r.vy < -1 && Math.abs(r.vx) < 0.05;
     }, undefined, { timeout: 2_000 });
+    const newTarget = { x: lip - 3, y: target.y };
+    const retap = platformerTapPosition(level, bounds, rider, newTarget);
+    await page.touchscreen.tap(bounds.x + retap.x, bounds.y + retap.y);
     await page.waitForFunction(({ target, standY }) => {
       const r = window.__BEAT_SNAPSHOT__!.players[0];
-      return Math.abs(r.x - target.x) < 0.45 && Math.abs(r.y - standY) < 0.08 && r.vy === 0;
-    }, { target, standY }, { timeout: 2_000 });
+      return Math.abs(r.x - target.x) < 0.45 && Math.abs(r.y - standY) < 0.08 && r.vy === 0 && Math.abs(r.vx) < 0.05;
+    }, { target: newTarget, standY }, { timeout: 2_000 });
   });
 
   test('starts with platform buttons and supports jumping from either pad with Platform touch', async ({ page, context }) => {

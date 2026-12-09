@@ -1,9 +1,10 @@
-import type { PlayerInput, PlayerMovementMode, PlayerSnapshot } from '../engine/protocol';
-import type { AirTapWaypoint, GameNavWaypoint, LedgeJumpWaypoint } from '../games/types';
+import type { EngineSnapshot, PlayerInput, PlayerMovementMode, PlayerSnapshot } from '../engine/protocol';
+import type { AirTapWaypoint, GameClientModule, GameNavWaypoint, LandingWalkPlanner, LedgeJumpWaypoint } from '../games/types';
 import type { Vec2 } from '../render/camera';
 
 export type TapMoveState = {
   target?: Vec2;
+  walkOnLanding?: { plan: LandingWalkPlanner; playerId: string };
   /** Original tap position when planning or following the route failed. */
   rejectedTarget?: Vec2;
   /** Optional A*-planned waypoints supplied by the active GameClientModule. */
@@ -46,6 +47,32 @@ export function createTapMoveState(): TapMoveState {
   };
 }
 
+/** A new world tap can change the walk following a jump already in flight. */
+export function requestTapMove(
+  state: TapMoveState, target: Vec2, playerId: string | undefined,
+  game: Pick<GameClientModule, 'planNavPath' | 'prepareLandingWalk'> | undefined, snapshot: EngineSnapshot | undefined,
+): void {
+  const player = snapshot?.players.find(p => p.playerId === playerId);
+  if (player && snapshot && game?.planNavPath) {
+    const landing = activeLedgeLanding(state, player);
+    const walk = landing && game.prepareLandingWalk?.(landing, target, snapshot);
+    if (walk) {
+      state.target = { ...target };
+      state.walkOnLanding = { plan: walk, playerId: player.playerId };
+      return;
+    }
+    setTapMoveTarget(state, target, player, game.planNavPath(player, target, snapshot) ?? []);
+    return;
+  }
+  setTapMoveTarget(state, target, player);
+}
+
+function activeLedgeLanding(state: TapMoveState, player: PlayerSnapshot): LedgeJumpWaypoint | undefined {
+  const wp = state.waypoints[state.waypointIndex];
+  if (wp?.action !== 'jumpToLedge' || state.waypointJumpAttempts === 0) return undefined;
+  return isTapAirborne(state, player) ? wp : undefined;
+}
+
 export function setTapMoveTarget(
   state: TapMoveState,
   target: Vec2 | undefined,
@@ -53,6 +80,7 @@ export function setTapMoveTarget(
   // An empty route means the game could not reach the tap. Omit it for games without a planner.
   waypoints?: readonly GameNavWaypoint[],
 ): void {
+  state.walkOnLanding = undefined;
   const airborne = isTapAirborne(state, player);
   state.jumpTapPhase = target && player ? classifyJumpTap(target, player, airborne, waypoints) : undefined;
   state.allowChasmAirJump = Boolean(
@@ -123,6 +151,7 @@ function reachesTappedLedge(landing: Vec2, target: Vec2, player: Vec2): boolean 
 }
 
 export type TapMoveContext = {
+  snapshot?: EngineSnapshot;
   movementMode: PlayerMovementMode | undefined;
   turnSpeedDegrees?: number;
   tickRate?: number;
@@ -178,7 +207,7 @@ export function applyTapMove(
   const grounded = trackGroundState(state, player);
 
   if (ctx.movementMode === 'platform' && state.waypoints.length > 0) {
-    return followPlannedPlatformWaypoints(state, input, player, grounded);
+    return followPlannedPlatformWaypoints(state, input, player, grounded, ctx.snapshot);
   }
 
   const dx = state.target.x - player.x;
@@ -313,11 +342,12 @@ function followPlannedPlatformWaypoints(
   input: PlayerInput,
   player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy'>,
   grounded: boolean,
+  snapshot?: EngineSnapshot,
 ): PlayerInput {
   // Advance past any already-reached waypoints.
   while (state.waypointIndex < state.waypoints.length) {
     const wp = state.waypoints[state.waypointIndex];
-    if (isPlannedJump(wp)) return followPlannedJump(state, wp, player, grounded, input);
+    if (isPlannedJump(wp)) return followPlannedJump(state, wp, player, grounded, input, snapshot);
     const nextAction = state.waypoints[state.waypointIndex + 1]?.action;
     const mustLandHere =
       nextAction === 'jump'
@@ -431,13 +461,31 @@ function isPlannedJump(wp: GameNavWaypoint): wp is AirTapWaypoint | LedgeJumpWay
 
 function followPlannedJump(
   state: TapMoveState, wp: AirTapWaypoint | LedgeJumpWaypoint, player: Pick<PlayerSnapshot, 'x' | 'y' | 'vx' | 'vy'>,
-  grounded: boolean, input: PlayerInput,
+  grounded: boolean, input: PlayerInput, snapshot?: EngineSnapshot,
 ): PlayerInput {
-  return wp.action === 'jumpToLedge' ? followLedgeJump(state, wp, player, grounded, input) : followAirTap(state, wp, player, grounded, input);
+  return wp.action === 'jumpToLedge' ? followLedgeJump(state, wp, player, grounded, input, snapshot) : followAirTap(state, wp, player, grounded, input);
+}
+
+function finishLedgeJump(state: TapMoveState, wp: LedgeJumpWaypoint, player: Vec2, snapshot?: EngineSnapshot): void {
+  if (Math.abs(player.y - wp.y) >= 0.1 || Math.abs(player.x - wp.x) > 0.35) {
+    rejectTapMove(state);
+    return;
+  }
+  const pending = state.walkOnLanding;
+  if (pending) {
+    const walk = snapshot && pending.plan({ x: player.x, y: player.y, playerId: pending.playerId }, snapshot);
+    if (!walk) {
+      rejectTapMove(state);
+      return;
+    }
+    state.waypoints = [...state.waypoints.slice(0, state.waypointIndex + 1), walk];
+    state.walkOnLanding = undefined;
+  }
+  advanceWaypoint(state);
 }
 
 function followLedgeJump(
-  state: TapMoveState, wp: LedgeJumpWaypoint, player: Vec2, grounded: boolean, input: PlayerInput,
+  state: TapMoveState, wp: LedgeJumpWaypoint, player: Vec2, grounded: boolean, input: PlayerInput, snapshot?: EngineSnapshot,
 ): PlayerInput {
   const idle = { ...input, moveX: 0, moveY: 0 };
   if (state.waypointJumpAttempts === 0) {
@@ -450,10 +498,8 @@ function followLedgeJump(
     state.ticksSinceJump = 0;
     return queueJumpPulse(idle, 0);
   }
-  const dy = player.y - wp.y;
   if (grounded && state.ticksSinceJump > 4) {
-    if (Math.abs(dy) < 0.1 && Math.abs(player.x - wp.x) <= 0.35) advanceWaypoint(state);
-    else rejectTapMove(state);
+    finishLedgeJump(state, wp, player, snapshot);
     return idle;
   }
   if (state.ticksSinceJump > 60) {

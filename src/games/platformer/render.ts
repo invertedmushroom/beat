@@ -21,7 +21,7 @@ import {
 import { plannedBossAttack } from './boss';
 import { activeEncounterBubbles } from './encounters';
 import { DRONE_CHARGE_TICKS, npcTraversalProfile } from './npcs';
-import { findTapNavPath, getPlatformerNavGraph, type NavEdgeAction } from './navGraph';
+import { findTapNavPath, getPlatformerNavGraph, prepareLandingWalk, type NavEdgeAction } from './navGraph';
 import { groundJumpForTap } from './airTap';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
 import { isPlatformerState, type PlatformerState } from './state';
@@ -910,6 +910,12 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       const feather = riderState ? hasFeather(riderState, snapshot.tick) : false;
       const groundJump = groundJumpForTap(level, snapshot.gameState, rider, riderState, snapshot.tick, platformer.tickRate);
       return findTapNavPath(level, from, to, snapshot.gameState.switches, snapshot.tick, { feather, groundJump, broken: snapshot.gameState.broken });
+    },
+    prepareLandingWalk(landing, tap, snapshot) {
+      const state = snapshot.gameState;
+      if (!isPlatformerState(state)) return undefined;
+      const level = findLevel(state.levelId);
+      return level && prepareLandingWalk(level, landing, tap, state.switches, snapshot.tick, platformer.tickRate, state.broken);
     },
     resolveActorAnchor(actorId, snapshot, options) {
       if (!isPlatformerState(snapshot.gameState)) return undefined;

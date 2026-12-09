@@ -1,11 +1,11 @@
 import type { Vec2 } from '../../render/camera';
-import type { AirTapWaypoint, GameNavWaypoint } from '../types';
-import type { PlayerSnapshot } from '../../engine/protocol';
+import type { AirTapWaypoint, GameNavWaypoint, WalkWaypoint } from '../types';
+import type { EngineSnapshot, PlayerSnapshot } from '../../engine/protocol';
 import { ferryX, isDoorOpen, type PlatformerLevel, type Rect } from './levelSchema';
-import type { PlatformerState, RiderState } from './state';
-import type { NavDestination, NavSpan, PlatformerNavGraph } from './navGraph';
+import { isPlatformerState, type PlatformerState, type RiderState } from './state';
+import type { NavSpan, PlatformerNavGraph } from './navGraph';
 import { FEATHER_JUMP_MULTIPLIER, RIDER_RADIUS, riderRunSpeed } from './riderKinematics';
-import { riderSweepsRect } from './tapSurface';
+import { isTapNearSurface, riderSweepsRect, type TapSurface } from './tapSurface';
 
 export type GroundJump = {
   tickRate: number;
@@ -20,6 +20,10 @@ export function groundJumpForTap(
 ): GroundJump | undefined {
   if (!rider || !motor || motor.support || tick - motor.lastGroundTick > 2) return undefined;
   if (Math.abs(rider.vy) >= 0.05 || ['jump', 'fall'].includes(rider.anim?.clip ?? '')) return undefined;
+  return riderMovementForTap(level, state, motor, tickRate);
+}
+
+function riderMovementForTap(level: PlatformerLevel, state: PlatformerState, motor: RiderState, tickRate: number): GroundJump {
   const crates = (level.crates ?? []).flatMap(spec => {
     const pose = state.crates?.[spec.id];
     return pose && !pose.heldBy && pose.respawnAt === undefined ? [{ ...spec, x: pose.x, y: pose.y }] : [];
@@ -151,7 +155,7 @@ function ledgeSteeringHeights(jump: Trial): number[] {
   return heights.reverse();
 }
 
-function clearWalkAfterLanding(trial: Trial, landing: Vec2, target: Vec2, landingTick: number): boolean {
+function clearWalkAfterLanding(trial: Pick<Trial, 'clear' | 'launch'>, landing: Vec2, target: Vec2, landingTick: number): boolean {
   let at = landing;
   // The follower confirms grounding for one input tick before starting its final walk.
   for (let i = 0; i < 110; i++) {
@@ -165,11 +169,26 @@ function clearWalkAfterLanding(trial: Trial, landing: Vec2, target: Vec2, landin
   return false;
 }
 
-function ledgeLanding(trial: Trial, floor: NavDestination, level: PlatformerLevel): Vec2 | undefined {
+export function planWalkOnTouchdown(
+  graph: PlatformerNavGraph, level: PlatformerLevel, goal: TapSurface,
+  from: Pick<PlayerSnapshot, 'x' | 'y' | 'playerId'>, snapshot: EngineSnapshot, tickRate: number,
+): WalkWaypoint | undefined {
+  const state = snapshot.gameState;
+  if (!isPlatformerState(state) || state.levelId !== level.id) return undefined;
+  if (from.x < goal.span.minX || from.x > goal.span.maxX || Math.abs(from.y - goal.standY) >= 0.1) return undefined;
+  const motor = state.riders.find(r => r.playerId === from.playerId);
+  if (!motor || motor.support) return undefined;
+  const launch = riderMovementForTap(level, state, motor, tickRate);
+  const clear = stepValidator(graph, level, state.switches, state.broken, launch.obstacles);
+  const standing = { x: from.x, y: goal.standY };
+  if (!clearWalkAfterLanding({ launch, clear }, standing, goal.point, snapshot.tick)) return undefined;
+  return { ...goal.point, action: 'walk' };
+}
+
+function ledgeLanding(trial: Trial, floor: TapSurface, level: PlatformerLevel): Vec2 | undefined {
   const solid = level.solids.find(rect => rect.id === floor.node.surfaceId);
   if (!solid || solid.angle) return undefined;
-  const span = trial.graph.spans.find(s => s.nodeIds.includes(floor.node.id));
-  if (!span) return undefined;
+  const span = floor.span;
   if (trial.from.x >= span.minX && trial.from.x <= span.maxX) return undefined;
   // Keep the accepted crossing and the entire rider over the landing surface.
   const inset = RIDER_RADIUS + 0.15;
@@ -179,7 +198,7 @@ function ledgeLanding(trial: Trial, floor: NavDestination, level: PlatformerLeve
 }
 
 /** A flat solid ledge can block a diagonal ascent from beside its lip. */
-function planLedgeJump(trial: Trial, floor: NavDestination, level: PlatformerLevel): GameNavWaypoint[] | undefined {
+function planLedgeJump(trial: Trial, floor: TapSurface, level: PlatformerLevel): GameNavWaypoint[] | undefined {
   const landing = ledgeLanding(trial, floor, level);
   if (!landing) return undefined;
   const jump = { ...trial, target: landing };
@@ -205,11 +224,11 @@ function planAirJump(trial: Trial, span: NavSpan): AirTapWaypoint[] | undefined 
 /** Undefined delegates to surface navigation. An empty route rejects a recognized but blocked air tap. */
 export function planGroundJumpForTap(
   graph: PlatformerNavGraph, level: PlatformerLevel, from: Vec2, target: Vec2,
-  floor: NavDestination | undefined, switches: Readonly<Record<string, number>>, tick: number,
+  floor: TapSurface | undefined, switches: Readonly<Record<string, number>>, tick: number,
   launch: GroundJump, broken?: Readonly<Record<string, number>>,
 ): GameNavWaypoint[] | undefined {
   if (target.y > from.y + graph.profile.halfHeight) return undefined;
-  const surface = floor && floor.standY - target.y <= 1.25 ? floor : undefined;
+  const surface = isTapNearSurface(floor, target) ? floor : undefined;
   if (surface && surface.standY >= from.y - 0.02) return undefined;
   const span = graph.spans.find(s => from.x >= s.minX && from.x <= s.maxX
     && Math.abs(from.y - spanHeight(graph, s, from.x)) <= 0.12);

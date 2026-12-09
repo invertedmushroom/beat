@@ -7,7 +7,7 @@ import { createSeededRng } from '../../engine/prng';
 import type { EngineSnapshot } from '../../engine/protocol';
 import { SnapshotEncoder, SnapshotDecoder } from '../../net/snapshotCodec';
 import { SnapshotSmoother } from '../../net/snapshotSmoothing';
-import { applyTapMove, createTapMoveState, setTapMoveTarget } from '../../input/tapMove';
+import { applyTapMove, createTapMoveState, requestTapMove } from '../../input/tapMove';
 import { promotionRoster } from '../../net/promotionRoster';
 import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } from '../registry';
@@ -94,20 +94,29 @@ function until(m: ReturnType<typeof match>, condition: (s: EngineSnapshot) => bo
   return s;
 }
 
-function playTap(m: ReturnType<typeof match>, target: { x: number; y: number }, ticks: number) {
+function playTap(
+  m: ReturnType<typeof match>, target: { x: number; y: number }, ticks: number,
+  retaps: ReadonlyMap<number, { x: number; y: number }> = new Map(),
+) {
   const frame = m.sim.readSnapshot();
   const client = createGameClientModule({ gameId: platformer.id, version: platformer.version, config: { levelId: frame.gameState!.levelId } });
   const controls = createTapMoveState();
   const rider = frame.players[0];
-  const route = client.planNavPath!(rider, target, frame);
-  setTapMoveTarget(controls, target, rider, route ?? []);
+  const tap = (point: typeof target) => {
+    requestTapMove(controls, point, rider.playerId, client, m.sim.readSnapshot());
+  };
+  tap(target);
+  const route = controls.waypoints;
   const frames = [];
   let jumps = 0;
   for (let i = 0; i < ticks; i++) {
+    const retap = retaps.get(i);
+    if (retap) tap(retap);
+    const snapshot = m.sim.readSnapshot();
     const input = applyTapMove(controls, {
       sequence: rider.lastInputSequence + i + 1, moveX: 0, moveY: 0, aimDx: 1, aimDy: 0, sampledAtMs: 0,
       castSlots: [], slotPresses: [], slotReleases: [],
-    }, m.sim.readSnapshot().players[0], { movementMode: 'platform' });
+    }, snapshot.players[0], { movementMode: 'platform', snapshot });
     if (input.slotPresses.includes(0)) jumps++;
     m.sim.submitInput(rider.playerId, input);
     frames.push(m.advance(1));
@@ -328,12 +337,15 @@ function airTapRoom(level = airTapLevel()) {
   return match(undefined, level.id);
 }
 
-function overhangRoom(side: number, offset = 0.45, rise = 1.62, obstacles: PlatformerLevel['solids'] = []) {
-  const m = airTapRoom(airTapLevel({ solids: [
+function overhangSolids(side: number, offset: number, rise: number) {
+  return [
     { id: 'step', x: -side * offset, y: 3.5, width: 0.85, height: 1 },
     { id: 'shelf', x: side * 2, y: 3 - rise + 0.06, width: 4, height: 0.12 },
-    ...obstacles,
-  ] }));
+  ];
+}
+
+function overhangRoom(side: number, offset = 0.45, rise = 1.62, obstacles: PlatformerLevel['solids'] = []) {
+  const m = airTapRoom(airTapLevel({ solids: [...overhangSolids(side, offset, rise), ...obstacles] }));
   m.add('rider', -side * offset, 2.29);
   m.advance(6);
   return m;
@@ -366,6 +378,68 @@ it('starts steering earlier across a wider gap and walks to a tap beyond the lan
   expect(end.vy).toBe(0);
   expect(jumps).toBe(1);
   expect(controls.rejectedTarget).toBeUndefined();
+});
+
+it.each([1, 2])('finishes the Bellows ledge jump and walks to the latest of %i same-shelf retaps', count => {
+  const level = levelById('bellows');
+  const bank = level.solids.find(s => s.id === 'bank-top')!;
+  const lip = bank.x + bank.width / 2;
+  const y = bank.y - bank.height / 2 + 0.05;
+  const m = match(undefined, level.id);
+  const floor = level.solids.find(s => s.id === 'outflow')!;
+  m.add('rider', lip + 2, floor.y - floor.height / 2 - 0.71);
+  m.advance(6);
+  const retaps = new Map([[2, { x: lip - 3, y }]]);
+  if (count === 2) retaps.set(4, { x: lip - 1.8, y });
+  const target = [...retaps.values()].at(-1)!;
+  const { frames, jumps, controls } = playTap(m, { x: lip - 0.8, y }, 80, retaps);
+  expect(frames[1].players[0].vy).toBeLessThan(0);
+  expect(jumps).toBe(1);
+  const rider = frames.at(-1)!.players[0];
+  expect(Math.abs(rider.x - target.x)).toBeLessThan(0.45);
+  expect(rider.y).toBeCloseTo(bank.y - bank.height / 2 - 0.71, 1);
+  expect(controls.target).toBeUndefined();
+  expect(controls.rejectedTarget).toBeUndefined();
+});
+
+it.each(['opens', 'closes'] as const)('uses the gate state at touchdown when it %s after the retap', change => {
+  const opens = change === 'opens';
+  const sluice = opens
+    ? { mode: 'latch' as const, x: 0.48, y: 0.67 }
+    : { mode: 'timed' as const, x: -0.45, y: 2.29, durationTicks: 6 };
+  const level = airTapLevel({
+    solids: overhangSolids(1, 0.45, 1.62),
+    switches: [{ id: 'sluice', width: 0.12, height: 0.12, ...sluice }],
+    doors: [{ id: 'gate', x: 1.6, y: 0.3, width: 0.15, height: 2, opensWhen: 'sluice' }],
+  });
+  const m = airTapRoom(level);
+  m.add('rider', -0.45, 2.29);
+  m.advance(6);
+  const newTap = { x: 2.8, y: 1.38 };
+  const { route, frames, jumps, controls } = playTap(m, { x: 0.8, y: 1.38 }, 60, new Map([[2, newTap]]));
+  expect(route[0]?.action).toBe('jumpToLedge');
+  expect((frames[1].gameState as PlatformerState).switches.sluice !== undefined).toBe(!opens);
+  const last = frames.at(-1)!;
+  expect((last.gameState as PlatformerState).switches.sluice !== undefined).toBe(opens);
+  expect(jumps).toBe(1);
+  expect(last.players[0].y).toBeCloseTo(0.67, 1);
+  if (opens) {
+    expect(Math.abs(last.players[0].x - newTap.x)).toBeLessThan(0.45);
+    expect(controls.rejectedTarget).toBeUndefined();
+  } else {
+    expect(last.players[0].x).toBeCloseTo(route[0].x, 1);
+    expect(controls.rejectedTarget).toEqual(newTap);
+  }
+});
+
+it('plans a fresh route when the retap selects a separate shelf at the same height', () => {
+  const shelf = { id: 'far-shelf', x: 6, y: 1.44, width: 2, height: 0.12 };
+  const m = overhangRoom(1, 0.45, 1.62, [shelf]);
+  const retap = { x: shelf.x, y: 1.38 };
+  const { frames, controls } = playTap(m, { x: 0.8, y: 1.38 }, 3, new Map([[2, retap]]));
+  expect(frames[1].players[0].vy).toBeLessThan(0);
+  expect(controls.walkOnLanding).toBeUndefined();
+  expect(controls.waypoints.at(-1)?.x).toBeCloseTo(shelf.x, 1);
 });
 
 it('rules out the ledge jump when a low ceiling obstructs the vertical ascent', () => {

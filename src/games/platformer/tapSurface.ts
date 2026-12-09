@@ -1,7 +1,13 @@
 import type { Vec2 } from '../../render/camera';
 import { isDoorOpen, type PlatformerLevel, type Rect } from './levelSchema';
-import type { NavDestination, PlatformerNavGraph } from './navGraph';
+import type { NavDestination, NavSpan, PlatformerNavGraph } from './navGraph';
 import { RIDER_CAPSULE_SEGMENT, RIDER_RADIUS } from './riderKinematics';
+
+export type TapSurface = NavDestination & { span: NavSpan };
+
+export function isTapNearSurface(surface: TapSurface | undefined, tap: Vec2): surface is TapSurface {
+  return surface !== undefined && surface.standY - tap.y <= 1.25;
+}
 
 /** Range of t for which offset + t * direction lies between the two faces on this axis. */
 function clipAxis(offset: number, direction: number, halfSize: number): [number, number] {
@@ -45,7 +51,7 @@ function firstSurfaceInColumn(tap: Vec2, rects: readonly Rect[]): Rect | undefin
 export function projectTapToSurface(
   graph: PlatformerNavGraph, level: PlatformerLevel, tap: Vec2,
   switches: Readonly<Record<string, number>>, tick: number, broken?: Readonly<Record<string, number>>,
-): NavDestination | undefined {
+): TapSurface | undefined {
   const hit = firstSurfaceInColumn(tap, [
     ...level.hazards,
     ...level.doors.filter(door => !isDoorOpen(door, level, switches, tick)),
@@ -59,5 +65,5 @@ export function projectTapToSurface(
     Math.abs(graph.nodes[id].x - tap.x) < Math.abs(graph.nodes[best].x - tap.x) ? id : best);
   const node = graph.nodes[closest];
   const standY = node.y + (tap.x - node.x) * Math.tan(hit.angle ?? 0);
-  return { node, point: { x: tap.x, y: standY }, standY };
+  return { node, point: { x: tap.x, y: standY }, standY, span };
 }

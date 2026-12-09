@@ -19,7 +19,7 @@ import { PointerWorldAdapter } from './input/PointerWorldAdapter';
 import { type UiProfile, type UiProfileId } from './input/profiles';
 import { getProfileBehavior, resolveProfileBehavior, type OverrideKey, type ProfileBehavior } from './input/profileRegistry';
 import { installTapFirePointerGesture } from './input/tapFirePointerGesture';
-import { applyTapMove, createTapMoveState, setTapMoveTarget, type TapMoveState } from './input/tapMove';
+import { applyTapMove, createTapMoveState, requestTapMove, setTapMoveTarget, type TapMoveState } from './input/tapMove';
 import { HostMigrationCoordinator } from './net/hostMigration';
 import { SnapshotSmoother, type SnapshotSmoothingStats } from './net/snapshotSmoothing';
 import { HostSession, ClientSession, type NetDiagnostics } from './net/webrtc';
@@ -765,11 +765,13 @@ export class BeatApp {
    */
   private applyTapMoveOverride(input: PlayerInput): PlayerInput {
     const renderSnapshot = window.__BEAT_RENDER_SNAPSHOT__;
-    const player = renderSnapshot?.players.find((p) => p.playerId === this.localPlayerId)
+    const renderPlayer = renderSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
+    const player = renderPlayer
       ?? this.lastSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
     const rules = this.ruleset;
     const previousTarget = this.tapMoveState.target;
     const next = applyTapMove(this.tapMoveState, input, player, {
+      snapshot: renderPlayer ? renderSnapshot : this.lastSnapshot,
       movementMode: this.activeControlModes()?.movement,
       turnSpeedDegrees: rules?.player.movement.turnSpeedDegrees,
       tickRate: rules?.tickRate,
@@ -1375,20 +1377,7 @@ export class BeatApp {
       this.input.setClickToCastEnabled(false);
       const sub = this.pointerWorld.onIntent((intent) => {
         const snapshot = window.__BEAT_RENDER_SNAPSHOT__ ?? this.lastSnapshot;
-        const player = snapshot?.players.find((p) => p.playerId === this.localPlayerId);
-        const waypoints = player && snapshot && this.activeClientGame?.planNavPath
-          ? this.activeClientGame.planNavPath(
-              { x: player.x, y: player.y, playerId: player.playerId },
-              { x: intent.worldX, y: intent.worldY },
-              snapshot,
-            ) ?? []
-          : undefined;
-        setTapMoveTarget(
-          this.tapMoveState,
-          { x: intent.worldX, y: intent.worldY },
-          player,
-          waypoints,
-        );
+        requestTapMove(this.tapMoveState, { x: intent.worldX, y: intent.worldY }, this.localPlayerId, this.activeClientGame, snapshot);
         this.updateTapMarker();
       });
       this.unsubscribePointerWorld = () => {

@@ -1,8 +1,8 @@
 import type { Vec2 } from '../../render/camera';
-import { ferryX, isDoorOpen, type DoorSpec, type PlatformerLevel, type Rect } from './levelSchema';
-import { projectTapToSurface } from './tapSurface';
-import type { GameNavWaypoint } from '../types';
-import { planGroundJumpForTap, type GroundJump } from './airTap';
+import { ferryX, isDoorOpen, type DoorSpec, type Ferry, type PlatformerLevel, type Rect } from './levelSchema';
+import { isTapNearSurface, projectTapToSurface } from './tapSurface';
+import type { GameNavWaypoint, LandingWalkPlanner } from '../types';
+import { planGroundJumpForTap, planWalkOnTouchdown, type GroundJump } from './airTap';
 import { JUMP_SPEED, RIDER_GRAVITY, RUN_SPEED } from './riderKinematics';
 
 export type NavEdgeAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
@@ -121,8 +121,7 @@ export function findTapNavPath(
   options: TapNavOptions = {},
 ): GameNavWaypoint[] | undefined {
   // A tap on water aims for the water itself, even if a ledge is the nearest graph node.
-  const tappedHazard = level.hazards.some(h => Math.abs(to.x - h.x) <= h.width / 2 && Math.abs(to.y - h.y) <= h.height / 2);
-  if (tappedHazard) return [{ ...to, action: 'drop' }];
+  if (tapsHazard(level, to)) return [{ ...to, action: 'drop' }];
 
   const graph = getTapGraph(level);
   const movingRoute = findMovingPlatformPath(graph, from, to, switches, tick, options.broken);
@@ -133,6 +132,24 @@ export function findTapNavPath(
     if (jump) return jump.length ? jump : undefined;
   }
   return findTapSurfacePath(graph, from, to, surface, switches, tick, options);
+}
+
+function tapsHazard(level: PlatformerLevel, to: Vec2): boolean {
+  return level.hazards.some(h => Math.abs(to.x - h.x) <= h.width / 2 && Math.abs(to.y - h.y) <= h.height / 2);
+}
+
+export function prepareLandingWalk(
+  level: PlatformerLevel, landing: Vec2, tap: Vec2, switches: Readonly<Record<string, number>>,
+  tick: number, tickRate: number, broken?: Readonly<Record<string, number>>,
+): LandingWalkPlanner | undefined {
+  const graph = getTapGraph(level);
+  if (tapsHazard(level, tap) || level.movingPlatforms.some(deck =>
+    tapsDeck(tap, deck, ferryX(deck, tick, switches[deck.startsWhen]), standOffset(graph.profile)))) return undefined;
+  const goal = projectTapToSurface(graph, level, tap, switches, tick, broken);
+  if (!isTapNearSurface(goal, tap)) return undefined;
+  const start = projectTapToSurface(graph, level, landing, switches, tick, broken);
+  if (start?.span !== goal.span || Math.abs(start.standY - landing.y) >= 0.1) return undefined;
+  return (from, snapshot) => planWalkOnTouchdown(graph, level, goal, from, snapshot, tickRate);
 }
 
 function getTapGraph(level: PlatformerLevel): PlatformerNavGraph {
@@ -614,6 +631,12 @@ function walkSegmentClear(
   return edgeBlockersClear(doorIds, breakableIds, graph, switches, tick, broken);
 }
 
+function tapsDeck(to: Vec2, platform: Ferry, fx: number, standOff: number): boolean {
+  const deckY = platform.y - platform.height / 2 - standOff;
+  const deckBottom = platform.y + platform.height / 2;
+  return Math.abs(to.x - fx) <= platform.width / 2 + 0.5 && to.y >= deckY - 1.6 && to.y <= deckBottom + 0.7;
+}
+
 function findMovingPlatformPath(
   graph: PlatformerNavGraph,
   from: Vec2,
@@ -634,10 +657,7 @@ function findMovingPlatformPath(
     const halfW = platform.width / 2;
     const deckTop = platform.y - platform.height / 2;
     const deckY = deckTop - standOff;
-    const deckBottom = platform.y + platform.height / 2;
-    // Match taps anywhere on the hull, deck, or comfortably above the moving deck (below open-air jump threshold).
-    if (to.x < fx - halfW - 0.5 || to.x > fx + halfW + 0.5) continue;
-    if (to.y < deckY - 1.6 || to.y > deckBottom + 0.7) continue;
+    if (!tapsDeck(to, platform, fx, standOff)) continue;
     tappedDeck = true;
 
     const inset = Math.min(0.4, halfW * 0.35);

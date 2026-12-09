@@ -68,7 +68,7 @@ Operators: `->` synchronous step, `=>` async emission or message, `::` state wri
 @FLOW [ReplayRecord]: published snapshot -> ReplayRecorder (own encoder) :: retained clip -> serializeReplay() => .beat file
 @FLOW [ReplayPlay]: parseReplay() [full-file validation] -> ReplayPlayer seek [nearest checkpoint] -> interpolateSnapshots() -> CanvasRenderer. No engine and no network session start.
 
-@FLOW [TapMove]: PointerWorldAdapter tap -> setTapMoveTarget() -> GameClientModule.planNavPath() [tapSurface -> navGraph A* | airTap] :: transient waypoints -> applyTapMove() => PlayerInput | no route => red cross at the tap
+@FLOW [TapMove]: PointerWorldAdapter tap -> requestTapMove() -> GameClientModule.planNavPath() [tapSurface -> navGraph A* | airTap] or prepareLandingWalk() [retap on the landing shelf] -> applyTapMove() follows the jump and resolves any pending walk at touchdown => PlayerInput | rejected route => red cross at the tap
 
 @FLOW [PwaUpdate]: new release precached => waiting worker -> player selects Apply update [mode === 'idle'] -> worker checks windows under its scope [exactly one] -> activate => initiating page reloads | other window open => refuse and restore controls
 ```

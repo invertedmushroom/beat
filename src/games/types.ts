@@ -198,6 +198,9 @@ export type LedgeJumpWaypoint = Readonly<Vec2> & {
 
 export type GameNavWaypoint = AirTapWaypoint | LedgeJumpWaypoint | (Readonly<Vec2> & { readonly action: SurfaceNavAction });
 export type GameNavAction = GameNavWaypoint['action'];
+export type WalkWaypoint = Readonly<Vec2> & { readonly action: 'walk' };
+/** Resolve the walk using the rider's actual touchdown and the snapshot at that tick. */
+export type LandingWalkPlanner = (from: Pick<PlayerSnapshot, 'x' | 'y' | 'playerId'>, snapshot: EngineSnapshot) => WalkWaypoint | undefined;
 
 export type GameSpeechTone = 'player' | 'quick' | 'npc' | 'boss' | 'system';
 
@@ -227,6 +230,7 @@ export interface GameClientModule extends GameFrameSampling {
   readonly skillSlots?: ReadonlyArray<GameSkillSlot | undefined>;
   readonly feedback?: Readonly<Record<string, FeedbackCue>>;
   planNavPath?(from: Vec2 & { playerId?: string }, to: Vec2, snapshot: EngineSnapshot): readonly GameNavWaypoint[] | undefined;
+  prepareLandingWalk?(landing: LedgeJumpWaypoint, tap: Vec2, snapshot: EngineSnapshot): LandingWalkPlanner | undefined;
   /** Optional game-specific world anchor above a speaker (boss, NPC, ferry-aligned rider, trigger). */
   resolveActorAnchor?(actorId: string, snapshot: EngineSnapshot, options: GameRenderOptions): Vec2 | undefined;
   /** Optional active in-world speech bubbles for the current snapshot/frame (replays scrub cleanly). */
