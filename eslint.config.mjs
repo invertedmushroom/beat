@@ -7,7 +7,6 @@ export default tseslint.config(
     ignores: [
       '.agents/**',
       'dist/**',
-      'graphify-out/**',
       'node_modules/**',
       'public/**',
       'spacetimedb/dist/**',
@@ -17,6 +16,10 @@ export default tseslint.config(
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    files: ['scripts/**/*.mjs'],
+    languageOptions: { globals: globals.node },
+  },
   {
     files: ['**/*.{ts,tsx,mts,cts}'],
     languageOptions: {

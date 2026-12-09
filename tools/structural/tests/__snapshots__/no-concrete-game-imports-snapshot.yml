@@ -1,5 +1,27 @@
 id: no-concrete-game-imports
 snapshots:
+  const game = await import('../games/platformer');:
+    labels:
+    - source: ../games/platformer
+      style: primary
+      start: 27
+      end: 46
+    - source: import
+      style: secondary
+      start: 19
+      end: 25
+    - source: import('../games/platformer')
+      style: secondary
+      start: 19
+      end: 48
+    - source: ('../games/platformer')
+      style: secondary
+      start: 25
+      end: 48
+    - source: "'../games/platformer'"
+      style: secondary
+      start: 26
+      end: 47
   const game = await import('../games/platformer/predictor');:
     labels:
     - source: ../games/platformer/predictor
@@ -36,6 +58,20 @@ snapshots:
       style: secondary
       start: 34
       end: 62
+  "export { arenaClassicModule } from '../games/arenaClassic';":
+    labels:
+    - source: ../games/arenaClassic
+      style: primary
+      start: 36
+      end: 57
+    - source: export { arenaClassicModule } from '../games/arenaClassic';
+      style: secondary
+      start: 0
+      end: 59
+    - source: "'../games/arenaClassic'"
+      style: secondary
+      start: 35
+      end: 58
   "import { arenaClassicDescriptor } from '../games/arenaClassic/descriptor';":
     labels:
     - source: ../games/arenaClassic/descriptor
@@ -50,6 +86,20 @@ snapshots:
       style: secondary
       start: 39
       end: 73
+  "import { platformerModule } from '../games/platformer';":
+    labels:
+    - source: ../games/platformer
+      style: primary
+      start: 34
+      end: 53
+    - source: import { platformerModule } from '../games/platformer';
+      style: secondary
+      start: 0
+      end: 55
+    - source: "'../games/platformer'"
+      style: secondary
+      start: 33
+      end: 54
   "import { replayPendingInputs } from '../games/arenaClassic/inputPrediction';":
     labels:
     - source: ../games/arenaClassic/inputPrediction

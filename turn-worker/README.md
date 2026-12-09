@@ -52,4 +52,4 @@ Use the resulting `https://beat-turn.<your-subdomain>.workers.dev` URL as
 The Wrangler configuration uses the supported `[[ratelimits]]` binding. Run
 `npx wrangler deploy --dry-run --config turn-worker/wrangler.toml` from the repository root to validate the bundle and binding without deploying.
 
-The worker validates a 60–86,400 second integer credential TTL and the provider's ICE response. Invalid configuration or an unavailable limiter returns 503. Provider timeouts, network errors, malformed responses, and unsuccessful responses return a sanitized 502. Provider details are not returned to the browser. The existing origin policy and per-IP limiting remain; Perun's JWT issuer belongs to its separate control plane and is not part of Beat's credential flow.
+The worker validates a 60–86,400 second integer credential TTL and the provider's ICE response. Invalid configuration or an unavailable limiter returns 503. Provider timeouts, network errors, malformed responses, and unsuccessful responses return a sanitized 502. Provider details are not returned to the browser. The existing origin policy and per-IP limiting remain.

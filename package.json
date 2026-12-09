@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "lint": "eslint .",
     "lint:structural": "ast-grep scan --config sgconfig.yml",
+    "lint:docs": "node scripts/check-markdown-links.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "preview:https": "npm run build && vite preview --host 0.0.0.0 --mode device-https",
     "pwa:icons": "node tools/pwa-icons.mjs",

@@ -4,7 +4,7 @@ Arena Classic uses a fixed physics tick to resolve combat, objectives, status ef
 
 ## Worker entry points
 
-The worker entry point registers the built-in games. `EngineClient` sends commands from the main thread. The shared worker loop advances Rapier and calls the active simulation. [Worker loop](../src/engine/gameWorker.ts) · [Arena simulation](../src/games/arenaClassic/simulation.ts)
+The worker entry point registers the built-in games. `EngineClient` sends commands from the main thread. The shared worker loop advances Rapier and calls the active simulation. [Worker loop](../../src/engine/gameWorker.ts) · [Arena simulation](../../src/games/arenaClassic/simulation.ts)
 
 ### Initialization
 
@@ -92,7 +92,7 @@ Statuses are runtime objects with:
 
 - `applyRuntimeStatus()` enforces stacking rules from `stacking`, `maxStacks`, and duration.
 - statuses are only applied to alive players.
-- `processStatusPeriodicEffects()` fires periodic actions on interval.
+- `tickStatusPeriodics()` fires periodic actions on interval.
 - expired statuses are filtered out at tick time.
 
 ### Derived multipliers
@@ -105,6 +105,15 @@ Statuses are runtime objects with:
 
 Resources are live runtime values.
 
+- `initialResources()` creates a resource map from `ruleset.mechanics.resources`.
+- `regenerateResources()` applies `regenPerTick` each tick.
+- `modifyResource()` safely increments or decrements resource values, clamps to `[0,max]`, and emits UI feedback.
+
+### Default resource behavior
+
+- `shield` is a recoverable resource with positive regen.
+- `heat` is a charging resource with negative regen (decay).
+
 ## Objectives and match state
 
 Objective-driven rooms use `ruleset.match` and `ruleset.objectives`.
@@ -116,16 +125,7 @@ The worker creates objective bodies from objective definitions, tracks active ob
 - `deathmatch` and `kingZone` emit `onScore` when their scoring logic awards or subtracts points.
 - `relicPush` scoring honors `objective.scoreCooldownTicks` and `resetOnScore`.
 
-This feature is currently implemented for `relicPush`, `deathmatch`, and `kingZone` objectives.
-
-- `initialResources()` creates a resource map from `ruleset.mechanics.resources`.
-- `regenerateResources()` applies `regenPerTick` each tick.
-- `modifyResource()` safely increments or decrements resource values, clamps to `[0,max]`, and emits UI feedback.
-
-### Default resource behavior
-
-- `shield` is a recoverable resource with positive regen.
-- `heat` is a charging resource with negative regen (decay).
+The implemented objective kinds are `relicPush`, `deathmatch`, and `kingZone`.
 
 ## Damage and healing
 
@@ -145,10 +145,12 @@ This feature is currently implemented for `relicPush`, `deathmatch`, and `kingZo
 
 Player movement is updated per tick from input:
 
-- `updateMovementAndFacing()` chooses twin-stick or tank steering.
-- `updateTwinStickMovement()` converts move axes into velocity and facing.
-- `updateOrthogonalMovement()` keeps only the dominant move axis before applying velocity.
-- `updateTankMovement()` rotates facing and applies throttle-based velocity.
+- `updateMovementAndFacing()` applies the result of `nextPlayerMovement()` in `src/engine/playerMovement.ts` to the Rapier body.
+- `nextPlayerMovement()` computes desired velocity and facing for every movement mode. The worker and client input replay share it.
+- `twinStick` converts the move axes into velocity and facing.
+- `orthogonal` keeps only the dominant move axis before applying velocity.
+- `tank` rotates facing from the horizontal axis and applies throttle along facing, with `reverseMultiplier` in reverse.
+- `platform` delegates to `nextPlatformVelocity()` in `src/engine/platformMovement.ts`.
 - Facing and aim are separated when `player.aim.mode` is `free`.
 
 ## Snapshot output

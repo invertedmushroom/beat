@@ -105,7 +105,7 @@ tunnel is another option.
 Installation and storage belong to the exact origin, including address and port.
 Changing the laptop IP requires a certificate covering the new address and creates
 a different browser origin. For cross-phone rooms, configure SpacetimeDB discovery
-as described in the [README](../README.md#rooms-across-devices); the default browser-local
+as described in the [README](../../README.md#rooms-across-devices); the default browser-local
 directory cannot connect different phones. A stable public HTTPS deployment avoids
 changing origins when the laptop IP changes.
 

@@ -9,9 +9,11 @@ files:
   - src/engine/**/*.ts
 ignores:
   - "**/*.test.ts"
+  # The worker entry point registers the built-in simulations.
+  - src/engine/worker.ts
 rule:
   kind: string_fragment
-  regex: '(^|/)games/[^/]+/'
+  regex: '(^|/)games/[^/]+'
   inside:
     kind: string
     any:
@@ -23,9 +25,12 @@ rule:
             kind: call_expression
             has: { kind: import }
   not:
-    # The worker and codec recognize the original unversioned Arena format.
-    inside:
-      stopBy: end
-      kind: import_statement
-      regex: >-
-        ^import \{ ARENA_CLASSIC_GAME_ID(, ARENA_CLASSIC_VERSION)? \} from '../games/arenaClassic/descriptor';$
+    any:
+      # Shared modules at the src/games root. Add a new shared module here.
+      - regex: '(^|/)games/(types|registry|presentationEvents)$'
+      # The worker and codec recognize the original unversioned Arena format.
+      - inside:
+          stopBy: end
+          kind: import_statement
+          regex: >-
+            ^import \{ ARENA_CLASSIC_GAME_ID(, ARENA_CLASSIC_VERSION)? \} from '../games/arenaClassic/descriptor';$

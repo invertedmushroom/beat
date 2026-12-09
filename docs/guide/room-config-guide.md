@@ -102,7 +102,8 @@ When you press `Host`, the app builds a `RoomInfo` record. Only some of its fiel
 | `playerCount` | Runtime | No | Starts at `1` for the host and changes as peers join/leave. |
 | `maxPlayers` | Game descriptor or config | Arena only | Arena Classic takes capacity from its rules. Floodgate Ferry allows two riders. |
 | `transport` | Fixed by code | No | Always `webrtc`. |
-| `status` | Runtime | Not directly | Uses `open`, `full`, or `closed`. |
+| `status` | Runtime | Not directly | Uses `open`, `full`, `migrating`, or `closed`. |
+| `epoch`, `fencingToken`, `freezeTick`, `migratingSince`, `departedHostPeerId` | Directory | No | Host-migration state. See the [networking guide](networking.md#split-brain-safe-host-migration). |
 | `createdAt` | Runtime | No | Host timestamp. |
 | `lastHeartbeat` | Runtime | No | Used by the directory to prune stale rooms. |
 

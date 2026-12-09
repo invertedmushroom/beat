@@ -2,7 +2,7 @@
 
 Open `tiled/beat.tiled-project` in Tiled to load Beat’s object classes and properties. Open the stage’s `.tmj` file from the `levels` folder, edit it, and save.
 
-To play your edit, refresh the local dev game, choose **Floodgate Ferry**, select the **Starting level**, and start a fresh match. All seven stages load their saved map directly. Append `?navdebug` or `?navdebug=climber` to the game URL to inspect navigation.
+To play your edit, refresh the local dev game, choose **Floodgate Ferry**, select the **Starting level**, and start a fresh match. Every stage loads its saved map directly. Append `?navdebug` or `?navdebug=climber` to the game URL to inspect navigation.
 
 ## Map coordinates and objects
 
@@ -10,6 +10,7 @@ To play your edit, refresh the local dev game, choose **Floodgate Ferry**, selec
 - Use rectangle objects for collision geometry. Rotate a rectangle in Tiled to create a sloped ramp.
 - Use Tiled’s object reference picker on `Door.opensWhen`, `Ferry.startsWhen`, `Crate.respawnWhen`, or `Exit.requires` to link a switch or boss.
 - Set `Crate.kind` to `barrel` for exploding powder barrels, and use `Breakable` blocks for cracked walls shattered by blasts or boss slams.
+- Place `Encounter` rectangles for non-blocking in-world speech bubbles: set `encounterId` to a script in `src/games/platformer/encounters.ts`, or set `speakerName` and `text` inline (with optional `speakerId` and `requires` object references).
 
 ## Adding a stage
 

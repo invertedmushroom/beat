@@ -12,22 +12,14 @@ Beat uses a peer-hosted WebRTC architecture:
 
 ### Directory interfaces
 
-`src/rooms/directory.ts` defines the shared directory API:
+[`src/rooms/directory.ts`](../../src/rooms/directory.ts) defines the shared `RoomDirectory` API. Read the method list there.
 
-- `advertiseRoom(room)`
-- `closeRoom(roomId)`
-- `listRooms()`
-- `subscribeRooms(listener)`
-- `requestJoinRoom?(roomId, peerId, displayName)`
-- `sendChat?(roomId, peerId, displayName, text)`
-- `subscribeChat?(roomId, listener)`
-- `sendSignal(signal)`
-- `subscribeSignals(peerId, listener)`
-- `destroy()`
+- Every backend implements room advertisement, listing, subscription, signaling, and `destroy()`.
+- Optional methods cover the join ledger (`requestJoinRoom`, `leaveRoom`), heartbeats, chat, peer telemetry, and host migration (`subscribeRoomPeers`, `reportPeerTelemetry`, `initiateHostMigration`, `claimHostAuthority`).
 
 Three runtime backends currently exist:
 
-- `src/rooms/localDirectory.ts`: browser-local discovery and signaling with `localStorage` and `BroadcastChannel`.
+- `src/rooms/localDirectory.ts`: browser-local discovery, signaling, and room chat with `localStorage` and `BroadcastChannel`.
 - `src/rooms/spacetimeDirectory.ts`: STDB-backed room directory and signaling.
 - `src/rooms/httpDirectory.ts`: HTTP/SSE-backed directory and signaling for a remote edge service.
 
@@ -56,8 +48,8 @@ The host:
    - a snapshot channel for host-to-client gameplay state (unordered, no retransmit)
    - a separate reliable, ordered keyframe channel
    - labels are `beat-control`, `beat-input`, `beat-snapshot`, `beat-keyframe`
-6. on `hello`, assigns a player ID and adds the remote player to the engine.
-   - if room capacity has been reached, the host sends `notice: room is full` and immediately closes that peer session.
+6. on `hello`, validates `displayName` against the name policy, locks the accepted name for the peer, assigns a player ID, and adds the remote player to the engine.
+   - if the display name is disallowed or room capacity has been reached, the host sends `notice`, sends `host-closed`, and immediately closes that peer session. See the [hosted room protocol](../contracts/hosted-room-protocol.md#3-failure--recovery-semantics).
 7. on `input`, forwards the player input to `engine.submitInput()`.
 8. sends reliable keyframes and broadcasts binary deltas against each client's last acknowledged tick.
 
@@ -88,14 +80,7 @@ The client:
 ### STDB directory implementation
 
 `src/rooms/spacetimeDirectory.ts` uses generated bindings from `src/module_bindings`.
-It connects to a SpacetimeDB instance and performs:
-
-- room advertisement via `createHostedRoom` and `heartbeatHostedRoom`
-- room closure via `closeHostedRoom`
-- join requests via `requestJoinHostedRoom`
-- accepted-join state via `acceptJoinHostedRoom`
-- signal persistence via `sendHostedRoomSignal`
-- live updates via subscriptions on `hostedRoom` and `hostedRoomSignal`
+It connects to a SpacetimeDB instance to advertise, heartbeat, and close rooms, manage join requests and room chat, drive host-migration handoffs, and relay signals over live subscriptions (`hostedRoom`, `hostedRoomPeer`, `hostedRoomSignal`, and `hostedRoomChat`). See the [control plane contract](../contracts/stdb-control-plane.md) for the full table and reducer guarantees.
 
 Practical behavior note:
 
@@ -104,33 +89,20 @@ Practical behavior note:
 
 ### Hosted room schema
 
-The STDB schema defines:
-
-- `hosted_room` for room listing metadata
-- `hosted_room_peer` for join requests and accepted peers
-- `hosted_room_signal` for offer/answer/ICE transport
-- `hosted_room_chat` (public event table with row-level security) for room-scoped free-text chat, paired with a private `chat_rate_limit` table
+[`spacetimedb/src/index.ts`](../../spacetimedb/src/index.ts) defines the tables. The [control plane contract](../contracts/stdb-control-plane.md) describes what each table holds, who can read it, and the reducer guarantees.
 
 ### Signal flow
 
-Signals are exchanged as `RoomSignal` objects with:
+Signals travel as `RoomSignal` records (`offer`, `answer`, `ice`, with optional host `fencingToken` on answers). [`src/rooms/directory.ts`](../../src/rooms/directory.ts) owns the `RoomSignal` type.
 
-- `signalId`
-- `roomId`
-- `fromPeerId`
-- `toPeerId`
-- `kind` (`offer`, `answer`, `ice`)
-- `payload`
-- `createdAt`
-
-The host and client each subscribe to signals addressed to their peer ID.
+The host and client each subscribe to signals addressed to their peer ID. In SpacetimeDB, `sendHostedRoomSignal` resolves `to_identity` from the room or peer row and a row-level security visibility filter restricts `hosted_room_signal` reads to that recipient. See the [control plane contract](../contracts/stdb-control-plane.md#2-behavioral-invariants).
 
 ### Room lifecycle
 
 The host periodically re-advertises the room to keep it alive.
 When player count reaches capacity, room status is advertised as `full` and new joins are rejected.
 If the host closes the room, the directory removes it and notifies subscribers.
-The private STDB `hosted_room_sweep` schedule runs every five seconds without a connected browser. It removes rooms after eight seconds without a heartbeat, cascades their peers and signals, removes orphan peers, expires pending joins after 60 seconds, and expires signals after 120 seconds. Accepted peers remain while their host's lease is live because the host owns their admission and player count.
+The private STDB `hosted_room_sweep` schedule runs every five seconds without a connected browser. After eight seconds without a heartbeat, it transitions a room with an active accepted peer to `migrating` (see below), or removes the room and cascades its peers and signals when no active peer exists. It also removes unclaimed migrating rooms after the 12-second grace window, removes orphan peers, expires pending joins after 60 seconds, and expires signals after 120 seconds. Accepted peers remain while their host's lease is live because the host owns their admission and player count.
 
 The schedule is seeded idempotently on init, connection, and room advertisement so existing databases acquire it after a module update. The public `pruneHostedRooms` reducer remains available for refreshes. Expired rooms reject joins and signaling before the next sweep. Advertisements use the owner-checked `createHostedRoom` upsert so a host can restore a swept lease after suspension. Session shutdown suppresses further advertisements.
 
@@ -142,33 +114,18 @@ The schedule is seeded idempotently on init, connection, and room advertisement 
 - **Voluntary mobile handoff:** `HostMigrationCoordinator` (`src/net/hostMigration.ts`) hooks `visibilitychange` (`hidden`) and `pagehide` to invoke `initiateHostMigration(roomId, finalTick)` before mobile tab suspension.
 - **Leaving from Menu.** Opening the host's match menu keeps the simulation running. **Leave and pass hosting** appears when the SpacetimeDB directory reports an eligible successor. The directory records the departing peer when migration begins. On claim, it releases that seat. The successor removes the departed actor, their owned physics bodies, and any joints they owned or that were attached to them or those bodies. The successor's replay keeps recording across the handoff. A suspended host retains their actor, physics state, and reconnect reservation. **End match for everyone** requires confirmation and is also available on local and HTTP directories.
 - **Deterministic peer election and atomic claim.** Candidates must be accepted peers whose most recent telemetry reports an active worker and is at most 12 seconds old. Surviving peers rank eligible candidates by `highestAckedTick` DESC → desktop over mobile → `batteryLevelPct` DESC → `meanRttMs` ASC → `joinedAt` ASC → `peerId`. Rank zero calls `claimHostAuthority(roomId, peerId, expectedEpoch)` immediately. Lower-ranked peers wait `rank * 1,500 ms`. SpacetimeDB enforces `room.epoch === expectedEpoch` transactionally so exactly one successor wins and `epoch`/`fencingToken` advance again.
-- **Host-mutation fencing:** All host-only SpacetimeDB mutations (`createHostedRoom` updates, `heartbeatHostedRoom`, `acceptJoinHostedRoom`, `initiateHostMigration`, and `closeHostedRoom`) require the host session's `fencingToken` alongside `hostIdentity`, preventing a former host tab sharing the same browser identity from closing or mutating its successor's room.
+- **Host-mutation fencing:** Host-only SpacetimeDB mutations require the room's current `fencingToken` alongside `hostIdentity`, preventing a former host tab sharing the same browser identity from closing or mutating its successor's room. See [host-mutation fencing](../contracts/stdb-control-plane.md#2-behavioral-invariants) for the full reducer list.
 - **Wire fencing.** Every live v4 packet has a 32-byte header. Byte 3 contains the flag `1`, and bytes 24–31 carry the big-endian u64 token. Directory counters travel through JSON as safe integers or, above `2^53 − 1`, decimal strings. The coordinator compares them as bigints. Saved replays use a separate 24-byte packet header.
 - **Host promotion.** Each human actor carries its owning peer ID in the authoritative snapshot. The same tick carries active melee swings, projectile direction and progress, charge-scaled cast properties, hit history, and the recent target poses needed by in-flight lag-compensated casts. The successor restores that tick before accepting reconnects. Replays omit peer IDs and migration-only combat state.
 
 ## Local directory fallback
 
 `src/rooms/localDirectory.ts` is a browser-only implementation for quick same-origin testing.
-It stores rooms and signals in `localStorage`, broadcasts changes over `BroadcastChannel`, and prunes stale entries every second.
+It stores rooms and signals in `localStorage`, broadcasts rooms, signals, and moderated rate-limited room chat over `BroadcastChannel`, and prunes stale entries every second.
 
 ## Message formats
 
-`src/net/messages.ts` defines the JSON wire format.
-
-Client-to-host:
-
-- `{ type: 'hello', displayName, snapshotWireVersion: 4 }`
-- `{ type: 'input'; input, redundantInputs?: PlayerInput[] }`
-- `{ type: 'ping'; sentAtMs }`
-- `{ type: 'snapshot-ack'; tick }` (completed binary snapshot, or `-1` to request a keyframe)
-
-Host-to-client:
-
-- `{ type: 'welcome', playerId, room, setup: { gameId, version, config }, snapshotWireVersion: 4 }`. For Arena Classic, `config` contains the ruleset. The receiver can also read older welcomes that carry a top-level ruleset.
-- `{ type: 'notice'; message }`
-- `{ type: 'host-closed' }`
-- `{ type: 'timing'; timing }`
-- `{ type: 'pong'; sentAtMs, receivedAtMs, serverSentAtMs?, timing? }`
+[`src/net/messages.ts`](../../src/net/messages.ts) defines the JSON control messages. The [hosted room protocol](../contracts/hosted-room-protocol.md) owns the handshake, admission, and failure rules.
 
 Practical note:
 
@@ -226,7 +183,7 @@ The shared snapshot smoother buffers authoritative snapshots and calls the game�
 optional client predictor. Floodgate Ferry replays up to six unacknowledged inputs
 through its rider simulation and interpolates remote riders from snapshots.
 Arena Classic also predicts remote collisions and relic motion, and records the
-local prediction history used for replay ghosts. [Floodgate predictor](../src/games/platformer/predictor.ts) · [Arena predictor](../src/games/arenaClassic/predictor.ts)
+local prediction history used for replay ghosts. [Floodgate predictor](../../src/games/platformer/predictor.ts) · [Arena predictor](../../src/games/arenaClassic/predictor.ts)
 
 The host attempts a snapshot for every worker tick. Per-peer tick guards coalesce
 duplicate or older ticks, and channel backpressure skips congested sends. There is

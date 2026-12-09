@@ -2,8 +2,12 @@ id: no-concrete-game-imports
 valid:
   - import type { ClientPredictor } from '../games/types';
   - import { getGameDescriptor } from '../games/registry';
+  - import { RecentPresentationEvents } from '../games/presentationEvents';
   - import { ARENA_CLASSIC_GAME_ID } from '../games/arenaClassic/descriptor';
 invalid:
+  - import { platformerModule } from '../games/platformer';
+  - export { arenaClassicModule } from '../games/arenaClassic';
+  - const game = await import('../games/platformer');
   - import { replayPendingInputs } from '../games/arenaClassic/inputPrediction';
   - import { arenaClassicDescriptor } from '../games/arenaClassic/descriptor';
   - export { alignRemoteRiderX } from '../games/platformer/render';

@@ -114,7 +114,7 @@ function readEnum<T extends string>(value: unknown, values: readonly T[], fallba
 }
 
 // ---------------------------------------------------------------------------
-// v2 schema: profile-driven local ergonomics. See docs/control-ergonomics-plan.md
+// v2 schema: profile-driven local ergonomics. See docs/guide/controls.md
 //
 // v2 is stored under a separate key so that downgrading the app still works:
 // v1 readers ignore v2 data, and `loadUiPreferencesV2` will fall back to v1

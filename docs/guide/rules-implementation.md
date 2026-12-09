@@ -111,24 +111,10 @@ Each `objective.scoreZones[]` entry includes:
 
 ### Local control profiles
 
-The Controls picker shows the active profile. A manual selection takes effect
-immediately and is saved for that device's input capabilities across games.
-All profiles are available to try.
-
-On first use, if the device default does not fit the game's movement and aim
-modes, the registry checks these fallbacks in order.
-
-| Movement or aim | Fallback |
-| --- | --- |
-| Platform movement | Platform touch |
-| Tank movement or facing aim | Tank touch |
-| Orthogonal movement | Orthogonal stick |
-
-In Floodgate Ferry, the touch-only default is Platform touch. One stick moves
-the rider and jumps when pushed up. Tapping the opposite pad also jumps.
-Manually choosing Tank touch splits the axes across pads. The throttle pad
-supplies vertical input for jumping, and the steering pad moves the rider sideways.
-[Profile compatibility and fallbacks](../src/input/profileRegistry.ts)
+A control profile is a local preference. It changes which widgets appear and how
+gestures map to input. It never changes the rules. When the saved profile does not
+fit the game's movement and aim modes, Beat substitutes a compatible profile.
+The [controls guide](controls.md#choosing-a-profile) lists the profiles and the substitution order.
 
 ### Obstacles
 
@@ -317,7 +303,7 @@ Each `npcs.archetypes[]` entry supports:
 
 ### Healing
 
-- `heal` ability effects and trigger actions are applied in `src/engine/worker.ts`.
+- `heal` ability effects and trigger actions are applied in `src/games/arenaClassic/simulation.ts`.
 - `healPlayer()` clamps HP to `maxHp` and only applies when the target is alive.
 
 ### Teams
