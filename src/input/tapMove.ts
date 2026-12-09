@@ -322,7 +322,9 @@ function followPlannedPlatformWaypoints(
     const isFinal = state.waypointIndex === state.waypoints.length - 1;
     const tolX = isFinal ? 0.45 : 0.65;
     const isUpwardJump = wp.action === 'jump' || wp.action === 'doubleJump';
-    const belowTolY = isUpwardJump ? (grounded ? 0.35 : 0.08) : (wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05);
+    // Never mark an upward jump/doubleJump waypoint reached while airborne underneath the ledge
+    // (e.g., peaking 0.08 m below a shelf before firing the second jump).
+    const belowTolY = isUpwardJump ? (grounded ? 0.35 : -0.02) : (wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05);
     const aboveTolY = wp.action === 'oneWayDrop' || wp.action === 'drop' ? 0.85 : 1.05;
     const dyFromWp = player.y - wp.y;
     if (Math.abs(wp.x - player.x) <= tolX && dyFromWp <= belowTolY && -dyFromWp <= aboveTolY) {
@@ -420,7 +422,7 @@ function followPlannedPlatformWaypoints(
     state.jumpedSinceGround = true;
     return queueJumpPulse(input, moveX);
   }
-  if (descending && dy < -0.55 && state.ticksSinceJump >= 9) {
+  if (descending && dy < -0.15 && state.ticksSinceJump >= 9) {
     state.ticksSinceJump = 0;
     state.jumpedSinceGround = true;
     return queueJumpPulse(input, moveX);

@@ -570,12 +570,25 @@ export class NpcActor {
       nextVy = Math.max(nextVy, 2.5);
     }
 
-    // Allow jumping UP cleanly through thin one-way ledges without solid-box snagging.
+    // Allow jumping UP cleanly through thin one-way ledges without Rapier solid-box bounceback,
+    // conserving upward kinetic energy so the climber only clears shelves within its real jump reach.
     const nextY = pos.y + nextVy * dt;
-    const crossingOneWayUp = nextVy < -0.5 && overlapsOneWay(level, pos.x, nextY, this.spec.width, this.spec.height)
-      && !overlapsAny(pos.x, nextY, this.spec.width, this.spec.height, level.solids);
-    if (crossingOneWayUp) {
-      this.body.setTranslation({ x: pos.x + vx * dt, y: nextY }, true);
+    if (nextVy < -0.5) {
+      const halfH = this.spec.height / 2;
+      const shelf = level.oneWay.find(
+        ledge => Math.abs(pos.x - ledge.x) < (this.spec.width + ledge.width) / 2
+          && pos.y > ledge.y - ledge.height / 2 - halfH
+          && nextY - halfH <= ledge.y + ledge.height / 2 + 0.04,
+      );
+      if (shelf) {
+        const clearY = shelf.y - shelf.height / 2 - halfH - 0.02;
+        const neededRise = Math.max(0, pos.y - clearY);
+        const airRise = (nextVy * nextVy) / (2 * GRAVITY);
+        if (airRise >= neededRise && !overlapsAny(pos.x, clearY, this.spec.width, this.spec.height, level.solids)) {
+          this.body.setTranslation({ x: pos.x + vx * dt, y: clearY }, true);
+          nextVy = -Math.sqrt(Math.max(0, nextVy * nextVy - 2 * GRAVITY * neededRise));
+        }
+      }
     }
 
     this.body.setLinvel({ x: vx, y: nextVy }, true);
@@ -822,8 +835,4 @@ function onOneWayLedge(level: PlatformerLevel, x: number, feetY: number, halfW: 
     const top = ledge.y - ledge.height / 2;
     return Math.abs(x - ledge.x) <= ledge.width / 2 + halfW + 0.05 && Math.abs(feetY - top) <= 0.28;
   });
-}
-
-function overlapsOneWay(level: PlatformerLevel, x: number, y: number, w: number, h: number): boolean {
-  return level.oneWay.some(ledge => Math.abs(x - ledge.x) < (w + ledge.width) / 2 && Math.abs(y - ledge.y) < (h + ledge.height) / 2);
 }

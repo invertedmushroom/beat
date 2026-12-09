@@ -311,6 +311,7 @@ export function buildPlatformerNavGraph(
         && absDx <= 1.8
         && corridorClear(a, b, level, profile)
         && !interveningOneWayInFall(a, b, level.oneWay, a.surfaceId, b.surfaceId, profile)
+        && (b.bouncePad || !landsOnBouncePad(b.x, b.y, level.bouncePads, profile))
       ) {
         const doorIds = crossedRects(a, b, level.doors, profile);
         const breakableIds = crossedRects(a, b, breakables, profile);
@@ -327,14 +328,16 @@ export function buildPlatformerNavGraph(
         const edgeX = steppingOffLeft
           ? (spanA ? spanA.minX - profile.halfWidth - 0.06 : a.x)
           : (spanA ? spanA.maxX + profile.halfWidth + 0.06 : a.x);
-        const dropStart = steppingOffLeft
-          ? { x: Math.max(b.x, Math.min(a.x, edgeX)), y: a.y }
-          : { x: Math.min(b.x, Math.max(a.x, edgeX)), y: a.y };
+        // Require the drop target to clear the starting ledge lip so actors walking toward `b.x` actually fall off.
+        const clearsLip = steppingOffLeft ? b.x <= edgeX : b.x >= edgeX;
+        const dropStart = { x: edgeX, y: a.y };
         const arcPoints = sampleDropArc(dropStart, b);
         if (
-          corridorClear(a, dropStart, level, profile, a.surfaceId)
+          clearsLip
+          && corridorClear(a, dropStart, level, profile, a.surfaceId)
           && arcClearOfSolids(arcPoints, level.solids, level.hazards, profile)
           && !arcBlockedByOneWayDescent(arcPoints, a.y, level.oneWay, b.surfaceId, profile)
+          && (b.bouncePad || !landsOnBouncePad(b.x, b.y, level.bouncePads, profile))
         ) {
           const allPts = [a, dropStart, ...arcPoints, b];
           const doorIds = arcCrossedRects(allPts, level.doors, profile);
@@ -362,6 +365,8 @@ export function buildPlatformerNavGraph(
 
   // 2. Cross-surface links (Pass B): upward/level jumps and double-jumps, plus gap-clearing downward jumps only when no safe edge drop exists.
   for (const a of nodes) {
+    // Bounce pads auto-launch at padJumpSpeed; never emit ordinary jump/doubleJump edges out of them.
+    if (a.bouncePad) continue;
     const spanA = spanByNode.get(a.id);
     for (const b of nodes) {
       if (a.id === b.id || a.surfaceId === b.surfaceId) continue;
@@ -389,9 +394,17 @@ export function buildPlatformerNavGraph(
 
       // 2e. Single jump (validated by ballistic reach + ceiling-clearance arc sampling!).
       const rise = -dy;
-      if (rise <= maxSingleRise && absDx <= maxHorizontalReach(profile.jumpSpeed, dy, profile)) {
-        const peakY = Math.min(a.y, b.y) - Math.max(0.45, Math.min(1.0, (maxSingleRise - Math.max(0, rise)) * 0.45 + 0.35));
-        const arcPoints = sampleJumpArc(a, b, peakY);
+      const trueSingleRise = (profile.jumpSpeed * profile.jumpSpeed) / (2 * profile.gravity) - profile.jumpSpeed / 60;
+      if (
+        rise <= maxSingleRise
+        && absDx <= maxHorizontalReach(profile.jumpSpeed, dy, profile)
+        && (b.bouncePad || !landsOnBouncePad(b.x, b.y, level.bouncePads, profile))
+      ) {
+        const peakY = Math.min(a.y - trueSingleRise, Math.min(a.y, b.y) - 0.45);
+        const apexBias = dy > 0.35
+          ? Math.max(0.5, Math.min(0.86, (profile.runSpeed * (profile.jumpSpeed / profile.gravity)) / Math.max(0.25, absDx)))
+          : 0.5;
+        const arcPoints = sampleJumpArc(a, b, peakY, apexBias);
         if (arcClearOfSolids(arcPoints, level.solids, level.hazards, profile) && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId, profile)) {
           const doorIds = arcCrossedRects(arcPoints, level.doors, profile);
           const breakableIds = arcCrossedRects(arcPoints, breakables, profile);
@@ -401,8 +414,13 @@ export function buildPlatformerNavGraph(
       }
 
       // 2f. Double jump (higher cost so A* prefers walking/single-jumping whenever possible).
-      if (profile.airJumps > 0 && rise <= maxDoubleRise && absDx <= maxHorizontalReach(doubleVy, dy, profile)) {
-        const peakY = Math.min(a.y, b.y) - 0.48;
+      if (
+        profile.airJumps > 0
+        && rise <= maxDoubleRise
+        && absDx <= maxHorizontalReach(doubleVy, dy, profile)
+        && (b.bouncePad || !landsOnBouncePad(b.x, b.y, level.bouncePads, profile))
+      ) {
+        const peakY = Math.min(a.y - trueSingleRise, Math.min(a.y, b.y) - 0.48);
         let arcPoints = sampleJumpArc(a, b, peakY);
         let clear = arcClearOfSolids(arcPoints, level.solids, level.hazards, profile)
           && !arcBlockedByOneWayDescent(arcPoints, peakY, level.oneWay, b.surfaceId, profile);
@@ -898,9 +916,39 @@ function collectSampleXs(
 
 function hitsAnySolid(x: number, y: number, solids: readonly Rect[], profile: TraversalProfile, ignoreId?: string): boolean {
   for (const s of solids) {
-    if (s.id === ignoreId || (s.angle ?? 0) !== 0) continue;
-    if (Math.abs(x - s.x) < s.width / 2 + profile.halfWidth - 0.04
-      && Math.abs(y - s.y) < s.height / 2 + profile.halfHeight - 0.08) {
+    if (s.id === ignoreId) continue;
+    const angle = s.angle ?? 0;
+    if (angle === 0) {
+      if (Math.abs(x - s.x) < s.width / 2 + profile.halfWidth - 0.04
+        && Math.abs(y - s.y) < s.height / 2 + profile.halfHeight - 0.08) {
+        return true;
+      }
+      continue;
+    }
+    const dx = x - s.x;
+    const dy = y - s.y;
+    const cos = Math.cos(-angle);
+    const sin = Math.sin(-angle);
+    const lx = dx * cos - dy * sin;
+    const ly = dx * sin + dy * cos;
+    const absCos = Math.abs(cos);
+    const absSin = Math.abs(sin);
+    const projHalfW = profile.halfWidth * absCos + profile.halfHeight * absSin;
+    const projHalfH = profile.halfWidth * absSin + profile.halfHeight * absCos;
+    if (Math.abs(lx) < s.width / 2 + projHalfW - 0.08
+      && Math.abs(ly) < s.height / 2 + projHalfH - 0.08) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function landsOnBouncePad(x: number, y: number, pads: readonly Rect[], profile: TraversalProfile): boolean {
+  const feetY = y + profile.halfHeight;
+  for (const pad of pads) {
+    const top = pad.y - pad.height / 2;
+    if (Math.abs(x - pad.x) <= pad.width / 2 + profile.halfWidth + 0.15
+      && feetY >= top - 0.45 && feetY <= pad.y + pad.height / 2 + 0.35) {
       return true;
     }
   }
@@ -993,11 +1041,29 @@ function arcBlockedByOneWayDescent(
   endSurfaceId: string,
   profile: TraversalProfile,
 ): boolean {
+  // If the jump apex rises above an intervening one-way shelf sitting directly over the landing point,
+  // descending into the landing will always catch that shelf first.
+  const endPt = pts[pts.length - 1];
+  if (endPt) {
+    const peakFeet = peakY + profile.halfHeight;
+    const endFeet = endPt.y + profile.halfHeight;
+    for (const ledge of oneWay) {
+      if (ledge.id === endSurfaceId) continue;
+      const topY = ledge.y - ledge.height / 2;
+      if (
+        peakFeet <= topY + 0.15
+        && endFeet >= topY + 0.35
+        && Math.abs(endPt.x - ledge.x) <= ledge.width / 2 + profile.halfWidth * 0.5
+      ) {
+        return true;
+      }
+    }
+  }
   // Only downward-moving samples after the arc apex can get caught on an intervening one-way ledge.
   for (let i = 1; i < pts.length; i++) {
     const prev = pts[i - 1];
     const cur = pts[i];
-    if (cur.y <= prev.y || cur.y <= peakY + 0.15) continue;
+    if (cur.y <= prev.y) continue;
     const prevFeet = prev.y + profile.halfHeight;
     const curFeet = cur.y + profile.halfHeight;
     for (const ledge of oneWay) {
