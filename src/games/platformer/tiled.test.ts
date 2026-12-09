@@ -184,4 +184,80 @@ describe('Tiled platformer map importer', () => {
       expect(() => validatePlatformerLevel(levelById(id))).not.toThrow();
     }
   });
+
+  it('imports Encounter triggers with object-referenced requires/speakerId and inline Tiled barks', () => {
+    const map: TiledMap = {
+      type: 'map',
+      orientation: 'orthogonal',
+      width: 40,
+      height: 16,
+      tilewidth: 32,
+      tileheight: 32,
+      properties: [{ name: 'levelId', type: 'string', value: 'talk-lab' }],
+      layers: [
+        {
+          name: 'Solids',
+          type: 'objectgroup',
+          objects: [{ id: 1, name: 'floor', x: 0, y: 12 * 32, width: 40 * 32, height: 4 * 32 }],
+        },
+        {
+          name: 'Encounters',
+          type: 'objectgroup',
+          objects: [
+            {
+              id: 7,
+              name: 'intro-zone',
+              x: 6 * 32,
+              y: 9 * 32,
+              width: 96,
+              height: 96,
+              properties: [
+                { name: 'encounterId', type: 'string', value: 'powderworks-warning' },
+              ],
+            },
+            {
+              id: 8,
+              name: 'gate-bark',
+              x: 16 * 32,
+              y: 9 * 32,
+              width: 96,
+              height: 96,
+              properties: [
+                { name: 'speakerId', type: 'object', value: 4 },
+                { name: 'speakerName', type: 'string', value: 'Watchman' },
+                { name: 'text', type: 'string', value: 'Sluice is open — move!' },
+                { name: 'tone', type: 'string', value: 'npc' },
+                { name: 'durationTicks', type: 'int', value: 120 },
+                { name: 'requires', type: 'object', value: 3 },
+              ],
+            },
+          ],
+        },
+        {
+          name: 'Objects',
+          type: 'objectgroup',
+          objects: [
+            { id: 2, name: 'spawn', class: 'Spawn', x: 4 * 32, y: 11 * 32, point: true },
+            { id: 3, name: 'lever', class: 'Switch', x: 8 * 32, y: 11 * 32, width: 32, height: 32 },
+            { id: 4, name: 'watchman', class: 'Npc', x: 18 * 32, y: 11 * 32, width: 32, height: 32, properties: [{ name: 'kind', type: 'string', value: 'walker' }] },
+            { id: 5, name: 'exit', class: 'Exit', x: 34 * 32, y: 10 * 32, width: 48, height: 64 },
+          ],
+        },
+      ],
+    };
+
+    const level = importTiledLevel(map);
+    expect(level.encounters).toHaveLength(2);
+    expect(level.encounters![0]).toMatchObject({ id: 'intro-zone', encounterId: 'powderworks-warning' });
+    expect(level.encounters![1]).toMatchObject({
+      id: 'gate-bark',
+      encounterId: 'gate-bark',
+      speakerId: 'watchman',
+      speakerName: 'Watchman',
+      text: 'Sluice is open — move!',
+      tone: 'npc',
+      durationTicks: 120,
+      requires: 'lever',
+    });
+  });
 });

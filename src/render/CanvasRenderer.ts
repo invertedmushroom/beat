@@ -1,5 +1,5 @@
 import type { EngineSnapshot } from '../engine/protocol';
-import type { GameClientModule } from '../games/types';
+import type { GameClientModule, GameRenderOptions, GameSpeechBubble, GameSpeechTone } from '../games/types';
 import {
   createCameraState,
   stepFollowCamera,
@@ -10,6 +10,7 @@ import {
   type Vec2,
   type WorldBounds,
 } from './camera';
+import { drawSpeechBubbles } from './speechBubbles';
 
 export type PickedActor = {
   id: string;
@@ -45,6 +46,14 @@ export class CanvasRenderer {
   private tapTarget?: Vec2;
   private pointerNorm?: Vec2;
   private predictionGhost?: { playerId: string; x: number; y: number };
+  private chatBubbles: Array<{
+    id: string;
+    speakerId: string;
+    speakerName: string;
+    text: string;
+    tone: GameSpeechTone;
+    expiresAtMs: number;
+  }> = [];
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     const context = canvas.getContext('2d', { alpha: false });
@@ -115,6 +124,35 @@ export class CanvasRenderer {
 
   setTapTarget(target: Vec2 | undefined): void {
     this.tapTarget = target;
+  }
+
+  /**
+   * Float an in-world speech bubble above a chatting player (identified by peerId or playerId).
+   * Replaces any prior active bubble from the same speaker so rapid messages stay tidy.
+   */
+  pushChatBubble(input: {
+    id: string;
+    speakerId: string;
+    speakerName: string;
+    text: string;
+    tone?: GameSpeechTone;
+    durationMs?: number;
+  }): void {
+    const durationMs = input.durationMs ?? (input.tone === 'quick' ? 2_800 : 4_200);
+    const expiresAtMs = performance.now() + durationMs;
+    this.chatBubbles = this.chatBubbles.filter((b) => b.speakerId !== input.speakerId && b.id !== input.id);
+    this.chatBubbles.push({
+      id: input.id,
+      speakerId: input.speakerId,
+      speakerName: input.speakerName,
+      text: input.text,
+      tone: input.tone ?? 'player',
+      expiresAtMs,
+    });
+  }
+
+  clearChatBubbles(): void {
+    this.chatBubbles = [];
   }
 
   resizeNow(): void {
@@ -243,13 +281,14 @@ export class CanvasRenderer {
     this.lastDrawAtMs = nowMs;
     const camera = this.cameraForFrame(width, height, dtSeconds);
 
-    this.gameModule.render(this.ctx, camera, this.snapshot, {
+    const renderOptions: GameRenderOptions = {
       localPlayerId: this.localPlayerId,
       aimGhost: this.aimGhost,
       predictionGhost: this.predictionGhost,
       renderTick: this.renderTickProvider?.(),
       visualTick: this.visualTickProvider?.(),
-    });
+    };
+    this.gameModule.render(this.ctx, camera, this.snapshot, renderOptions);
     if (this.tapTarget) {
       const p = worldToViewport(camera, this.tapTarget.x, this.tapTarget.y);
       const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.012);
@@ -265,6 +304,10 @@ export class CanvasRenderer {
       this.ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
       this.ctx.fill();
       this.ctx.restore();
+    }
+
+    if (this.snapshot) {
+      this.drawActiveSpeechBubbles(camera, this.snapshot, renderOptions, nowMs);
     }
 
     this.ctx.font = '12px ui-monospace, monospace';
@@ -336,6 +379,46 @@ export class CanvasRenderer {
 
   private cameraTarget(): Vec2 | undefined {
     return this.snapshot?.players.find((player) => player.playerId === this.localPlayerId && player.alive);
+  }
+
+  private drawActiveSpeechBubbles(
+    camera: CameraState,
+    snapshot: EngineSnapshot,
+    renderOptions: GameRenderOptions,
+    nowMs: number,
+  ): void {
+    const active: GameSpeechBubble[] = [];
+    const scripted = this.gameModule?.speechBubblesForSnapshot?.(snapshot, renderOptions);
+    if (scripted?.length) {
+      for (const bubble of scripted) active.push(bubble);
+    }
+    if (this.chatBubbles.length) {
+      this.chatBubbles = this.chatBubbles.filter((b) => b.expiresAtMs > nowMs);
+      for (const b of this.chatBubbles) {
+        const remaining = b.expiresAtMs - nowMs;
+        const alpha = remaining < 450 ? Math.max(0, remaining / 450) : 1;
+        active.push({
+          id: b.id,
+          speakerId: b.speakerId,
+          speakerName: b.speakerName,
+          text: b.text,
+          tone: b.tone,
+          alpha,
+        });
+      }
+    }
+    if (!active.length) return;
+    drawSpeechBubbles(this.ctx, camera, active, (bubble) => {
+      if (bubble.speakerId) {
+        const custom = this.gameModule?.resolveActorAnchor?.(bubble.speakerId, snapshot, renderOptions);
+        if (custom) return custom;
+        const player = snapshot.players.find(
+          (p) => p.playerId === bubble.speakerId || p.peerId === bubble.speakerId,
+        );
+        if (player) return { x: player.x, y: player.y - 0.95 };
+      }
+      return bubble.worldPos;
+    });
   }
 
   private drawCentered(text: string): void {

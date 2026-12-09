@@ -2,6 +2,7 @@ import { RecentPresentationEvents } from '../presentationEvents';
 import type { EngineSnapshot } from '../../engine/protocol';
 import type { GameInitContext, GameModule, GameSimulation } from '../types';
 import { platformer, singleCrossing, type PlatformerConfig } from './descriptor';
+import { stepEncounterEffects } from './encounters';
 import { areExitSwitchesActive, type PlatformerLevel } from './levelSchema';
 import { levelById, successor } from './levels';
 import { PlatformerWorld } from './physics';
@@ -26,6 +27,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
   const events = new RecentPresentationEvents(restored?.events);
   let switches = { ...state.switches };
   let pickups: Record<string, number> = { ...(state.pickups ?? {}) };
+  let encounters: Record<string, number> = { ...(state.encounters ?? {}) };
   let scene = new PlatformerWorld(ctx, levelById(state.levelId), tick, switches, state.presses, state.crates, state.npcs, state.bolts, state.boss, state.broken);
   if (restored) restorePlayers(scene, restored, state);
 
@@ -34,6 +36,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     scene.dispose();
     switches = {};
     pickups = {};
+    encounters = {};
     events.clear();
     scene = new PlatformerWorld(ctx, next, tick, switches);
     for (const { player, motor } of party) {
@@ -46,9 +49,18 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
     }
   }
 
+  function startEncounter(encounterId: string) {
+    if (encounters[encounterId] !== undefined) return;
+    encounters[encounterId] = tick;
+  }
+
   function activePickupsState(): { pickups?: Record<string, number> } {
     const entries = Object.entries(pickups).filter(([, readyAt]) => readyAt > tick);
     return entries.length ? { pickups: Object.fromEntries(entries) } : {};
+  }
+
+  function encountersState(): { encounters?: Record<string, number> } {
+    return Object.keys(encounters).length ? { encounters: { ...encounters } } : {};
   }
 
   return {
@@ -64,10 +76,28 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
         scene.respawn(rider, tick);
         events.emit(tick, 'hazard', p.x, p.y, rider.player.playerId);
       }
-      if (scene.boss && scene.boss.hp <= 0 && switches[scene.boss.spec.id] === undefined) {
-        switches[scene.boss.spec.id] = tick;
+      if (scene.boss) {
+        if (scene.boss.state === 'intro') startEncounter('gatekeeper-intro');
+        if (scene.boss.isActive() && scene.boss.phase >= 2) startEncounter('gatekeeper-phase2');
+        if (scene.boss.isActive() && scene.boss.phase >= 3) startEncounter('gatekeeper-phase3');
+        if (scene.boss.hp <= 0) {
+          startEncounter('gatekeeper-defeat');
+          if (switches[scene.boss.spec.id] === undefined) {
+            switches[scene.boss.spec.id] = tick;
+            scene.updateDoors(switches, tick);
+            events.emit(tick, 'switch', scene.boss.x, scene.boss.y);
+          }
+        }
+      }
+      for (const trigger of scene.evaluateEncounterTriggers(switches, tick, encounters)) {
+        startEncounter(trigger.encounterId);
+      }
+      const encounterEffects = stepEncounterEffects(level, encounters, tick, switches);
+      if (encounterEffects.activatedSwitches.length) {
         scene.updateDoors(switches, tick);
-        events.emit(tick, 'switch', scene.boss.x, scene.boss.y);
+      }
+      for (const cue of encounterEffects.cues) {
+        events.emit(tick, cue.kind, cue.x, cue.y);
       }
       scene.clampDynamicBodies(tick);
       const { activated, pulsed } = scene.evaluateSwitches(switches, tick);
@@ -131,6 +161,7 @@ function simulate(ctx: GameInitContext<PlatformerConfig>, nextLevel: NextLevel, 
           ...scene.boltState(),
           ...scene.brokenState(),
           ...activePickupsState(),
+          ...encountersState(),
           switches: { ...switches },
           finishedTick,
           riders: riders.map(r => ({ ...r.motor, ...(r.motor.tether ? { tether: { ...r.motor.tether } } : {}) })),

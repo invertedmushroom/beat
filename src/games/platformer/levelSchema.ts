@@ -36,6 +36,16 @@ export type BossSpec = Rect & {
   arenaMaxX: number;
   triggerX: number;
 };
+export type EncounterTone = 'npc' | 'boss' | 'system';
+export type EncounterTriggerSpec = Rect & {
+  encounterId: string;
+  speakerId?: string;
+  speakerName?: string;
+  text?: string;
+  tone?: EncounterTone;
+  durationTicks?: number;
+  requires?: string;
+};
 export type PlatformerLevel = {
   id: string; name: string; worldBounds: WorldBounds; spawns: Vec2[];
   solids: Rect[]; switches: SwitchSpec[]; doors: DoorSpec[];
@@ -47,6 +57,7 @@ export type PlatformerLevel = {
   anchors?: AnchorSpec[];
   npcs?: NpcSpec[];
   boss?: BossSpec;
+  encounters?: EncounterTriggerSpec[];
   goal: { locked: string; open: string };
   sky: [zenith: string, horizon: string, glow: string];
 };
@@ -104,7 +115,7 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   const ids = new Set<string>();
   const rects = [...level.solids, ...level.switches, ...level.doors, ...level.movingPlatforms, ...level.checkpoints, ...level.hazards,
     ...level.oneWay, ...level.bouncePads, ...level.presses, ...(level.pickups ?? []), ...(level.crates ?? []), ...(level.breakables ?? []), ...(level.npcs ?? []),
-    ...(level.boss ? [level.boss] : []), level.exit];
+    ...(level.boss ? [level.boss] : []), ...(level.encounters ?? []), level.exit];
   for (const rect of rects) {
     if (!rect.id || ids.has(rect.id)) throw new Error('Duplicate or empty level entity ID: ' + rect.id);
     if (!fits(rect, level.worldBounds)) throw new Error('Geometry outside level: ' + rect.id);
@@ -127,6 +138,23 @@ export function validatePlatformerLevel(level: PlatformerLevel): void {
   validatePickups(level);
   validateSwitchesAndCrates(level);
   validateBoss(level);
+  validateEncounters(level);
+}
+
+function validateEncounters(level: PlatformerLevel) {
+  for (const trigger of level.encounters ?? []) {
+    if (
+      !trigger.encounterId
+      || (trigger.angle ?? 0) !== 0
+      || (trigger.tone !== undefined && trigger.tone !== 'npc' && trigger.tone !== 'boss' && trigger.tone !== 'system')
+      || (trigger.durationTicks !== undefined && (!Number.isSafeInteger(trigger.durationTicks) || trigger.durationTicks <= 0 || trigger.durationTicks > 1800))
+    ) {
+      throw new Error('Invalid encounter trigger: ' + trigger.id);
+    }
+    if (trigger.requires && !level.switches.some(s => s.id === trigger.requires) && level.boss?.id !== trigger.requires) {
+      throw new Error('Unknown encounter requirement: ' + trigger.requires);
+    }
+  }
 }
 
 function validateBoss(level: PlatformerLevel) {

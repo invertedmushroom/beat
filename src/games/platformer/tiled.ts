@@ -6,6 +6,8 @@ import {
   type CrateKind,
   type CrateSpec,
   type DoorSpec,
+  type EncounterTone,
+  type EncounterTriggerSpec,
   type ExitSpec,
   type Ferry,
   type NpcKind,
@@ -89,6 +91,8 @@ const LAYER_DEFAULT_CLASS: Record<string, string> = {
   anchors: 'Anchor',
   npcs: 'Npc',
   boss: 'Boss',
+  encounters: 'Encounter',
+  triggers: 'Encounter',
   checkpoints: 'Checkpoint',
   hazards: 'Hazard',
   spawns: 'Spawn',
@@ -216,6 +220,7 @@ export function importTiledLevel(map: TiledMap, fallbackId = 'tiled-level'): Pla
   const breakables: Rect[] = [];
   const anchors: AnchorSpec[] = [];
   const npcs: NpcSpec[] = [];
+  const encounters: EncounterTriggerSpec[] = [];
   const checkpoints: Rect[] = [];
   const hazards: Rect[] = [];
   const spawns: Array<{ order: number; pt: Vec2 }> = [];
@@ -356,6 +361,28 @@ export function importTiledLevel(map: TiledMap, fallbackId = 'tiled-level'): Pla
         };
         break;
       }
+      case 'encounter':
+      case 'trigger': {
+        const rect = toWorldRect(obj, beatId);
+        const encounterId = optString(props.get('encounterId')) ?? optString(props.get('encounter')) ?? beatId;
+        const speakerId = resolveRefList(props, 'speakerId')[0] ?? optString(props.get('speaker'));
+        const speakerName = optString(props.get('speakerName'));
+        const text = optString(props.get('text'));
+        const tone = optString(props.get('tone')) as EncounterTone | undefined;
+        const durationTicks = optInt(props.get('durationTicks'));
+        const requires = resolveRefList(props, 'requires')[0];
+        encounters.push({
+          ...rect,
+          encounterId,
+          ...(speakerId ? { speakerId } : {}),
+          ...(speakerName ? { speakerName } : {}),
+          ...(text ? { text } : {}),
+          ...(tone ? { tone } : {}),
+          ...(durationTicks !== undefined ? { durationTicks } : {}),
+          ...(requires ? { requires } : {}),
+        });
+        break;
+      }
       case 'checkpoint':
         checkpoints.push(toWorldRect(obj, beatId));
         break;
@@ -412,6 +439,7 @@ export function importTiledLevel(map: TiledMap, fallbackId = 'tiled-level'): Pla
     ...(anchors.length ? { anchors } : {}),
     ...(npcs.length ? { npcs } : {}),
     ...(boss ? { boss } : {}),
+    ...(encounters.length ? { encounters } : {}),
   };
 
   validatePlatformerLevel(level);

@@ -39,6 +39,14 @@
       "valuesAsFlags": false
     },
     {
+      "id": 5,
+      "name": "EncounterTone",
+      "storageType": "string",
+      "type": "enum",
+      "values": ["npc", "boss", "system"],
+      "valuesAsFlags": false
+    },
+    {
       "color": "#ff314550",
       "id": 10,
       "members": [],
@@ -234,6 +242,22 @@
       "id": 27,
       "members": [],
       "name": "Breakable",
+      "type": "class",
+      "useAs": ["object", "layer"]
+    },
+    {
+      "color": "#ff9ef3ce",
+      "id": 28,
+      "members": [
+        { "name": "encounterId", "type": "string", "value": "" },
+        { "name": "speakerId", "type": "object", "value": 0 },
+        { "name": "speakerName", "type": "string", "value": "" },
+        { "name": "text", "type": "string", "value": "" },
+        { "name": "tone", "propertyType": "EncounterTone", "type": "string", "value": "npc" },
+        { "name": "durationTicks", "type": "int", "value": 90 },
+        { "name": "requires", "type": "object", "value": 0 }
+      ],
+      "name": "Encounter",
       "type": "class",
       "useAs": ["object", "layer"]
     }

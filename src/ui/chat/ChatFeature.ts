@@ -146,6 +146,39 @@ export class ChatFeature {
     }
   }
 
+  /**
+   * Append a local-only NPC / Boss narrative line into the chat log
+   * without touching SpacetimeDB or spawning redundant corner toasts (since the
+   * line is already shown as an in-world speech bubble over the speaker).
+   */
+  pushNarrativeMessage(entry: { id: string; speakerName: string; text: string; tone: 'npc' | 'boss' }): void {
+    if (!this.transport) return;
+    if (this.seenIds.has(entry.id)) return;
+    this.seenIds.add(entry.id);
+    if (this.seenIds.size > 400) {
+      const oldest = this.seenIds.values().next().value;
+      if (oldest !== undefined) this.seenIds.delete(oldest);
+    }
+
+    const message: ChatMessage = {
+      messageId: entry.id,
+      roomId: this.transport.roomId,
+      fromPeerId: `narrative:${entry.tone}`,
+      displayName: entry.speakerName,
+      text: entry.text,
+      sentAtMs: Date.now(),
+      kind: entry.tone,
+    };
+    this.messages.push(message);
+    if (this.messages.length > MAX_HISTORY_MESSAGES) {
+      this.messages.shift();
+      this.historyEl.firstElementChild?.remove();
+    }
+    const row = this.createMessageElement(message, 'chat-line');
+    this.historyEl.append(row);
+    this.historyEl.scrollTop = this.historyEl.scrollHeight;
+  }
+
   open(focusInput?: boolean): void {
     if (!this.transport || this.openState) return;
     this.openState = true;
@@ -303,7 +336,10 @@ export class ChatFeature {
 
   private createMessageElement(message: ChatMessage, className: string): HTMLDivElement {
     const row = document.createElement('div');
-    row.className = message.kind === 'quick' ? `${className} ${className}--quick` : className;
+    const mod = message.kind === 'quick' || message.kind === 'npc' || message.kind === 'boss'
+      ? ` ${className}--${message.kind}`
+      : '';
+    row.className = `${className}${mod}`;
     const sender = document.createElement('strong');
     sender.textContent = `${message.displayName}: `;
     const body = document.createElement('span');

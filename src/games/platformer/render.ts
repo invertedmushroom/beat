@@ -19,6 +19,7 @@ import {
   type Rect,
 } from './levelSchema';
 import { plannedBossAttack } from './boss';
+import { activeEncounterBubbles } from './encounters';
 import { DRONE_CHARGE_TICKS, npcTraversalProfile } from './npcs';
 import { findTapNavPath, getPlatformerNavGraph, type NavEdgeAction } from './navGraph';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
@@ -906,6 +907,41 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
       const riderState = rider ? snapshot.gameState.riders.find(r => r.playerId === rider.playerId) : undefined;
       const feather = riderState ? hasFeather(riderState, snapshot.tick) : false;
       return findTapNavPath(level, from, to, snapshot.gameState.switches, snapshot.tick, { feather, broken: snapshot.gameState.broken });
+    },
+    resolveActorAnchor(actorId, snapshot, options) {
+      if (!isPlatformerState(snapshot.gameState)) return undefined;
+      const state = snapshot.gameState;
+      const level = findLevel(state.levelId);
+      if (!level) return undefined;
+      if (level.boss && state.boss && (actorId === 'boss' || actorId === level.boss.id)) {
+        return { x: state.boss.x, y: state.boss.y - level.boss.height / 2 - 0.35 };
+      }
+      const npcSpec = (level.npcs ?? []).find(n => n.id === actorId);
+      const npcState = npcSpec ? state.npcs?.[npcSpec.id] : undefined;
+      if (npcSpec && npcState) {
+        return { x: npcState.x, y: npcState.y - npcSpec.height / 2 - 0.28 };
+      }
+      const player = snapshot.players.find(p => p.playerId === actorId || p.peerId === actorId);
+      if (player) {
+        const motor = state.riders.find(r => r.playerId === player.playerId);
+        const drawTick = options.visualTick ?? snapshot.tick;
+        const x = player.playerId === options.localPlayerId
+          ? player.x
+          : alignRemoteRiderX(player.x, motor?.support ?? '', level, state.switches, drawTick, options.renderTick);
+        return { x, y: player.y - 1.05 };
+      }
+      const trigger = (level.encounters ?? []).find(t => t.id === actorId);
+      if (trigger) {
+        return { x: trigger.x, y: trigger.y - trigger.height / 2 - 0.35 };
+      }
+      return undefined;
+    },
+    speechBubblesForSnapshot(snapshot, options) {
+      if (!isPlatformerState(snapshot.gameState)) return [];
+      const level = findLevel(snapshot.gameState.levelId);
+      if (!level) return [];
+      const drawTick = options.visualTick ?? snapshot.tick;
+      return activeEncounterBubbles(level, snapshot.gameState, drawTick, snapshot);
     },
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {

@@ -4,7 +4,7 @@ import type { GameInitContext, GameRapierEvents } from '../types';
 import { GatekeeperBoss } from './boss';
 import { CrateBody, readCrateStates } from './crates';
 import type { PlatformerConfig } from './descriptor';
-import { crateRespawnTriggers, ferryX, isDoorOpen, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
+import { crateRespawnTriggers, ferryX, isDoorOpen, isSwitchActive, type EncounterTriggerSpec, type PickupSpec, type PlatformerLevel, type Rect, type SwitchSpec } from './levelSchema';
 import { NpcActor, readNpcStates, type MovingThreat, type TargetPose } from './npcs';
 import { GuidedPress, type PressStates } from './springPress';
 import type { BoltState, BossState, CrateStates, NpcStates, RiderState } from './state';
@@ -827,6 +827,31 @@ export class PlatformerWorld {
     }
     if (changed) this.updateDoors(switches, tick);
     return { activated, pulsed, changed };
+  }
+
+  evaluateEncounterTriggers(
+    switches: Readonly<Record<string, number>>,
+    tick: number,
+    fired: Readonly<Record<string, number>>,
+  ): EncounterTriggerSpec[] {
+    const triggers = this.level.encounters;
+    if (!triggers?.length) return [];
+    const triggered: EncounterTriggerSpec[] = [];
+    for (const spec of triggers) {
+      if (fired[spec.encounterId] !== undefined) continue;
+      if (spec.requires) {
+        const sw = this.level.switches.find(s => s.id === spec.requires);
+        const ready = sw ? isSwitchActive(sw, switches, tick) : switches[spec.requires] !== undefined;
+        if (!ready) continue;
+      }
+      const entered = [...this.riders.values()].some(({ body }) => {
+        const p = body.translation();
+        return Math.abs(p.x - spec.x) <= spec.width / 2 + 0.34
+          && Math.abs(p.y - spec.y) <= spec.height / 2 + CAPSULE_HALF_HEIGHT;
+      });
+      if (entered) triggered.push(spec);
+    }
+    return triggered;
   }
 
   private isSwitchOccupied(sw: SwitchSpec, tick: number): boolean {

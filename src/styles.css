@@ -1601,6 +1601,14 @@ a.ability-node:hover, button.ability-node:hover { background: #2b3831; }
   color: #2fd17c;
 }
 
+.chat-line--npc strong {
+  color: #9ef3ce;
+}
+
+.chat-line--boss strong {
+  color: #ff9c6e;
+}
+
 .chat-quick-bar {
   order: 2;
   display: flex;

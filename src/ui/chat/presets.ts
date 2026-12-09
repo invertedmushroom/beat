@@ -28,6 +28,6 @@ export type ChatMessage = {
   displayName: string;
   text: string;
   sentAtMs: number;
-  kind: 'text' | 'quick';
+  kind: 'text' | 'quick' | 'npc' | 'boss';
   presetId?: QuickChatPresetId;
 };

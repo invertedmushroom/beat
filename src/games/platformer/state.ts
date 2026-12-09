@@ -1,4 +1,5 @@
 import type { PressStates } from './springPress';
+import { isValidEncounterId } from './encounters';
 import { findLevel } from './levels';
 import type { PlatformerLevel } from './levelSchema';
 import type { EngineSnapshot } from '../../engine/protocol';
@@ -90,6 +91,7 @@ export type PlatformerState = {
   bolts?: BoltState[];
   pickups?: Record<string, number>;
   broken?: Record<string, number>;
+  encounters?: Record<string, number>;
   levelId: string; switches: Record<string, number>; riders: RiderState[]; finishedTick: number | null;
 };
 
@@ -172,6 +174,11 @@ function validBroken(raw: unknown, level: PlatformerLevel) {
   const specs = level.breakables ?? [];
   return Object.entries(raw).every(([id, n]) => specs.some(b => b.id === id) && tick(n) && n >= 0);
 }
+function validEncounters(raw: unknown, level: PlatformerLevel) {
+  if (raw === undefined) return true;
+  if (!record(raw)) return false;
+  return Object.entries(raw).every(([id, n]) => isValidEncounterId(level, id) && tick(n) && n >= 0);
+}
 function validNpcs(raw: unknown, level: PlatformerLevel) {
   const npcs = level.npcs ?? [];
   if (raw === undefined) return npcs.length === 0;
@@ -240,6 +247,7 @@ export function isPlatformerState(raw: unknown): raw is PlatformerState {
     && validBolts(raw.bolts, level)
     && validPickups(raw.pickups, level)
     && validBroken(raw.broken, level)
+    && validEncounters(raw.encounters, level)
     && validFinish(raw.finishedTick)
     && Object.entries(raw.switches).every(([id, n]) => (level.switches.some(s => s.id === id) || level.boss?.id === id) && tick(n) && n >= 0);
 }
@@ -251,5 +259,6 @@ export function isPlatformerFrame(snapshot: Pick<EngineSnapshot, 'tick' | 'match
   const riderIds = new Set(state.riders.map(r => r.playerId));
   return riderIds.size === state.riders.length && snapshot.players.every(p => riderIds.delete(p.playerId))
     && Object.values(state.switches).every(t => t <= snapshot.tick)
-    && Object.values(state.broken ?? {}).every(t => t <= snapshot.tick);
+    && Object.values(state.broken ?? {}).every(t => t <= snapshot.tick)
+    && Object.values(state.encounters ?? {}).every(t => t <= snapshot.tick);
 }

@@ -188,6 +188,24 @@ export interface GameNavWaypoint {
   readonly action: GameNavAction;
 }
 
+export type GameSpeechTone = 'player' | 'quick' | 'npc' | 'boss' | 'system';
+
+export interface GameSpeechBubble {
+  /** Stable id for deduplication (e.g. `encounter:<id>:<beatIndex>` or `chat:<messageId>`). */
+  readonly id: string;
+  /** Actor id or peerId to anchor above; falls back to `worldPos` if absent. */
+  readonly speakerId?: string;
+  readonly speakerName?: string;
+  readonly text: string;
+  readonly tone?: GameSpeechTone;
+  /** Optional explicit world position when the speaker isn't a tracked actor. */
+  readonly worldPos?: Vec2;
+  /** Normalized opacity/fade (0..1), defaults to 1. */
+  readonly alpha?: number;
+  /** When true, scripted encounter lines may be mirrored into local chat history. */
+  readonly logToChat?: boolean;
+}
+
 /** Client-side presentation. Load physics worlds lazily. */
 export interface GameClientModule extends GameFrameSampling {
   readonly id: string;
@@ -198,6 +216,10 @@ export interface GameClientModule extends GameFrameSampling {
   readonly skillSlots?: ReadonlyArray<GameSkillSlot | undefined>;
   readonly feedback?: Readonly<Record<string, FeedbackCue>>;
   planNavPath?(from: Vec2, to: Vec2, snapshot: EngineSnapshot): readonly GameNavWaypoint[] | undefined;
+  /** Optional game-specific world anchor above a speaker (boss, NPC, ferry-aligned rider, trigger). */
+  resolveActorAnchor?(actorId: string, snapshot: EngineSnapshot, options: GameRenderOptions): Vec2 | undefined;
+  /** Optional active in-world speech bubbles for the current snapshot/frame (replays scrub cleanly). */
+  speechBubblesForSnapshot?(snapshot: EngineSnapshot, options: GameRenderOptions): readonly GameSpeechBubble[];
   render(ctx: CanvasRenderingContext2D, camera: CameraState, snapshot: EngineSnapshot | undefined, options: GameRenderOptions): void;
   createClientPredictor?(): ClientPredictor | Promise<ClientPredictor>;
 }

@@ -11,7 +11,7 @@ import { applyTapMove, createTapMoveState, setTapMoveTarget } from '../../input/
 import { promotionRoster } from '../../net/promotionRoster';
 import { LocalSnapshotInterpolator } from '../../render/frameInterpolation';
 import { createGameClientModule, listGameDescriptors, resolveSetupWorldBounds } from '../registry';
-import { campaignBounds, firstLevel, levelById, startingLevels, successor } from './levels';
+import { campaignBounds, firstLevel, levelById, registerPlatformerLevel, startingLevels, successor } from './levels';
 import { platformer } from './descriptor';
 import { parseReplay, ReplayRecorder, serializeReplay } from '../../replay/archive';
 import { ReplayPlayer } from '../../replay/player';
@@ -1037,4 +1037,97 @@ it('detonates powder barrels to shatter breakables, refills on timer & trigger, 
   }
   expect(flips).toBeLessThanOrEqual(2);
   expect((oscRun.sim.readSnapshot().gameState as PlatformerState).npcs!['cavern-stalker'].x).toBeGreaterThan(-26.5);
+});
+
+it('fires GW2-style non-blocking boss and Tiled encounter speech bubbles with Codec v4, checkpoint, and replay parity', () => {
+  // 1. Boss intro & phase banter run while player retains full movement control.
+  const m = match(undefined, bossFixture.id);
+  m.add('rider', bossFixture.boss!.triggerX + 0.5, 5.29);
+  const introSnap = until(m, s => (s.gameState as PlatformerState).encounters?.['gatekeeper-intro'] !== undefined, 15);
+  const setup = { gameId: platformer.id, version: platformer.version, config: { levelId: bossFixture.id } };
+  const client = createGameClientModule(setup);
+
+  // Immediately shows Gatekeeper's opening bark anchored above the boss crown.
+  const introBubbles = client.speechBubblesForSnapshot!(introSnap, { localPlayerId: 'rider' });
+  expect(introBubbles.some(b => b.tone === 'boss' && b.text.includes('unweighed'))).toBe(true);
+  const bossAnchor = client.resolveActorAnchor!('boss', introSnap, { localPlayerId: 'rider' });
+  expect(bossAnchor).toBeDefined();
+  expect(bossAnchor!.y).toBeLessThan((introSnap.gameState as PlatformerState).boss!.y);
+
+  // Player can move freely during the encounter (zero control lock).
+  const startX = introSnap.players[0].x;
+  m.input('rider', 1);
+  const moved = m.advance(10);
+  expect(moved.players[0].x).toBeGreaterThan(startX + 1.0);
+  m.input('rider', 0);
+
+  // Record a short replay across both beats (Boss at t=0, Rider reply at t=66) and verify scrubbing.
+  const recorder = new ReplayRecorder({ version: 1, setup, source: 'host', recordedAt: 0 });
+  recorder.record(introSnap);
+  const replySnap = m.advance(64);
+  recorder.record(replySnap);
+  const replyBubbles = client.speechBubblesForSnapshot!(replySnap, { localPlayerId: 'rider' });
+  expect(replyBubbles.some(b => b.speakerId === 'rider' && b.text.includes('crates'))).toBe(true);
+
+  const clip = parseReplay(serializeReplay(recorder.clip()!).buffer);
+  const replay = new ReplayPlayer(clip);
+  replay.seek(0);
+  const scrubbedStart = replay.frame(0).snapshot;
+  expect(client.speechBubblesForSnapshot!(scrubbedStart, {})[0]?.tone).toBe('boss');
+
+  // Codec v4 encode/decode + checkpoint restore preserves encounters verbatim without re-firing.
+  const bounds = resolveSetupWorldBounds(setup);
+  const encoder = new SnapshotEncoder(bounds, 120), decoder = new SnapshotDecoder(bounds, 0, 4, platformer.id);
+  let decoded: EngineSnapshot | undefined;
+  for (const packet of encoder.encode(replySnap)) decoded = decoder.receive(Uint8Array.from(packet).buffer).snapshot ?? decoded;
+  const restored = match(decoded!, bossFixture.id);
+  expect((restored.sim.readSnapshot().gameState as PlatformerState).encounters).toEqual(
+    (replySnap.gameState as PlatformerState).encounters,
+  );
+  const originalStart = (replySnap.gameState as PlatformerState).encounters!['gatekeeper-intro'];
+  expect((restored.advance(5).gameState as PlatformerState).encounters!['gatekeeper-intro']).toBe(originalStart);
+
+  // 2. Tiled inline EncounterTriggerSpec with `requires` switch gating fires once when requirement is met.
+  const triggerLevelId = '__test_encounter_zone';
+  const triggerFixture = {
+    ...bossFixture,
+    id: triggerLevelId,
+    boss: undefined,
+    doors: [],
+    crates: [],
+    exit: { ...bossFixture.exit, requires: undefined },
+    switches: [{ id: 'talk-lever', mode: 'latch' as const, x: -12, y: 5.45, width: 1.4, height: 1.2 }],
+    encounters: [
+      {
+        id: 'dock-note',
+        encounterId: 'dock-note',
+        x: -6,
+        y: 5.0,
+        width: 3,
+        height: 2.5,
+        speakerName: 'Harbourmaster',
+        text: 'Ferry gate is unlocked!',
+        tone: 'npc' as const,
+        durationTicks: 80,
+        requires: 'talk-lever',
+      },
+    ],
+  };
+  cleanup.push(registerPlatformerLevel(triggerFixture));
+  const z = match(undefined, triggerLevelId);
+  z.add('rider', -6, 5.29);
+  // Standing in trigger before talk-lever is active -> must NOT fire yet.
+  expect((z.advance(5).gameState as PlatformerState).encounters).toBeUndefined();
+  // Activate talk-lever via snapshot state -> trigger fires immediately on next step!
+  const beforeSwitch = z.sim.readSnapshot();
+  const zOpen = match({
+    ...beforeSwitch,
+    gameState: { ...(beforeSwitch.gameState as PlatformerState), switches: { 'talk-lever': beforeSwitch.tick } },
+  }, triggerLevelId);
+  const fired = zOpen.advance(2);
+  expect((fired.gameState as PlatformerState).encounters?.['dock-note']).toBeDefined();
+  const zoneClient = createGameClientModule({ gameId: platformer.id, version: platformer.version, config: { levelId: triggerLevelId } });
+  const zoneBubbles = zoneClient.speechBubblesForSnapshot!(fired, { localPlayerId: 'rider' });
+  expect(zoneBubbles).toHaveLength(1);
+  expect(zoneBubbles[0]).toMatchObject({ speakerName: 'Harbourmaster', text: 'Ferry gate is unlocked!', tone: 'npc', logToChat: true });
 });

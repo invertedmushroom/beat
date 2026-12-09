@@ -100,6 +100,7 @@ export class BeatApp {
   private readonly renderer: CanvasRenderer;
   private readonly replays: ReplayFeature;
   private readonly chat: ChatFeature;
+  private readonly loggedNarrativeIds = new Set<string>();
   private readonly hudCustomizer: HudCustomizerFeature;
   private readonly pwa: PwaSession;
   private readonly input: InputController;
@@ -1041,6 +1042,8 @@ export class BeatApp {
     window.__BEAT_TRACE__ = undefined;
     window.__BEAT_AI_TRACE__ = undefined;
     this.renderer.setSnapshotProvider(undefined);
+    this.renderer.clearChatBubbles();
+    this.loggedNarrativeIds.clear();
     this.setActiveGameModule(undefined);
     this.renderer.setEmptyMessage('No room active');
     this.renderer.setLocalPlayer(undefined);
@@ -1186,17 +1189,32 @@ export class BeatApp {
     });
     this.unsubscribeRoomChat = this.directory.subscribeChat?.(roomId, (message) => {
       this.chat.pushMessage({ ...message, kind: 'text' });
+      this.renderer.pushChatBubble({
+        id: `chat:${message.messageId}`,
+        speakerId: message.fromPeerId,
+        speakerName: message.displayName,
+        text: message.text,
+        tone: 'player',
+      });
     });
     this.unsubscribeQuickChat = session.onQuickChat((event) => {
+      const label = quickChatLabel(event.presetId);
       this.chat.pushMessage({
         messageId: event.messageId,
         roomId,
         fromPeerId: event.fromPeerId,
         displayName: event.displayName,
-        text: quickChatLabel(event.presetId),
+        text: label,
         sentAtMs: event.sentAtMs,
         kind: 'quick',
         presetId: event.presetId,
+      });
+      this.renderer.pushChatBubble({
+        id: `chat:${event.messageId}`,
+        speakerId: event.fromPeerId,
+        speakerName: event.displayName,
+        text: label,
+        tone: 'quick',
       });
     });
   }
@@ -1206,6 +1224,8 @@ export class BeatApp {
     this.unsubscribeRoomChat = undefined;
     this.unsubscribeQuickChat?.();
     this.unsubscribeQuickChat = undefined;
+    this.renderer.clearChatBubbles();
+    this.loggedNarrativeIds.clear();
     this.chat.detachRoom();
   }
 
@@ -1556,6 +1576,7 @@ export class BeatApp {
     window.__BEAT_TRACE__ = snapshot.mechanicTraces;
     window.__BEAT_AI_TRACE__ = snapshot.aiTraces;
     this.renderer.update(presentationSnapshot);
+    this.mirrorNarrativeToChat(presentationSnapshot);
     this.playLiveFeedback(snapshot);
     this.updateAimOrigin(presentationSnapshot);
     this.updateSkillBar(presentationSnapshot);
@@ -1564,6 +1585,27 @@ export class BeatApp {
     this.renderTrace(snapshot.mechanicTraces, snapshot.aiTraces);
     this.setStatus(status);
     this.updateNetworkLine();
+  }
+
+  private mirrorNarrativeToChat(snapshot: EngineSnapshot): void {
+    const bubbles = this.activeClientGame?.speechBubblesForSnapshot?.(snapshot, {
+      localPlayerId: this.localPlayerId,
+    });
+    if (!bubbles?.length) return;
+    for (const bubble of bubbles) {
+      if (!bubble.logToChat || this.loggedNarrativeIds.has(bubble.id)) continue;
+      this.loggedNarrativeIds.add(bubble.id);
+      if (this.loggedNarrativeIds.size > 200) {
+        const oldest = this.loggedNarrativeIds.values().next().value;
+        if (oldest !== undefined) this.loggedNarrativeIds.delete(oldest);
+      }
+      this.chat.pushNarrativeMessage({
+        id: bubble.id,
+        speakerName: bubble.speakerName ?? 'Narrator',
+        text: bubble.text,
+        tone: bubble.tone === 'boss' ? 'boss' : 'npc',
+      });
+    }
   }
 
   private watchReplay(clip: ReplayClip): void {
