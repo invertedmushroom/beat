@@ -29,6 +29,10 @@
 - **`PointerWorldAdapter` is in active use**: `tap-move` routes canvas taps to
   movement targets, while `tap-fire` / `tank-single-tap` route them into the
   tap-fire / hold-to-charge gesture flow.
+- In the platformer, tapping open air just below a shelf targets the first
+  standable surface underneath the tap. Tapping the shelf itself targets its top.
+  An unreachable or abandoned route flashes a red cross at the original tap for
+  400 ms. Manual cancellation and arrival clear the active ring immediately.
 - **Rules support multiple movement modes**: `twinStick | tank | platform |
   orthogonal`, plus `aim.mode = free | facing`. Worker logic and client
   prediction both implement the orthogonal branch.

@@ -44,6 +44,7 @@ export class CanvasRenderer {
   private pendingHoldMs = 0;
   private aimGhost?: Vec2;
   private tapTarget?: Vec2;
+  private rejectedTap?: { point: Vec2; untilMs: number };
   private pointerNorm?: Vec2;
   private predictionGhost?: { playerId: string; x: number; y: number };
   private chatBubbles: Array<{
@@ -73,6 +74,7 @@ export class CanvasRenderer {
 
   /** Attach a pluggable GameClientModule (sets active renderer, bounds, and default camera spec). */
   setGameModule(module: GameClientModule | undefined): void {
+    this.setTapTarget(undefined);
     this.pendingHoldMs = 0;
     this.holdFrameUntil = 0;
     this.gameModule = module;
@@ -124,6 +126,12 @@ export class CanvasRenderer {
 
   setTapTarget(target: Vec2 | undefined): void {
     this.tapTarget = target;
+    this.rejectedTap = undefined;
+  }
+
+  flashRejectedTap(point: Vec2): void {
+    this.tapTarget = undefined;
+    this.rejectedTap = { point, untilMs: performance.now() + 400 };
   }
 
   /**
@@ -289,6 +297,18 @@ export class CanvasRenderer {
       visualTick: this.visualTickProvider?.(),
     };
     this.gameModule.render(this.ctx, camera, this.snapshot, renderOptions);
+    this.drawTapMarker(camera, nowMs);
+    if (this.snapshot) {
+      this.drawActiveSpeechBubbles(camera, this.snapshot, renderOptions, nowMs);
+    }
+
+    this.ctx.font = '12px ui-monospace, monospace';
+    this.ctx.textAlign = 'left';
+    this.ctx.fillStyle = '#b9b4a8';
+    this.ctx.fillText(`tick ${this.snapshot?.tick ?? 0}`, 16, height - 18);
+  }
+
+  private drawTapMarker(camera: CameraState, nowMs: number): void {
     if (this.tapTarget) {
       const p = worldToViewport(camera, this.tapTarget.x, this.tapTarget.y);
       const pulse = 0.85 + 0.15 * Math.sin(nowMs * 0.012);
@@ -306,14 +326,25 @@ export class CanvasRenderer {
       this.ctx.restore();
     }
 
-    if (this.snapshot) {
-      this.drawActiveSpeechBubbles(camera, this.snapshot, renderOptions, nowMs);
+    if (!this.rejectedTap) return;
+    const remaining = this.rejectedTap.untilMs - nowMs;
+    if (remaining <= 0) {
+      this.rejectedTap = undefined;
+      return;
     }
-
-    this.ctx.font = '12px ui-monospace, monospace';
-    this.ctx.textAlign = 'left';
-    this.ctx.fillStyle = '#b9b4a8';
-    this.ctx.fillText(`tick ${this.snapshot?.tick ?? 0}`, 16, height - 18);
+    const { point } = this.rejectedTap;
+    const p = worldToViewport(camera, point.x, point.y);
+    this.ctx.save();
+    this.ctx.globalAlpha = Math.min(1, remaining / 150);
+    this.ctx.strokeStyle = '#ff827a';
+    this.ctx.lineWidth = 3;
+    this.ctx.beginPath();
+    this.ctx.moveTo(p.x - 6, p.y - 6);
+    this.ctx.lineTo(p.x + 6, p.y + 6);
+    this.ctx.moveTo(p.x + 6, p.y - 6);
+    this.ctx.lineTo(p.x - 6, p.y + 6);
+    this.ctx.stroke();
+    this.ctx.restore();
   }
 
   private worldBounds(): WorldBounds | undefined {

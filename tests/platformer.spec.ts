@@ -5,6 +5,7 @@ import type { PlatformerState } from '../src/games/platformer/state';
 import { ferryX } from '../src/games/platformer/levelSchema';
 import { platformer } from '../src/games/platformer/descriptor';
 import { levelById, startingLevels } from '../src/games/platformer/levels';
+import { createCameraState, stepFollowCamera, worldToViewport } from '../src/render/camera';
 
 const floodgate = levelById('floodgate');
 
@@ -138,6 +139,33 @@ for (const { id: levelId } of startingLevels) {
 
 test.describe('Floodgate touch controls', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('a tap beyond the closed sluice gate flashes at the finger and expires', async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.goto('/');
+    await start(page, 'Solo');
+    await (await openProfilePicker(page)).selectOption('tap-move');
+    await page.locator('#controls-close').click();
+    await page.waitForFunction(() => window.__BEAT_SNAPSHOT__?.players[0]?.anim?.clip === 'idle');
+
+    const canvas = page.locator('#arena');
+    const bounds = (await canvas.boundingBox())!;
+    const rider = await page.evaluate(() => window.__BEAT_SNAPSHOT__!.players[0]);
+    const cameraAt = (at: { x: number; y: number }) =>
+      createCameraState(floodgate.worldBounds, bounds.width, bounds.height, at, 1, platformer.camera);
+    const center = stepFollowCamera(undefined, rider, bounds.width / cameraAt(rider).scale, 0, platformer.camera);
+    const tap = worldToViewport(cameraAt(center), floodgate.doors[0].x + 1.5, rider.y);
+    const hasCross = () => canvas.evaluate((el: HTMLCanvasElement, p) => {
+      const x = Math.round(p.x * el.width / el.clientWidth);
+      const y = Math.round(p.y * el.height / el.clientHeight);
+      const [r, g, b] = el.getContext('2d')!.getImageData(x, y, 1, 1).data;
+      return r === 255 && g === 130 && b === 122;
+    }, tap);
+    expect(await hasCross()).toBe(false);
+    await page.touchscreen.tap(bounds.x + tap.x, bounds.y + tap.y);
+    await expect.poll(hasCross, { intervals: [16], timeout: 1_000 }).toBe(true);
+    await expect.poll(hasCross).toBe(false);
+  });
 
   test('starts with platform buttons and supports jumping from either pad with Platform touch', async ({ page, context }) => {
     await page.goto('/');

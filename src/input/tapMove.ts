@@ -4,6 +4,8 @@ import type { Vec2 } from '../render/camera';
 
 export type TapMoveState = {
   target?: Vec2;
+  /** Original tap position when planning or following the route failed. */
+  rejectedTarget?: Vec2;
   /** Optional A*-planned waypoints supplied by the active GameClientModule. */
   waypoints: readonly GameNavWaypoint[];
   waypointIndex: number;
@@ -56,7 +58,10 @@ export function setTapMoveTarget(
   state.allowChasmAirJump = Boolean(
     airborne && waypoints?.length === 0 && (state.jumpTapPhase === 'steer' || state.jumpTapPhase === 'airJump'),
   );
-  state.target = target && (waypoints?.length !== 0 || state.jumpTapPhase) ? { ...target } : undefined;
+  const point = target && { ...target };
+  const accepted = waypoints?.length !== 0 || state.jumpTapPhase !== undefined;
+  state.target = accepted ? point : undefined;
+  state.rejectedTarget = accepted ? undefined : point;
   state.waypoints = state.jumpTapPhase ? [] : waypoints ?? [];
   state.waypointIndex = 0;
   state.waypointTicks = 0;
@@ -71,6 +76,12 @@ export function setTapMoveTarget(
     state.lastPlayerPos = { x: player.x, y: player.y };
     if (player.respawnTick !== undefined) state.lastRespawnTick = player.respawnTick;
   }
+}
+
+function rejectTapMove(state: TapMoveState): void {
+  const rejected = state.target;
+  setTapMoveTarget(state, undefined);
+  state.rejectedTarget = rejected;
 }
 
 function isTapAirborne(
@@ -214,7 +225,7 @@ export function applyTapMove(
       state.noProgressTicks += 1;
     }
     if (state.stuckTicks >= 26 || state.noProgressTicks >= 45 || state.totalTicks >= 180) {
-      setTapMoveTarget(state, undefined, player);
+      rejectTapMove(state);
       return { ...input, moveX: 0, moveY: 0 };
     }
 
@@ -293,7 +304,8 @@ function steerJumpTap(
     state.allowChasmAirJump && !grounded && vy > 1.0 && dy <= -0.15 && distance > 1.2 && state.ticksSinceJump >= 6;
   if (takeoff) state.jumpTapPhase = 'steer';
   state.stuckTicks = Math.abs(vx) < 0.2 ? state.stuckTicks + 1 : 0;
-  if (!moveX || state.stuckTicks >= 26 || state.totalTicks >= 180) setTapMoveTarget(state, undefined);
+  if (!moveX) setTapMoveTarget(state, undefined);
+  else if (state.stuckTicks >= 26 || state.totalTicks >= 180) rejectTapMove(state);
   if ((takeoff && dy < -0.85) || chasmRescueJump) {
     if (chasmRescueJump) state.allowChasmAirJump = false;
     state.jumpedSinceGround = true;
@@ -361,7 +373,7 @@ function followPlannedPlatformWaypoints(
   const stuckThisTick = Math.abs(player.vx) < 0.18 && Math.abs(dx) > 0.35 && grounded;
   state.stuckTicks = stuckThisTick ? state.stuckTicks + 1 : 0;
   if (state.stuckTicks >= 24 || state.noProgressTicks >= 42 || state.waypointTicks >= 110 || state.totalTicks >= 360) {
-    setTapMoveTarget(state, undefined);
+    rejectTapMove(state);
     return { ...input, moveX: 0, moveY: 0 };
   }
 
@@ -393,28 +405,12 @@ function followPlannedPlatformWaypoints(
     return { ...input, moveX, moveY: 0 };
   }
 
-  const descending = !grounded && player.vy >= 0.35;
   // Once we have already jumped and landed on the target's elevation (dy >= -0.35),
   // walk the remaining horizontal distance instead of firing a stray extra jump at the end.
   const stillNeedsTakeoff = dy < -0.35 || (state.waypointJumpAttempts === 0 && Math.abs(dx) > 1.2);
-  if (wp.action === 'jump') {
-    if (grounded && stillNeedsTakeoff && state.ticksSinceJump >= 7) {
-      if (state.waypointJumpAttempts >= 2) {
-        setTapMoveTarget(state, undefined);
-        return { ...input, moveX: 0, moveY: 0 };
-      }
-      state.waypointJumpAttempts += 1;
-      state.ticksSinceJump = 0;
-      state.jumpedSinceGround = true;
-      return queueJumpPulse(input, moveX);
-    }
-    return { ...input, moveX, moveY: 0 };
-  }
-
-  // wp.action === 'doubleJump': takeoff jump on ground, then optimal apex-timed second jump.
   if (grounded && stillNeedsTakeoff && state.ticksSinceJump >= 7) {
     if (state.waypointJumpAttempts >= 2) {
-      setTapMoveTarget(state, undefined);
+      rejectTapMove(state);
       return { ...input, moveX: 0, moveY: 0 };
     }
     state.waypointJumpAttempts += 1;
@@ -422,7 +418,8 @@ function followPlannedPlatformWaypoints(
     state.jumpedSinceGround = true;
     return queueJumpPulse(input, moveX);
   }
-  if (descending && dy < -0.15 && state.ticksSinceJump >= 9) {
+  const descending = !grounded && player.vy >= 0.35;
+  if (wp.action === 'doubleJump' && descending && dy < -0.15 && state.ticksSinceJump >= 9) {
     state.ticksSinceJump = 0;
     state.jumpedSinceGround = true;
     return queueJumpPulse(input, moveX);

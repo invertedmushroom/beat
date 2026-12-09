@@ -6,6 +6,77 @@ import { npcTraversalProfile } from './npcs';
 import { bossFixture, cavernFixture, ferryFixture, powderFixture, vaultFixture } from './testFixtures';
 
 describe('platformer Link-Graph A*', () => {
+  it.each(startingLevels)('resolves open-air drop taps across the ungated drop edges in $id', ({ id }) => {
+    const level = levelById(id);
+    const graph = getPlatformerNavGraph(level);
+    const failures: string[] = [];
+    for (const a of graph.nodes) {
+      for (const e of graph.edges[a.id]) {
+        if (e.action !== 'drop' && e.action !== 'oneWayDrop') continue;
+        if (e.doorIds.length || e.breakableIds.length) continue;
+        const b = graph.nodes[e.to];
+        const tap = { x: b.x, y: Math.min(b.y, a.y + 1.5) };
+        const end = findTapNavPath(level, a, tap, {}, 0)?.at(-1);
+        if (!end || Math.abs(end.y - b.y) > 0.35 || Math.abs(end.x - b.x) > 0.65) {
+          failures.push(`${a.surfaceId} → ${b.surfaceId}, tap (${tap.x}, ${tap.y}), goal (${end?.x}, ${end?.y}); expected ${b.y}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('resolves taps to the first surface in their column, including the body of a thick floor', () => {
+    const level = {
+      ...vaultFixture, hazards: [], doors: [],
+      solids: [{ id: 'floor', x: 0, y: 7, width: 20, height: 4 }],
+      oneWay: [{ id: 'shelf', x: 0, y: -2, width: 5, height: 0.3 }],
+    };
+    const from = { x: 0, y: -2.86 };
+    for (const [x, y, expectedY] of [[0, -6, -2.86], [0, -2, -2.86], [0, -1.7, 4.29], [3, -4, 4.29], [3, 8, 4.29]]) {
+      const end = findTapNavPath(level, from, { x, y }, {}, 0)?.at(-1);
+      expect(end?.y, `tap (${x}, ${y})`).toBeCloseTo(expectedY, 2);
+      expect(end?.x).toBeCloseTo(x, 0);
+    }
+  });
+
+  it('stops projection at water, closed doors and intact blocks above a distant floor', () => {
+    const floor = { id: 'floor', x: 0, y: 7, width: 20, height: 4 };
+    const barrier = { id: 'barrier', x: 2, y: 0, width: 2, height: 0.5 };
+    const level = { ...vaultFixture, solids: [floor], oneWay: [], hazards: [], doors: [] };
+    const from = { x: -3, y: 4.29 };
+    const tap = { x: 2, y: -3 };
+    const water = { ...level, hazards: [barrier] };
+    expect(findTapNavPath(water, from, tap, {}, 2)).toBeUndefined();
+    expect(findTapNavPath(water, from, barrier, {}, 2)?.at(-1)).toMatchObject({ x: 2, y: 0, action: 'drop' });
+    const gate = { ...level, doors: [{ ...barrier, opensWhen: 'surge-switch' }] };
+    expect(findTapNavPath(gate, from, tap, {}, 2)).toBeUndefined();
+    expect(findTapNavPath(gate, from, tap, { 'surge-switch': 1 }, 2)?.at(-1)?.y).toBeCloseTo(4.29);
+    const wall = { ...level, breakables: [barrier] };
+    expect(findTapNavPath(wall, from, tap, {}, 2)).toBeUndefined();
+    expect(findTapNavPath(wall, from, tap, {}, 2, { broken: { barrier: 1 } })?.at(-1)?.y).toBeCloseTo(4.29);
+  });
+
+  it('rejects a selected shelf beyond jump reach even with a reachable floor underneath', () => {
+    const level = {
+      ...vaultFixture, hazards: [], doors: [],
+      solids: [{ id: 'floor', x: 0, y: 7, width: 20, height: 4 }],
+      oneWay: [{ id: 'shelf', x: 2, y: -3, width: 4, height: 0.3 }],
+    };
+    const from = { x: -3, y: 4.29 };
+    expect(findTapNavPath(level, from, { x: 2, y: -6 }, {}, 0)).toBeUndefined();
+    expect(findTapNavPath(level, from, { x: 2, y: -2 }, {}, 0)?.at(-1)?.y).toBeCloseTo(4.29);
+  });
+
+  it.each([-0.16, 0.16])('projects to the local ramp height at angle %f', angle => {
+    const ramp = { id: 'ramp', x: 0, y: 1, width: 8, height: 0.5, angle };
+    const level = { ...vaultFixture, solids: [ramp], oneWay: [], hazards: [], doors: [] };
+    const standY = (x: number) => ramp.y + x * Math.tan(angle) - ramp.height / (2 * Math.cos(angle)) - 0.71;
+    const from = { x: -1, y: standY(-1) };
+    const end = findTapNavPath(level, from, { x: 2.4, y: -6 }, {}, 0)?.at(-1);
+    expect(end?.x).toBeCloseTo(2.4);
+    expect(end?.y).toBeCloseTo(standY(2.4));
+  });
+
   it('lets riders cross a floor hazard, keeps climbers clear, and respects closed doors', () => {
     const level = {
       ...vaultFixture, oneWay: [], bouncePads: [], switches: [], doors: [],

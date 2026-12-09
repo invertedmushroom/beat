@@ -1,5 +1,6 @@
 import type { Vec2 } from '../../render/camera';
 import { ferryX, isDoorOpen, type DoorSpec, type PlatformerLevel, type Rect } from './levelSchema';
+import { projectTapToSurface } from './tapSurface';
 
 export type NavEdgeAction = 'walk' | 'drop' | 'oneWayDrop' | 'jump' | 'doubleJump' | 'bouncePad';
 
@@ -28,6 +29,15 @@ export type NavEdge = {
   readonly breakableIds: readonly string[];
 };
 
+export type NavSpan = {
+  readonly surfaceId: string;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly nodeIds: readonly number[];
+};
+
+export type NavDestination = { node: NavNode; point: Vec2; standY: number };
+
 export type TraversalProfile = {
   readonly halfWidth: number;
   readonly halfHeight: number;
@@ -54,6 +64,7 @@ export type PlatformerNavGraph = {
   readonly level: PlatformerLevel;
   readonly profile: TraversalProfile;
   readonly nodes: readonly NavNode[];
+  readonly spans: readonly NavSpan[];
   readonly edges: ReadonlyArray<readonly NavEdge[]>;
   readonly doorsById: ReadonlyMap<string, DoorSpec>;
 };
@@ -117,11 +128,13 @@ export function findTapNavPath(
   }
   const movingRoute = findMovingPlatformPath(graph, from, to, switches, tick, options.broken);
   if (movingRoute) return movingRoute;
-  const planned = findNavPath(graph, from, to, switches, tick, { broken: options.broken });
+  const goal = projectTapToSurface(graph, level, to, switches, tick, options.broken) ?? nearestGoal(graph, to);
+  if (!goal) return undefined;
+  const planned = findPathToGoal(graph, from, goal, switches, tick, { broken: options.broken });
   if (planned) return planned;
   // Static floor nodes don't include dynamic elevations (crates, stunned NPCs, ferries) or feather extra air jumps.
   // Check whether a direct ballistic jump / double-jump from the rider's live `from` reaches a node leading to `to`.
-  return findDynamicLaunchPath(graph, from, to, switches, tick, Boolean(options.feather), options.broken);
+  return findDynamicLaunchPath(graph, from, goal, switches, tick, Boolean(options.feather), options.broken);
 }
 
 export function getPlatformerNavGraph(
@@ -153,16 +166,7 @@ export function buildPlatformerNavGraph(
   const maxPadRise = padMaxRise(profile);
   const doubleVy = profile.jumpSpeed + profile.airJumpSpeed * 0.72;
 
-  type Span = {
-    surfaceId: string;
-    minX: number;
-    maxX: number;
-    topY: number;
-    oneWay: boolean;
-    bouncePad: boolean;
-    nodeIds: number[];
-  };
-  const spans: Span[] = [];
+  const spans: NavSpan[] = [];
 
   const addHorizontalSurface = (rect: Rect, oneWay: boolean, bouncePad: boolean) => {
     const topY = rect.y - rect.height / 2;
@@ -196,7 +200,7 @@ export function buildPlatformerNavGraph(
         nodeIds.push(id);
       }
       if (nodeIds.length) {
-        spans.push({ surfaceId: rect.id, minX, maxX, topY, oneWay, bouncePad, nodeIds });
+        spans.push({ surfaceId: rect.id, minX, maxX, nodeIds });
       }
     }
   };
@@ -235,9 +239,6 @@ export function buildPlatformerNavGraph(
           surfaceId: solid.id,
           minX: Math.min(...rampIds.map(id => nodes[id].x)),
           maxX: Math.max(...rampIds.map(id => nodes[id].x)),
-          topY: solid.y - solid.height / 2,
-          oneWay: false,
-          bouncePad: false,
           nodeIds: rampIds,
         });
       }
@@ -280,7 +281,7 @@ export function buildPlatformerNavGraph(
     }
   }
 
-  const spanByNode = new Map<number, Span>();
+  const spanByNode = new Map<number, NavSpan>();
   for (const span of spans) {
     for (const id of span.nodeIds) spanByNode.set(id, span);
   }
@@ -440,7 +441,14 @@ export function buildPlatformerNavGraph(
     }
   }
 
-  return { level, profile, nodes, edges, doorsById };
+  return { level, profile, nodes, spans, edges, doorsById };
+}
+
+function nearestGoal(graph: PlatformerNavGraph, point: Vec2): NavDestination | undefined {
+  const id = nearestNodeId(graph.nodes, point, false);
+  if (id === undefined) return undefined;
+  const node = graph.nodes[id];
+  return { node, point, standY: node.y };
 }
 
 /**
@@ -455,36 +463,71 @@ export function findNavPath(
   tick: number,
   options: NavSearchOptions = {},
 ): NavWaypoint[] | undefined {
-  if (!graph.nodes.length) return undefined;
+  const goal = nearestGoal(graph, to);
+  return goal && findPathToGoal(graph, from, goal, switches, tick, options);
+}
+
+function findPathToGoal(
+  graph: PlatformerNavGraph, from: Vec2, destination: NavDestination,
+  switches: Readonly<Record<string, number>>, tick: number, options: NavSearchOptions,
+): NavWaypoint[] | undefined {
   const startId = nearestNodeId(graph.nodes, from, true);
-  const goalId = nearestNodeId(graph.nodes, to, false);
-  if (startId === undefined || goalId === undefined) return undefined;
+  if (startId === undefined) return undefined;
 
   const broken = options.broken;
-  const goal = graph.nodes[goalId];
-  if (startId === goalId) {
-    const target = finalWalkTarget(graph, from, goal, to, switches, tick, broken);
-    if (target) return [target];
-    // Open-air tap above this reachable floor node (not blocked by walls, closed doors, or unbroken cracked blocks).
-    if (
-      to.y < goal.y - 1.25
-      && Math.abs(to.x - goal.x) <= 5.0
-      && corridorClear(from, { x: to.x, y: goal.y }, graph.level, graph.profile)
-      && edgeBlockersClear(
-        crossedRects(from, { x: to.x, y: goal.y }, graph.level.doors, graph.profile),
-        crossedRects(from, { x: to.x, y: goal.y }, graph.level.breakables ?? [], graph.profile),
-        graph,
-        switches,
-        tick,
-        broken,
-      )
-    ) {
-      return [{ x: goal.x, y: goal.y, action: 'walk' }];
-    }
-    return undefined;
-  }
+  const { node: goal, point: to } = destination;
+  if (startId === goal.id) return walkOnGoalNode(graph, from, destination, switches, tick, broken);
 
-  const allowDoubleJump = options.allowDoubleJump ?? true;
+  const path = searchEdges(graph, startId, goal, edge =>
+    (edge.action !== 'doubleJump' || options.allowDoubleJump !== false)
+    && edgeBlockersClear(edge.doorIds, edge.breakableIds, graph, switches, tick, broken));
+  if (!path) return undefined;
+  const start = graph.nodes[startId];
+  if (needsLaunchApproach(path[0].action, from, start) && walkSegmentClear(graph, from, start, switches, tick, broken)) {
+    path.unshift({ x: start.x, y: start.y, action: 'walk' });
+  }
+  if (Math.hypot(to.x - goal.x, to.y - goal.y) > 0.25) {
+    const target = finalWalkTarget(graph, goal, destination, switches, tick, broken);
+    if (target) path.push(target);
+  }
+  return path;
+}
+
+function walkOnGoalNode(
+  graph: PlatformerNavGraph, from: Vec2, destination: NavDestination,
+  switches: Readonly<Record<string, number>>, tick: number, broken?: Readonly<Record<string, number>>,
+): NavWaypoint[] | undefined {
+  const target = finalWalkTarget(graph, from, destination, switches, tick, broken);
+  if (target) return [target];
+  // A loose tap above this node can initiate a jump if the rider has a clear run-up.
+  const { point, node } = destination;
+  if (point.y >= node.y - 1.25 || Math.abs(point.x - node.x) > 5) return undefined;
+  if (!walkSegmentClear(graph, from, { x: point.x, y: node.y }, switches, tick, broken)) return undefined;
+  return [{ x: node.x, y: node.y, action: 'walk' }];
+}
+
+/** Walk to a takeoff node before launching. Drops can continue forwards past the inset node. */
+function needsLaunchApproach(action: NavEdgeAction, from: Vec2, start: NavNode): boolean {
+  return action !== 'walk' && action !== 'drop'
+    && Math.abs(from.x - start.x) > 0.22 && Math.abs(from.y - start.y) <= 0.35;
+}
+
+function popLowestScore(open: number[], scores: Float64Array): number {
+  let best = 0;
+  for (let i = 1; i < open.length; i++) {
+    const a = open[i];
+    const b = open[best];
+    if (scores[a] < scores[b] || (scores[a] === scores[b] && a < b)) best = i;
+  }
+  const node = open[best];
+  open[best] = open[open.length - 1];
+  open.pop();
+  return node;
+}
+
+function searchEdges(
+  graph: PlatformerNavGraph, startId: number, goal: NavNode, traversable: (edge: NavEdge) => boolean,
+): NavWaypoint[] | undefined {
   const n = graph.nodes.length;
   const gScore = new Float64Array(n).fill(Infinity);
   const fScore = new Float64Array(n).fill(Infinity);
@@ -497,65 +540,20 @@ export function findNavPath(
   fScore[startId] = Math.hypot(goal.x - graph.nodes[startId].x, goal.y - graph.nodes[startId].y);
 
   while (open.length > 0) {
-    // Deterministic lowest-f tie-broken by lowest node id.
-    let bestPos = 0;
-    for (let i = 1; i < open.length; i++) {
-      const a = open[i];
-      const b = open[bestPos];
-      if (fScore[a] < fScore[b] || (fScore[a] === fScore[b] && a < b)) {
-        bestPos = i;
-      }
-    }
-    const current = open[bestPos];
-    open[bestPos] = open[open.length - 1];
-    open.pop();
-
-    if (current === goalId) {
+    const current = popLowestScore(open, fScore);
+    if (current === goal.id) {
       const path: NavWaypoint[] = [];
-      let cursor = goalId;
-      while (cursor !== startId && cursor >= 0) {
+      for (let cursor = current; cursor !== startId; cursor = cameFrom[cursor]) {
         const node = graph.nodes[cursor];
-        path.push({ x: node.x, y: node.y, action: viaAction[cursor] ?? 'walk' });
-        cursor = cameFrom[cursor];
+        path.push({ x: node.x, y: node.y, action: viaAction[cursor]! });
       }
-      path.reverse();
-      // Preserve the takeoff/launch node when replanning mid-approach before a jump/pad/one-way drop
-      // so actors walk all the way to the validated ledge edge instead of jumping early into overhangs.
-      // Never prepend a backwards walk before an edge `drop` (walking past the inset node toward the lip is expected).
-      if (path.length > 0 && path[0].action !== 'walk' && path[0].action !== 'drop') {
-        const startNode = graph.nodes[startId];
-        if (
-          Math.abs(from.x - startNode.x) > 0.22
-          && Math.abs(from.y - startNode.y) <= 0.35
-          && corridorClear(from, startNode, graph.level, graph.profile)
-          && edgeBlockersClear(
-            crossedRects(from, startNode, graph.level.doors, graph.profile),
-            crossedRects(from, startNode, graph.level.breakables ?? [], graph.profile),
-            graph,
-            switches,
-            tick,
-            broken,
-          )
-        ) {
-          path.unshift({ x: startNode.x, y: startNode.y, action: 'walk' });
-        }
-      }
-      // Append exact destination point on the same floor span so tap-to-move lands cleanly where tapped.
-      const last = path[path.length - 1];
-      if (!last || Math.hypot(to.x - last.x, to.y - last.y) > 0.25) {
-        const target = finalWalkTarget(graph, goal, goal, to, switches, tick, broken);
-        if (target) path.push(target);
-      }
-      return path;
+      return path.reverse();
     }
 
-    if (closed[current]) continue;
     closed[current] = 1;
 
     for (const edge of graph.edges[current]) {
-      if (closed[edge.to]) continue;
-      if (!allowDoubleJump && edge.action === 'doubleJump') continue;
-      if (!edgeBlockersClear(edge.doorIds, edge.breakableIds, graph, switches, tick, broken)) continue;
+      if (closed[edge.to] || !traversable(edge)) continue;
 
       const tentativeG = gScore[current] + edge.cost;
       if (tentativeG < gScore[edge.to]) {
@@ -575,18 +573,25 @@ export function findNavPath(
 function finalWalkTarget(
   graph: PlatformerNavGraph,
   from: Vec2,
-  goal: NavNode,
-  to: Vec2,
+  destination: NavDestination,
   switches: Readonly<Record<string, number>>,
   tick: number,
   broken?: Readonly<Record<string, number>>,
 ): NavWaypoint | undefined {
-  if (Math.abs(to.y - goal.y) > 1.25 || Math.abs(to.x - goal.x) > 2.4) return undefined;
-  const target = { x: to.x, y: goal.y, action: 'walk' } as const;
-  if (!corridorClear(from, target, graph.level, graph.profile)) return undefined;
-  const doorIds = crossedRects(from, target, graph.level.doors, graph.profile);
-  const breakableIds = crossedRects(from, target, graph.level.breakables ?? [], graph.profile);
-  return edgeBlockersClear(doorIds, breakableIds, graph, switches, tick, broken) ? target : undefined;
+  const { point: to, node: goal, standY } = destination;
+  if (Math.abs(to.y - standY) > 1.25 || Math.abs(to.x - goal.x) > 2.4) return undefined;
+  const target = { x: to.x, y: standY, action: 'walk' } as const;
+  return walkSegmentClear(graph, from, target, switches, tick, broken) ? target : undefined;
+}
+
+function walkSegmentClear(
+  graph: PlatformerNavGraph, from: Vec2, to: Vec2, switches: Readonly<Record<string, number>>,
+  tick: number, broken?: Readonly<Record<string, number>>,
+): boolean {
+  if (!corridorClear(from, to, graph.level, graph.profile)) return false;
+  const doorIds = crossedRects(from, to, graph.level.doors, graph.profile);
+  const breakableIds = crossedRects(from, to, graph.level.breakables ?? [], graph.profile);
+  return edgeBlockersClear(doorIds, breakableIds, graph, switches, tick, broken);
 }
 
 function findMovingPlatformPath(
@@ -732,14 +737,12 @@ function pathLength(from: Vec2, path: readonly NavWaypoint[]): number {
 function findDynamicLaunchPath(
   graph: PlatformerNavGraph,
   from: Vec2,
-  to: Vec2,
+  goal: NavDestination,
   switches: Readonly<Record<string, number>>,
   tick: number,
   feather: boolean,
   broken?: Readonly<Record<string, number>>,
 ): NavWaypoint[] | undefined {
-  const goalId = nearestNodeId(graph.nodes, to, false);
-  if (goalId === undefined) return undefined;
   const p = graph.profile;
   const maxSingleRise = singleJumpMaxRise(p);
   const maxRise = feather ? FEATHER_JUMP_MAX_RISE : doubleJumpMaxRise(p);
@@ -774,11 +777,11 @@ function findDynamicLaunchPath(
     if (!edgeBlockersClear(doorIds, breakableIds, graph, switches, tick, broken)) continue;
 
     let tail: NavWaypoint[] | undefined;
-    if (node.id === goalId) {
-      const finalStep = finalWalkTarget(graph, node, node, to, switches, tick, broken);
+    if (node.id === goal.node.id) {
+      const finalStep = finalWalkTarget(graph, node, goal, switches, tick, broken);
       tail = finalStep && Math.hypot(finalStep.x - node.x, finalStep.y - node.y) > 0.25 ? [finalStep] : [];
     } else {
-      tail = findNavPath(graph, node, to, switches, tick, { broken });
+      tail = findPathToGoal(graph, node, goal, switches, tick, { broken });
     }
     if (!tail) continue;
 

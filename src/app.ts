@@ -752,6 +752,12 @@ export class BeatApp {
     this.renderer.setTapTarget(undefined);
   }
 
+  private updateTapMarker(): void {
+    const { target, rejectedTarget } = this.tapMoveState;
+    if (rejectedTarget) this.renderer.flashRejectedTap(rejectedTarget);
+    else this.renderer.setTapTarget(target);
+  }
+
   /**
    * Overrides movement towards a stored world tap target. Caller (the override
    * dispatcher) only invokes this when the registry routes the active profile
@@ -762,12 +768,13 @@ export class BeatApp {
     const player = renderSnapshot?.players.find((p) => p.playerId === this.localPlayerId)
       ?? this.lastSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
     const rules = this.ruleset;
+    const previousTarget = this.tapMoveState.target;
     const next = applyTapMove(this.tapMoveState, input, player, {
       movementMode: this.activeControlModes()?.movement,
       turnSpeedDegrees: rules?.player.movement.turnSpeedDegrees,
       tickRate: rules?.tickRate,
     });
-    this.renderer.setTapTarget(this.tapMoveState.target);
+    if (previousTarget !== this.tapMoveState.target) this.updateTapMarker();
     return next;
   }
 
@@ -1382,7 +1389,7 @@ export class BeatApp {
           player,
           waypoints,
         );
-        this.renderer.setTapTarget(this.tapMoveState.target);
+        this.updateTapMarker();
       });
       this.unsubscribePointerWorld = () => {
         sub();

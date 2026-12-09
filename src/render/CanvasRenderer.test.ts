@@ -36,6 +36,44 @@ it('shows the impact frame, holds it for at most 60 ms and continues sampling sn
   renderer.destroy();
 });
 
+it('draws a rejected tap at its world point for 400 ms and replaces it on the next tap', () => {
+  let now = 100;
+  let frame = () => {};
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.stubGlobal('window', { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { frame = cb; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  const ctx = {
+    clearRect() {}, fillRect() {}, fillText() {}, setTransform() {}, save() {}, restore() {},
+    beginPath() {}, stroke() {}, fill() {}, moveTo: vi.fn(), lineTo: vi.fn(), arc: vi.fn(),
+  };
+  const canvas = {
+    getContext: () => ctx, getBoundingClientRect: () => ({ width: 240, height: 240 }),
+    clientWidth: 240, clientHeight: 240,
+  };
+  const renderer = new CanvasRenderer(canvas as unknown as HTMLCanvasElement);
+  renderer.setGameModule({ id: 'test', version: 1, camera: { mode: 'fit-world' }, worldBounds: { width: 20, height: 20 }, render() {} });
+  renderer.setTapTarget({ x: 0, y: 0 });
+  renderer.flashRejectedTap({ x: 2, y: 1 });
+  renderer.start();
+  // (2, 1) projects to (140, 130) at this zoom.
+  expect(ctx.moveTo.mock.calls).toEqual([[134, 124], [146, 124]]);
+  expect(ctx.lineTo.mock.calls).toEqual([[146, 136], [134, 136]]);
+  expect(ctx.arc).not.toHaveBeenCalled();
+  now += 399;
+  frame();
+  expect(ctx.lineTo).toHaveBeenCalledTimes(4);
+  now++;
+  frame();
+  expect(ctx.lineTo).toHaveBeenCalledTimes(4);
+  renderer.flashRejectedTap({ x: 2, y: 1 });
+  renderer.setTapTarget({ x: 0, y: 0 });
+  frame();
+  expect(ctx.arc).toHaveBeenCalledTimes(2);
+  expect(ctx.lineTo).toHaveBeenCalledTimes(4);
+  renderer.destroy();
+});
+
 it('renders player chat speech bubbles anchored above snapshot players and expires them after TTL', () => {
   let now = 1_000;
   let frame: () => void = () => {};

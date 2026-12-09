@@ -56,6 +56,7 @@ describe('platformer tap-to-move hardening', () => {
     expect(arrived.slotPresses).toEqual([]);
     expect(arrived.moveX).toBe(0);
     expect(state.target).toBeUndefined();
+    expect(state.rejectedTarget).toBeUndefined();
   });
 
   it('clears a modest wall in a single jump without wasting double jump', () => {
@@ -100,6 +101,7 @@ describe('platformer tap-to-move hardening', () => {
     const manual = applyTapMove(state, { ...neutralInput(), moveX: -1 }, { x: 0, y: 0, vx: 0, vy: 0, facingDx: 1, facingDy: 0, anim: { clip: 'idle', startTick: 0 } }, { movementMode: 'platform' });
     expect(manual.moveX).toBe(-1);
     expect(state.target).toBeUndefined();
+    expect(state.rejectedTarget).toBeUndefined();
   });
 
   it('follows A* planned waypoints across walk, jump, oneWayDrop, and arrival without stray end-hops', () => {
@@ -187,6 +189,7 @@ describe('platformer tap-to-move hardening', () => {
     expect(transitioned.moveX).toBe(0);
     expect(transitioned.slotPresses).toEqual([]);
     expect(state.target).toBeUndefined();
+    expect(state.rejectedTarget).toBeUndefined();
   });
 
   it('never jumps repeatedly in place when unreachable or blocked on a jump waypoint', () => {
@@ -194,6 +197,7 @@ describe('platformer tap-to-move hardening', () => {
     const gated = createTapMoveState();
     setTapMoveTarget(gated, { x: 8, y: 2.0 }, { x: 0, y: 2.0 }, []);
     expect(gated.target).toBeUndefined();
+    expect(gated.rejectedTarget).toEqual({ x: 8, y: 2 });
 
     // 2. Blocked jump waypoint caps retries at 2 instead of looping 5+ jumps in place.
     const blockedWp = createTapMoveState();
@@ -215,6 +219,7 @@ describe('platformer tap-to-move hardening', () => {
     }
     expect(wpJumps).toBeLessThanOrEqual(2);
     expect(blockedWp.target).toBeUndefined();
+    expect(blockedWp.rejectedTarget).toEqual({ x: 0, y: -3 });
   });
 
   it('stops a blocked walk without turning the tap into a jump', () => {

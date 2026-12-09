@@ -21,6 +21,7 @@ import type { PlatformerState } from './state';
 import { createPlatformerPredictor } from './predictor';
 import { alignRemoteRiderX, wayfindingPostTopY } from './render';
 import { NpcActor } from './npcs';
+import { getPlatformerNavGraph } from './navGraph';
 import {
   bossFixture,
   cavernFixture,
@@ -257,6 +258,58 @@ it('climbs onto an elevated shelf via tap-to-move from a crate underneath or wit
   until(feathered, s => ((s.gameState as PlatformerState).riders[0].featherUntil ?? 0) > s.tick, 10);
   const rFeather = playTap(feathered, { x: 19.5, y: -1.0 }, 90);
   expect(rFeather.frames.some(s => (s.gameState as PlatformerState).switches['surge-switch'] !== undefined)).toBe(true);
+});
+
+it('drops to the first shelf below a tap in open air', () => {
+  const m = match(undefined, cavernFixture.id);
+  m.add('rider', -11, -0.3);
+  m.advance(6);
+  const { route, frames } = playTap(m, { x: -11, y: 1.2 }, 60);
+  expect(route?.some(wp => wp.action === 'oneWayDrop')).toBe(true);
+  const final = frames.at(-1)!.players[0];
+  expect(final.y).toBeCloseTo(3.47, 1);
+  expect(final.vy).toBeCloseTo(0);
+});
+
+for (const { id } of startingLevels) {
+  const graph = getPlatformerNavGraph(levelById(id));
+  const spanByNode = new Map(graph.spans.flatMap(span => span.nodeIds.map(node => [node, span] as const)));
+  for (const a of graph.nodes) {
+    const launch = spanByNode.get(a.id)!;
+    for (const edge of graph.edges[a.id]) {
+      const b = graph.nodes[edge.to];
+      if (edge.action !== 'jump' || edge.doorIds.length || edge.breakableIds.length || Math.abs(b.y - a.y) > 0.45) continue;
+      const landing = spanByNode.get(b.id)!;
+      if (launch.maxX >= landing.minX && landing.maxX >= launch.minX) continue;
+      it(`lands a level tap across the ${a.surfaceId}–${b.surfaceId} gap in ${id} (edge ${a.id}–${b.id})`, () => {
+        const m = match(undefined, id);
+        const first = graph.nodes[launch.nodeIds[0]];
+        const last = graph.nodes[launch.nodeIds[launch.nodeIds.length - 1]];
+        m.add('rider', (first.x + last.x) / 2, (first.y + last.y) / 2);
+        const before = m.advance(6).players[0];
+        const { frames } = playTap(m, b, 360);
+        expect(frames.some(({ players: [r] }) => r.respawnTick === before.respawnTick
+          && Math.abs(r.x - b.x) < 0.65 && Math.abs(r.y - b.y) < 0.35 && Math.abs(r.vy) < 0.05)).toBe(true);
+      });
+    }
+  }
+}
+
+it.each([-1, 1])('runs up and lands a level gap tap in direction %i', direction => {
+  const level = {
+    ...ferryFixture, id: 'fixture-level-gap', movingPlatforms: [], doors: [], hazards: [],
+    solids: [-1, 1].map(side => ({ id: 'bank' + side, x: side * 6.5, y: 5, width: 10, height: 4 })),
+  };
+  cleanup.push(registerPlatformerLevel(level));
+  const m = match(undefined, level.id);
+  m.add('rider', -direction * 6.5, 2.29);
+  m.advance(6);
+  const { jumps, frames } = playTap(m, { x: direction * 4, y: 2.29 }, 80);
+  const final = frames.at(-1)!.players[0];
+  expect(jumps).toBe(1);
+  expect(final.x).toBeCloseTo(direction * 4, 0);
+  expect(final.y).toBeCloseTo(2.29, 1);
+  expect(final.vy).toBeCloseTo(0);
 });
 
 it('boards moving ferry via tap-to-move, avoids stray post-climb jumps, and jumps directly from crown-perch to catwalks', () => {
