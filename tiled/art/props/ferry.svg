@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="448" height="108" viewBox="0 0 448 108">
+  <title>Floodgate ferry</title>
+  <g id="art">
+    <path d="M9 32H439L392 102H56Z" fill="#a54e3f" stroke="#282938" stroke-width="10" stroke-linejoin="round"/>
+    <path d="M27 52H421L411 67H37Z" fill="#e57746"/>
+    <path d="M47 81H401L391 96H57Z" fill="#63313a"/>
+    <rect x="3" y="3" width="442" height="42" rx="5" fill="#c3814f" stroke="#3b2c37" stroke-width="6"/>
+    <path d="M7 10H441" stroke="#ffe4a3" stroke-width="13"/>
+    <path d="M35 17V42M132 17V42M224 17V42M316 17V42M413 17V42" stroke="#764237" stroke-width="6"/>
+    <g fill="#442e38" stroke="#ffbb66" stroke-width="4">
+      <circle cx="161" cy="63" r="9"/><circle cx="224" cy="63" r="9"/><circle cx="287" cy="63" r="9"/>
+    </g>
+    <g id="fender" transform="translate(94 54)" fill="none">
+      <circle r="26" stroke="#212635" stroke-width="20"/>
+      <circle r="26" stroke="#4d5160" stroke-width="10"/>
+      <path d="M-25 -5Q-20 -26 -1 -26" stroke="#898395" stroke-width="5"/>
+      <path d="M0 -41V-17" stroke="#fae0aa" stroke-width="9"/>
+    </g>
+    <use xlink:href="#fender" x="260"/>
+  </g>
+</svg>

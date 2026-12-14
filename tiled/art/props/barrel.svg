@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <title>Powder barrel</title>
+  <g id="art">
+    <path d="M23 7H105Q132 64 105 121H23Q-4 64 23 7Z" stroke="#39242f" stroke-width="7" fill="#a02e2b"/>
+    <path d="M29 9H88Q100 65 88 118H29Q8 65 29 9" fill="#db4736"/>
+    <path d="M42 8Q28 60 42 118M81 8Q88 60 81 118" fill="none" stroke="#872835" stroke-width="5"/>
+    <path d="M30 11Q12 65 30 117" fill="none" stroke="#ff8961" stroke-width="6"/>
+    <path d="M17 16H111L116 34H12ZM12 94H116L111 112H17Z" fill="#475365" stroke="#302532" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M18 18H110M15 96H113" stroke="#b8b2a1" stroke-width="5"/>
+    <path d="M64 28L100 64L64 100L28 64Z" fill="#ffd46a" stroke="#572630" stroke-width="5"/>
+    <path d="M63 40L80 57L71 58L78 69L54 89L60 70L48 70Z" fill="#912735"/>
+  </g>
+</svg>

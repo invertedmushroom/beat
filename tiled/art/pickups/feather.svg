@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="112" height="112" viewBox="0 0 112 112">
+  <title>Feather</title>
+  <g id="art">
+    <path d="M19 93Q11 36 58 16Q78 7 104 8L96 43L74 57L93 54Q76 86 43 90L47 76L30 93Z" fill="#80f2c5" stroke="#173e4b" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M24 80Q20 22 96 12L62 40L45 43L51 48Z" fill="#eaffc6"/>
+    <path d="M10 102L78 32" stroke="#305265" stroke-width="13" stroke-linecap="round"/>
+    <path d="M9 101L73 36" stroke="#ffe392" stroke-width="6" stroke-linecap="round"/>
+  </g>
+</svg>

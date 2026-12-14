@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="56" height="162" viewBox="0 0 56 162">
+  <title>Gatekeeper · gauntlet</title>
+  <g id="art">
+    <g stroke="#211e31" stroke-width="7" stroke-linejoin="round">
+      <rect x="11" y="13" width="38" height="130" rx="15" fill="#674355"/>
+      <path d="M4 20L19 4H52V62H4Z" fill="#a66449"/>
+      <path d="M5 92H51V142L39 158H5Z" fill="#89493a"/>
+    </g>
+    <path d="M9 22L20 9H47V23ZM9 97H48V109H9Z" fill="#efac58"/>
+    <path d="M17 70H43M17 82H43M13 122H40M13 136H35" stroke="#382732" stroke-width="7"/>
+    <circle cx="28" cy="42" r="10" fill="#483240"/>
+    <circle cx="28" cy="42" r="5" fill="#ffd47a"/>
+  </g>
+</svg>

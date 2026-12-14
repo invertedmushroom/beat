@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <title>Quayside crate</title>
+  <g id="art">
+    <rect x="3" y="3" width="122" height="122" rx="8" fill="#683d2c" stroke="#382832" stroke-width="6"/>
+    <rect x="9" y="9" width="110" height="106" fill="#c47b3f"/>
+    <path d="M12 38H116M12 65H116M12 92H116" stroke="#643a2c" stroke-width="6"/>
+    <path d="M12 42H116M12 69H116M12 96H116" stroke="#eca658" stroke-width="3"/>
+    <path d="M22 22L106 106M22 106L106 22" stroke="#633729" stroke-width="24"/>
+    <path d="M22 22L106 106M22 106L106 22" stroke="#f2bc71" stroke-width="14"/>
+    <path d="M12 12H116V116H12Z" stroke="#edaa5b" stroke-width="12" fill="none"/>
+    <path d="M9 10H119" stroke="#ffdf91" stroke-width="6"/>
+    <g fill="#4a3840">
+      <path d="M5 5H30V16H16V30H5Z M123 5H98V16H112V30H123Z M5 123H30V112H16V98H5Z M123 123H98V112H112V98H123Z"/>
+      <circle cx="64" cy="64" r="6"/>
+    </g>
+    <path d="M9 11H14M114 11H119M9 116H14M114 116H119" stroke="#ffdb86" stroke-width="5"/>
+  </g>
+</svg>

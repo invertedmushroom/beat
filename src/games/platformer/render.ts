@@ -12,13 +12,14 @@ import {
   isDoorOpen,
   isSwitchActive,
   type AnchorSpec,
-  type CrateSpec,
   type NpcSpec,
-  type PickupSpec,
   type PlatformerLevel,
   type Rect,
 } from './levelSchema';
-import { plannedBossAttack } from './boss';
+import { createArtwork, type PlatformerArt } from './render/artwork';
+import { harbour } from './render/environment';
+import { drawCrates, drawFerry, drawPickups } from './render/props';
+import { drawBoss, drawBossHud } from './render/gatekeeper';
 import { activeEncounterBubbles } from './encounters';
 import { DRONE_CHARGE_TICKS, npcTraversalProfile } from './npcs';
 import { findTapNavPath, getPlatformerNavGraph, prepareLandingWalk, type NavEdgeAction } from './navGraph';
@@ -39,28 +40,6 @@ function block(c: Ctx, cam: CameraState, rect: Rect, fill: string, trim: string)
   c.fillStyle = trim;
   c.fillRect(-w / 2, -h / 2, w, Math.min(h, cam.scale * 0.12));
   c.restore();
-}
-
-function harbour(c: Ctx, cam: CameraState, palette: PlatformerLevel['sky']) {
-  const { viewportWidth: w, viewportHeight: h } = cam;
-  const sky = c.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, palette[0]); sky.addColorStop(0.65, palette[1]); sky.addColorStop(1, palette[2]);
-  c.fillStyle = sky; c.fillRect(0, 0, w, h);
-  c.fillStyle = '#ffdb99';
-  c.beginPath(); c.arc(w * 0.73 - cam.x * 2, h * 0.27, h * 0.07, 0, Math.PI * 2); c.fill();
-  for (const [layer, color] of ['#77657a', '#51576a'].entries()) {
-    c.fillStyle = color; c.beginPath(); c.moveTo(-2, h);
-    const unit = cam.scale * 2.4;
-    for (let i = -10; i < w / unit + 12; i++) {
-      const px = i * unit - cam.x * (2 + 3 * layer);
-      c.lineTo(px, h * (0.50 + layer * 0.09 + Math.sin(i * 2.1 + layer) * 0.045));
-    }
-    c.lineTo(w + 2, h); c.closePath(); c.fill();
-  }
-  const water = worldToViewport(cam, 0, 5.4).y;
-  c.fillStyle = '#28606b'; c.fillRect(0, water, w, h);
-  c.fillStyle = '#78b6ac';
-  for (let i = 0; i < 17; i++) c.fillRect(((i * 131 - cam.x * 7) % w + w) % w, water + (i % 5) * 9, 14 + i % 4 * 8, 2);
 }
 
 function portal(c: Ctx, cam: CameraState, rect: Rect, lit: boolean) {
@@ -87,19 +66,6 @@ function quay(c: Ctx, cam: CameraState, rect: Rect) {
     }
   }
   c.stroke(); c.restore();
-}
-
-function drawFerry(c: Ctx, cam: CameraState, deck: Rect) {
-  const p = worldToViewport(cam, deck.x, deck.y);
-  const s = cam.scale, half = deck.width * s / 2;
-  c.fillStyle = '#924d3c'; c.beginPath();
-  c.moveTo(p.x - half, p.y); c.lineTo(p.x - half + s * 0.38, p.y + s * 0.57);
-  c.lineTo(p.x + half - s * 0.38, p.y + s * 0.57); c.lineTo(p.x + half, p.y); c.closePath(); c.fill();
-  block(c, cam, deck, '#ac6850', '#f0d7a1');
-  c.strokeStyle = '#463d42'; c.lineWidth = s * 0.09;
-  for (const offset of [-0.95, 0.95]) {
-    c.beginPath(); c.arc(p.x + offset * s, p.y + s * 0.14, s * 0.18, 0, Math.PI * 2); c.stroke();
-  }
 }
 
 function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, tick: number) {
@@ -186,43 +152,6 @@ function wayfinding(c: Ctx, cam: CameraState, level: PlatformerLevel) {
   c.fillStyle = '#ffe5ae'; c.fillText(level.name, pos.x, pos.y - 3);
 }
 
-function drawPickups(c: Ctx, cam: CameraState, pickups: readonly PickupSpec[] | undefined, state: PlatformerState, tick: number) {
-  if (!pickups?.length) return;
-  for (const pickup of pickups) {
-    const readyAt = state.pickups?.[pickup.id] ?? 0;
-    const ready = readyAt <= tick;
-    const bob = ready ? Math.sin(tick * 0.14 + pickup.x) * 0.12 : 0;
-    const p = worldToViewport(cam, pickup.x, pickup.y + bob);
-    const r = cam.scale * 0.34;
-    const color = pickup.kind === 'swift' ? '#67e8f9' : '#9ef3ce';
-    const trim = pickup.kind === 'swift' ? '#cffafe' : '#fef08a';
-    c.save();
-    if (!ready) {
-      const progress = Math.max(0, Math.min(1, 1 - (readyAt - tick) / pickup.respawnTicks));
-      c.strokeStyle = 'rgba(200, 225, 230, 0.35)';
-      c.lineWidth = Math.max(1.5, cam.scale * 0.06);
-      c.beginPath();
-      c.arc(p.x, p.y, r * 0.9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
-      c.stroke();
-      c.restore();
-      continue;
-    }
-    c.translate(p.x, p.y);
-    c.fillStyle = color;
-    c.strokeStyle = trim;
-    c.lineWidth = Math.max(1.5, cam.scale * 0.06);
-    c.beginPath();
-    c.moveTo(0, -r);
-    c.lineTo(r * 0.78, 0);
-    c.lineTo(0, r);
-    c.lineTo(-r * 0.78, 0);
-    c.closePath();
-    c.fill();
-    c.stroke();
-    c.restore();
-  }
-}
-
 function drawAnchors(c: Ctx, cam: CameraState, anchors: readonly AnchorSpec[] | undefined, tick: number) {
   if (!anchors?.length) return;
   for (const anchor of anchors) {
@@ -267,92 +196,6 @@ function drawBreakables(c: Ctx, cam: CameraState, breakables: readonly Rect[] | 
     c.strokeStyle = 'rgba(255, 206, 130, 0.55)';
     c.lineWidth = Math.max(1, cam.scale * 0.035);
     c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
-    c.restore();
-  }
-}
-
-function drawCrates(c: Ctx, cam: CameraState, specs: readonly CrateSpec[] | undefined, state: PlatformerState, tick: number) {
-  if (!specs?.length || !state.crates) return;
-  for (const spec of specs) {
-    const live = state.crates[spec.id];
-    if (!live) continue;
-    const isBarrel = spec.kind === 'barrel';
-    const w = spec.width * cam.scale;
-    const h = spec.height * cam.scale;
-    if (live.respawnAt !== undefined) {
-      // Spent/shattered crate or barrel: draw a dashed ghost silhouette & progress ring at its pad.
-      const pad = worldToViewport(cam, spec.x, spec.y);
-      c.save();
-      c.translate(pad.x, pad.y);
-      c.strokeStyle = isBarrel ? 'rgba(255, 132, 102, 0.45)' : 'rgba(216, 165, 103, 0.42)';
-      c.lineWidth = Math.max(1.25, cam.scale * 0.05);
-      c.setLineDash([4, 4]);
-      c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
-      c.setLineDash([]);
-      if (live.respawnAt > 0 && spec.respawnTicks) {
-        const progress = Math.max(0, Math.min(1, 1 - (live.respawnAt - tick) / spec.respawnTicks));
-        c.strokeStyle = isBarrel ? '#ff8b6a' : '#ffe599';
-        c.lineWidth = Math.max(2, cam.scale * 0.07);
-        c.beginPath();
-        c.arc(0, 0, Math.min(w, h) * 0.32, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
-        c.stroke();
-      } else {
-        // Trigger-refilled pad (e.g. switch dispenser or boss slam): subtle waiting diamond.
-        const r = Math.min(w, h) * 0.18;
-        c.fillStyle = isBarrel ? 'rgba(255, 145, 110, 0.55)' : 'rgba(158, 243, 206, 0.5)';
-        c.beginPath();
-        c.moveTo(0, -r);
-        c.lineTo(r, 0);
-        c.lineTo(0, r);
-        c.lineTo(-r, 0);
-        c.closePath();
-        c.fill();
-      }
-      c.restore();
-      continue;
-    }
-    const p = worldToViewport(cam, live.x, live.y);
-    c.save();
-    c.translate(p.x, p.y);
-    if (isBarrel) {
-      // Exploding powder barrel: crimson staves, iron hoops, hazard diamond, glowing fuse spark.
-      c.fillStyle = live.heldBy ? '#c94338' : '#a1312a';
-      c.beginPath();
-      c.roundRect(-w / 2, -h / 2, w, h, Math.max(3, cam.scale * 0.18));
-      c.fill();
-      c.fillStyle = '#333b45';
-      c.fillRect(-w / 2 + 1, -h * 0.3, w - 2, Math.max(2.5, h * 0.12));
-      c.fillRect(-w / 2 + 1, h * 0.18, w - 2, Math.max(2.5, h * 0.12));
-      c.strokeStyle = live.heldBy ? '#ffe599' : '#ff9f7a';
-      c.lineWidth = Math.max(1.5, cam.scale * 0.065);
-      c.stroke();
-      const d = Math.min(w, h) * 0.18;
-      c.fillStyle = '#ffd166';
-      c.beginPath();
-      c.moveTo(0, -d);
-      c.lineTo(d, 0);
-      c.lineTo(0, d);
-      c.lineTo(-d, 0);
-      c.closePath();
-      c.fill();
-      const sparkR = Math.max(2, cam.scale * (0.075 + 0.025 * Math.sin(tick * 0.45 + spec.x)));
-      c.fillStyle = '#fff1a8';
-      c.beginPath();
-      c.arc(0, -h / 2 - sparkR * 0.5, sparkR, 0, Math.PI * 2);
-      c.fill();
-    } else {
-      c.fillStyle = live.heldBy ? '#b9783f' : '#8f5830';
-      c.fillRect(-w / 2, -h / 2, w, h);
-      c.strokeStyle = live.heldBy ? '#ffe599' : '#d8a567';
-      c.lineWidth = Math.max(1.5, cam.scale * 0.075);
-      c.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
-      c.beginPath();
-      c.moveTo(-w / 2 + 2, -h / 2 + 2);
-      c.lineTo(w / 2 - 2, h / 2 - 2);
-      c.moveTo(w / 2 - 2, -h / 2 + 2);
-      c.lineTo(-w / 2 + 2, h / 2 - 2);
-      c.stroke();
-    }
     c.restore();
   }
 }
@@ -505,13 +348,13 @@ function drawTethers(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, state: 
   }
 }
 
-function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
+function drawLevel(art: PlatformerArt, c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number, open: boolean) {
   for (const r of level.solids) quay(c, cam, r);
   drawBreakables(c, cam, level.breakables, state);
   wayfinding(c, cam, level);
   drawMachinery(c, cam, level, state);
   drawAnchors(c, cam, level.anchors, tick);
-  drawPickups(c, cam, level.pickups, state, tick);
+  drawPickups(art, c, cam, level.pickups, state, tick);
   for (const r of level.switches) {
     const pressed = isSwitchActive(r, state.switches, tick);
     const mode = r.mode ?? 'latch';
@@ -553,143 +396,11 @@ function drawLevel(c: Ctx, cam: CameraState, level: PlatformerLevel, state: Plat
     block(c, cam, { ...r, width: 0.08 }, '#acc1af', '#acc1af');
     block(c, cam, { ...r, x: r.x + 0.25, y: r.y - 0.56, width: 0.53, height: 0.32 }, '#f1a65f', '#ffd28a');
   }
-  for (const r of level.movingPlatforms) drawFerry(c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
-  drawCrates(c, cam, level.crates, state, tick);
+  for (const r of level.movingPlatforms) drawFerry(art, c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
+  drawCrates(art, c, cam, level.crates, state, tick);
   drawNpcsAndBolts(c, cam, level.npcs, state, tick);
-  drawBoss(c, cam, level, state, tick);
+  drawBoss(art, c, cam, level, state, tick);
   portal(c, cam, level.exit, open);
-}
-
-function drawBoss(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState, tick: number) {
-  const spec = level.boss;
-  const boss = state.boss;
-  if (!spec || !boss) return;
-
-  const p = worldToViewport(cam, boss.x, boss.y);
-  const s = cam.scale;
-  const w = spec.width * s;
-  const h = spec.height * s;
-  const phaseColor = boss.phase === 3 ? '#ff5d6c' : boss.phase === 2 ? '#ffb347' : '#f5d061';
-  const flashing = boss.invulnUntil !== undefined && boss.invulnUntil > tick && Math.floor(tick / 2) % 2 === 0;
-
-  c.save();
-  // Attack telegraphs drawn behind the boss body.
-  if (boss.state === 'telegraph') {
-    const upcoming = plannedBossAttack(boss.phase, boss.attackIndex);
-    if (upcoming === 'volley') {
-      const dx = boss.aimDx ?? boss.facing;
-      const dy = boss.aimDy ?? 0;
-      const from = worldToViewport(cam, boss.x + dx * (spec.width / 2), boss.y - 0.35 + dy * 0.4);
-      const to = worldToViewport(cam, boss.x + dx * 12, boss.y - 0.35 + dy * 12);
-      c.strokeStyle = 'rgba(255, 110, 96, 0.72)';
-      c.lineWidth = Math.max(1.5, s * 0.06);
-      c.setLineDash([7, 5]);
-      c.beginPath();
-      c.moveTo(from.x, from.y);
-      c.lineTo(to.x, to.y);
-      c.stroke();
-      c.setLineDash([]);
-    } else if (upcoming === 'leap' && boss.targetX !== undefined) {
-      const land = worldToViewport(cam, boss.targetX, spec.y + spec.height / 2);
-      c.strokeStyle = 'rgba(255, 160, 80, 0.85)';
-      c.lineWidth = Math.max(2, s * 0.07);
-      c.beginPath();
-      c.ellipse(land.x, land.y, spec.width * s * 0.55, s * 0.22, 0, 0, Math.PI * 2);
-      c.stroke();
-    } else if (upcoming === 'charge') {
-      const dir = boss.facing;
-      const tipX = p.x + dir * (w * 0.9);
-      c.strokeStyle = '#ff8b5a';
-      c.lineWidth = Math.max(2.5, s * 0.09);
-      c.beginPath();
-      c.moveTo(p.x + dir * (w * 0.52), p.y - h * 0.12);
-      c.lineTo(tipX, p.y);
-      c.lineTo(p.x + dir * (w * 0.52), p.y + h * 0.12);
-      c.stroke();
-    }
-  }
-
-  if (boss.state === 'defeated') {
-    c.globalAlpha = 0.52;
-    c.fillStyle = '#332c38';
-    c.fillRect(p.x - w / 2, p.y + h * 0.08, w, h * 0.42);
-    c.fillStyle = '#5c4e61';
-    c.fillRect(p.x - w * 0.36, p.y + h * 0.15, w * 0.72, h * 0.14);
-    c.restore();
-    return;
-  }
-
-  // Heavy bronze-iron clockwork chassis.
-  c.fillStyle = flashing ? '#fff3d6' : boss.state === 'vulnerable' ? '#364d59' : '#4a3040';
-  c.fillRect(p.x - w / 2, p.y - h / 2, w, h);
-  c.strokeStyle = boss.state === 'vulnerable' ? '#67e8f9' : phaseColor;
-  c.lineWidth = Math.max(2, s * 0.08);
-  c.strokeRect(p.x - w / 2, p.y - h / 2, w, h);
-
-  // Armored shoulder trim & core furnace window.
-  c.fillStyle = flashing ? '#ffffff' : '#73424c';
-  c.fillRect(p.x - w * 0.48, p.y - h * 0.46, w * 0.96, h * 0.2);
-  c.fillStyle = boss.state === 'dormant' ? '#667580' : phaseColor;
-  const eyeX = p.x + boss.facing * w * 0.18;
-  c.beginPath();
-  c.arc(eyeX, p.y - h * 0.12, s * 0.28, 0, Math.PI * 2);
-  c.fill();
-  c.fillStyle = '#1b1426';
-  c.beginPath();
-  c.arc(eyeX + boss.facing * s * 0.08, p.y - h * 0.12, s * 0.11, 0, Math.PI * 2);
-  c.fill();
-
-  // Exposed glowing crown during vulnerable stomp window.
-  if (boss.state === 'vulnerable') {
-    const pulse = 0.78 + Math.sin(tick * 0.38) * 0.22;
-    c.fillStyle = `rgba(103, 232, 249, ${pulse.toFixed(2)})`;
-    c.beginPath();
-    c.moveTo(p.x - w * 0.34, p.y - h * 0.5);
-    c.lineTo(p.x - w * 0.18, p.y - h * 0.72);
-    c.lineTo(p.x, p.y - h * 0.54);
-    c.lineTo(p.x + w * 0.18, p.y - h * 0.72);
-    c.lineTo(p.x + w * 0.34, p.y - h * 0.5);
-    c.closePath();
-    c.fill();
-    c.fillStyle = '#cffafe';
-    c.font = 'bold 11px system-ui';
-    c.textAlign = 'center';
-    c.fillText('STOMP!', p.x, p.y - h * 0.78);
-  }
-  c.restore();
-}
-
-function drawBossHud(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState) {
-  const spec = level.boss;
-  const boss = state.boss;
-  if (!spec || !boss || boss.state === 'dormant' || boss.state === 'defeated') return;
-  const w = Math.min(280, cam.viewportWidth - 36);
-  const x = (cam.viewportWidth - w) / 2;
-  const y = cam.viewportWidth < 370 ? 184 : 122;
-  c.save();
-  c.fillStyle = 'rgba(22, 16, 30, 0.88)';
-  c.fillRect(x, y, w, 34);
-  c.strokeStyle = boss.phase === 3 ? '#ff5d6c' : boss.phase === 2 ? '#ffb347' : '#f5d061';
-  c.lineWidth = 1.5;
-  c.strokeRect(x, y, w, 34);
-  c.fillStyle = '#ffe5ae';
-  c.font = 'bold 11px system-ui';
-  c.textAlign = 'left';
-  const roman = boss.phase === 3 ? 'III' : boss.phase === 2 ? 'II' : 'I';
-  c.fillText(`${spec.name.toUpperCase()} · PHASE ${roman}`, x + 10, y + 13);
-  c.textAlign = 'right';
-  c.fillStyle = boss.state === 'vulnerable' ? '#67e8f9' : '#d7e7ea';
-  c.fillText(boss.state === 'intro' ? 'AWAKENING' : boss.state === 'vulnerable' ? 'EXPOSED' : `${boss.hp}/${boss.maxHp}`, x + w - 10, y + 13);
-  const segGap = 4;
-  const barW = w - 20;
-  const segW = (barW - segGap * (boss.maxHp - 1)) / boss.maxHp;
-  for (let i = 0; i < boss.maxHp; i++) {
-    c.fillStyle = i < boss.hp
-      ? (boss.phase === 3 ? '#ff5d6c' : boss.phase === 2 ? '#ffb347' : '#9ef3ce')
-      : 'rgba(255, 255, 255, 0.14)';
-    c.fillRect(x + 10 + i * (segW + segGap), y + 19, segW, 9);
-  }
-  c.restore();
 }
 
 export function alignRemoteRiderX(
@@ -868,6 +579,7 @@ function drawNavDebug(
 
 export function createPlatformerClient(config: PlatformerConfig, version = platformer.version): GameClientModule {
   const start = levelById(config.levelId);
+  const art = createArtwork();
   const atlas = new SpriteAtlas(new URL('./ferry-riders.atlas.png?no-inline', import.meta.url).href, manifest);
   const navDebugMode = readNavDebugMode();
   return { id: platformer.id, version, camera: platformer.camera, worldBounds: start.worldBounds,
@@ -955,12 +667,12 @@ export function createPlatformerClient(config: PlatformerConfig, version = platf
     createClientPredictor: async () => (await import('./predictor')).createPlatformerPredictor(config),
     render(c, cam, snapshot, options) {
       const level = findLevel(snapshot?.gameState?.levelId) ?? start;
-      harbour(c, cam, level.sky);
+      harbour(art, c, cam, level);
       if (!snapshot || !isPlatformerState(snapshot.gameState)) return;
       const state = snapshot.gameState;
       const open = areExitSwitchesActive(level, state.switches, snapshot.tick);
       const drawTick = options.visualTick ?? snapshot.tick;
-      drawLevel(c, cam, level, state, drawTick, open);
+      drawLevel(art, c, cam, level, state, drawTick, open);
       if (navDebugMode) drawNavDebug(c, cam, level, state, snapshot.tick, navDebugMode);
       drawTethers(c, cam, snapshot, state);
       drawRiders(c, cam, snapshot, state, level, atlas, options, drawTick);

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="72" viewBox="0 0 80 72">
+  <title>Gatekeeper · eye housing</title>
+  <g id="art">
+    <circle cx="40" cy="36" r="33" fill="#271c2e" stroke="#b56a42" stroke-width="6"/>
+    <path d="M10 26Q40 -14 70 26L64 32Q39 9 16 32Z" fill="#ffc874"/>
+    <path d="M10 48Q40 82 70 48L64 49Q40 62 16 49Z" fill="#804438"/>
+  </g>
+</svg>

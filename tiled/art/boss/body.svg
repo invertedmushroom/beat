@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="220" height="240" viewBox="0 0 220 240">
+  <title>Gatekeeper · chassis</title>
+  <g id="art">
+    <g stroke="#211f32" stroke-width="8" stroke-linejoin="round">
+      <path d="M37 181H93V232H25V211L37 200ZM183 181H127V232H195V211L183 200Z" fill="#624458"/>
+      <path d="M27 48L59 19H161L193 48V146L156 207H64L27 146Z" fill="#4a384c"/>
+      <path d="M30 50V25H55V5H165V25H190V50Z" fill="#ac6447"/>
+      <path d="M33 53H187V99L155 132H65L33 99Z" fill="#6d4547"/>
+      <path d="M48 53H172V92L147 113H73L48 92Z" fill="#2b2838"/>
+      <path d="M57 140L83 123H137L163 140L141 190H79Z" fill="#c47d4a"/>
+    </g>
+    <path d="M65 11H155V27H65ZM36 31H184V41H36Z" fill="#efb765"/>
+    <path d="M70 147L88 135H132L150 147L135 179H85Z" fill="#341f32"/>
+    <path d="M36 211H87V220H36ZM133 211H184V220H133Z" fill="#d58a55"/>
+    <path d="M65 46V19H81V46M139 46V19H155V46" fill="#724342"/>
+    <g fill="#eaa95b">
+      <circle cx="47" cy="106" r="6"/><circle cx="173" cy="106" r="6"/>
+      <circle cx="110" cy="24" r="7"/>
+    </g>
+  </g>
+</svg>

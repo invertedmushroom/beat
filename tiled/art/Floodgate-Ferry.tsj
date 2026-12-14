@@ -1,0 +1,92 @@
+{
+  "version": "1.10",
+  "tiledversion": "1.12.2",
+  "type": "tileset",
+  "name": "Floodgate Ferry",
+  "tilecount": 12,
+  "tilewidth": 1536,
+  "tileheight": 384,
+  "objectalignment": "center",
+  "columns": 0,
+  "margin": 0,
+  "spacing": 0,
+  "grid": {
+    "orientation": "orthogonal",
+    "width": 1,
+    "height": 1
+  },
+  "tiles": [
+    {
+      "id": 0,
+      "image": "props/crate.svg",
+      "imagewidth": 128,
+      "imageheight": 128
+    },
+    {
+      "id": 1,
+      "image": "props/barrel.svg",
+      "imagewidth": 128,
+      "imageheight": 128
+    },
+    {
+      "id": 2,
+      "image": "pickups/feather.svg",
+      "imagewidth": 112,
+      "imageheight": 112
+    },
+    {
+      "id": 3,
+      "image": "pickups/swift.svg",
+      "imagewidth": 112,
+      "imageheight": 112
+    },
+    {
+      "id": 4,
+      "image": "props/ferry.svg",
+      "imagewidth": 448,
+      "imageheight": 108
+    },
+    {
+      "id": 5,
+      "image": "backgrounds/harbour-ridge.svg",
+      "imagewidth": 1536,
+      "imageheight": 384
+    },
+    {
+      "id": 6,
+      "image": "backgrounds/harbour-town.svg",
+      "imagewidth": 1536,
+      "imageheight": 384
+    },
+    {
+      "id": 7,
+      "image": "backgrounds/harbour-docks.svg",
+      "imagewidth": 1536,
+      "imageheight": 384
+    },
+    {
+      "id": 8,
+      "image": "boss/body.svg",
+      "imagewidth": 220,
+      "imageheight": 240
+    },
+    {
+      "id": 9,
+      "image": "boss/arm.svg",
+      "imagewidth": 56,
+      "imageheight": 162
+    },
+    {
+      "id": 10,
+      "image": "boss/eye.svg",
+      "imagewidth": 80,
+      "imageheight": 72
+    },
+    {
+      "id": 11,
+      "image": "boss/crown.svg",
+      "imagewidth": 160,
+      "imageheight": 60
+    }
+  ]
+}
