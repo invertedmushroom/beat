@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="160" viewBox="0 0 80 160">
+  <title>Harbour checkpoint</title>
+  <g id="art">
+    <path d="M10 9V155" stroke="#263141" stroke-width="14"/>
+    <path d="M10 9V155" stroke="#b3d6c6" stroke-width="7"/>
+    <path d="M15 10Q33 1 54 10L76 9L63 27L76 45Q63 50 42 43L15 43Z" fill="#f29746" stroke="#3b2936" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M18 14Q33 9 52 14L67 14" stroke="#ffda87" stroke-width="7" fill="none"/>
+    <path d="M20 31H29V40H20ZM29 22H38V31H29ZM38 31H47V40H38ZM47 22H56V31H47Z" fill="#fff3c0"/>
+    <circle cx="10" cy="10" r="8" fill="#ffdd8f" stroke="#3b2936" stroke-width="4"/>
+    <path d="M1 143H19L21 159H0Z" fill="#373345"/>
+  </g>
+</svg>

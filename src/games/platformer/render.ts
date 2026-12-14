@@ -7,12 +7,9 @@ import { platformer, type PlatformerConfig } from './descriptor';
 import { findLevel, levelById } from './levels';
 import {
   areExitSwitchesActive,
-  doorRequirements,
   ferryX,
   isDoorOpen,
-  isSwitchActive,
   type AnchorSpec,
-  type NpcSpec,
   type PlatformerLevel,
   type Rect,
 } from './levelSchema';
@@ -21,7 +18,9 @@ import { harbour } from './render/environment';
 import { drawCrates, drawFerry, drawPickups } from './render/props';
 import { drawBoss, drawBossHud } from './render/gatekeeper';
 import { activeEncounterBubbles } from './encounters';
-import { DRONE_CHARGE_TICKS, npcTraversalProfile } from './npcs';
+import { block, drawFixtures, drawMachinery } from './render/fixtures';
+import { drawNpcsAndBolts } from './render/npcs';
+import { npcTraversalProfile } from './npcs';
 import { findTapNavPath, getPlatformerNavGraph, prepareLandingWalk, type NavEdgeAction } from './navGraph';
 import { groundJumpForTap } from './airTap';
 import { aimVector, hasFeather, hasSwift, TETHER_RANGE, THROW_SPEED } from './physics';
@@ -29,19 +28,6 @@ import { isPlatformerState, type PlatformerState } from './state';
 import manifest from './rider.json' with { type: 'json' };
 
 type Ctx = CanvasRenderingContext2D;
-function block(c: Ctx, cam: CameraState, rect: Rect, fill: string, trim: string) {
-  const p = worldToViewport(cam, rect.x, rect.y);
-  const w = rect.width * cam.scale, h = rect.height * cam.scale;
-  c.save();
-  c.translate(p.x, p.y);
-  c.rotate(rect.angle ?? 0);
-  c.fillStyle = fill;
-  c.fillRect(-w / 2, -h / 2, w, h);
-  c.fillStyle = trim;
-  c.fillRect(-w / 2, -h / 2, w, Math.min(h, cam.scale * 0.12));
-  c.restore();
-}
-
 function portal(c: Ctx, cam: CameraState, rect: Rect, lit: boolean) {
   const { x, y } = worldToViewport(cam, rect.x, rect.y);
   const s = cam.scale;
@@ -102,28 +88,6 @@ function particles(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, tick: num
       const d = age * cam.scale / 13;
       c.fillRect(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, 3, 3);
     }
-  }
-}
-
-function drawMachinery(c: Ctx, cam: CameraState, level: PlatformerLevel, state: PlatformerState) {
-  for (const deck of level.oneWay) block(c, cam, deck, '#437377', '#acded0');
-  for (const pad of level.bouncePads) {
-    block(c, cam, pad, '#a35b33', '#ffe290');
-    const p = worldToViewport(cam, pad.x, pad.y);
-    c.strokeStyle = '#ffe290'; c.lineWidth = cam.scale * 0.075;
-    c.beginPath(); c.moveTo(p.x - cam.scale * 0.3, p.y - cam.scale * 0.24);
-    c.lineTo(p.x, p.y - cam.scale * 0.53); c.lineTo(p.x + cam.scale * 0.3, p.y - cam.scale * 0.24); c.stroke();
-  }
-  for (const spec of level.presses) {
-    const y = state.presses![spec.id].y;
-    const mount = worldToViewport(cam, spec.x, spec.y - 2);
-    const ram = worldToViewport(cam, spec.x, y - spec.height / 2);
-    c.strokeStyle = '#e2ba88'; c.lineWidth = cam.scale * 0.10;
-    c.beginPath(); c.moveTo(mount.x, mount.y);
-    for (let n = 1; n <= 12; n++) c.lineTo(mount.x + (n % 2 - 0.5) * cam.scale * 0.63, mount.y + (ram.y - mount.y) * n / 12);
-    c.stroke();
-    block(c, cam, { ...spec, y: spec.y - 2, height: 0.28 }, '#485257', '#bd9e75');
-    block(c, cam, { ...spec, y }, '#753f39', '#ffc674');
   }
 }
 
@@ -200,89 +164,6 @@ function drawBreakables(c: Ctx, cam: CameraState, breakables: readonly Rect[] | 
   }
 }
 
-function drawNpcsAndBolts(c: Ctx, cam: CameraState, specs: readonly NpcSpec[] | undefined, state: PlatformerState, tick: number) {
-  if (specs?.length && state.npcs) {
-    for (const spec of specs) {
-      const live = state.npcs[spec.id];
-      if (!live) continue;
-      const p = worldToViewport(cam, live.x, live.y);
-      const w = spec.width * cam.scale;
-      const h = spec.height * cam.scale;
-      const stunned = (live.stunUntil ?? -1) > tick;
-      c.save();
-      c.translate(p.x, p.y);
-      if (spec.kind === 'walker' || spec.kind === 'climber') {
-        // Armored beetle (walker = crimson) or agile cave stalker (climber = teal-violet).
-        const activeFill = spec.kind === 'climber' ? '#3d6b82' : '#b8423a';
-        const activeStroke = spec.kind === 'climber' ? '#8cf0e0' : '#ffb88c';
-        c.fillStyle = stunned ? '#8c765a' : activeFill;
-        c.beginPath();
-        c.roundRect(-w / 2, -h / 2, w, h * 0.82, Math.max(4, cam.scale * 0.24));
-        c.fill();
-        c.strokeStyle = stunned ? '#ffe599' : activeStroke;
-        c.lineWidth = Math.max(1.5, cam.scale * 0.065);
-        c.stroke();
-        if (!stunned) {
-          c.fillStyle = spec.kind === 'climber' ? '#9ef3ce' : '#ffe58f';
-          c.beginPath();
-          c.arc(live.facing * w * 0.26, -h * 0.08, Math.max(2.5, cam.scale * 0.09), 0, Math.PI * 2);
-          c.fill();
-        }
-      } else {
-        // Hover Sentinel drone: bronze chassis + glowing eye + pulsing telegraph beam while charging a lead shot.
-        if (!stunned && (live.chargeTicks ?? 0) > 0 && live.aimDx !== undefined && live.aimDy !== undefined) {
-          const chargeRatio = Math.min(1, (live.chargeTicks ?? 0) / DRONE_CHARGE_TICKS);
-          const end = worldToViewport(cam, live.x + live.aimDx * 8.5, live.y + live.aimDy * 8.5);
-          c.save();
-          c.translate(-p.x, -p.y);
-          c.strokeStyle = `rgba(255, 96, 96, ${(0.35 + 0.55 * chargeRatio).toFixed(2)})`;
-          c.lineWidth = Math.max(1.5, cam.scale * (0.04 + 0.06 * chargeRatio));
-          c.setLineDash([5, 4]);
-          c.beginPath();
-          c.moveTo(p.x, p.y);
-          c.lineTo(end.x, end.y);
-          c.stroke();
-          c.restore();
-        }
-        c.fillStyle = stunned ? '#6b6f78' : '#3a4a5e';
-        c.strokeStyle = stunned ? '#ffe599' : '#ff7b6b';
-        c.lineWidth = Math.max(1.5, cam.scale * 0.075);
-        c.beginPath();
-        c.ellipse(0, 0, w * 0.5, h * 0.44, 0, 0, Math.PI * 2);
-        c.fill();
-        c.stroke();
-        c.fillStyle = stunned ? '#cbd5e1' : '#ff5e5b';
-        c.beginPath();
-        c.arc(live.facing * w * 0.16, 0, Math.max(2.5, cam.scale * 0.11), 0, Math.PI * 2);
-        c.fill();
-      }
-      if (stunned) {
-        c.fillStyle = '#ffe58f';
-        for (let i = 0; i < 3; i++) {
-          const a = tick * 0.22 + (i * Math.PI * 2) / 3;
-          c.beginPath();
-          c.arc(Math.cos(a) * w * 0.36, -h * 0.62 + Math.sin(a) * h * 0.12, Math.max(2, cam.scale * 0.065), 0, Math.PI * 2);
-          c.fill();
-        }
-      }
-      c.restore();
-    }
-  }
-  for (const bolt of state.bolts ?? []) {
-    const p = worldToViewport(cam, bolt.x, bolt.y);
-    c.save();
-    c.fillStyle = '#ff6b5b';
-    c.beginPath();
-    c.arc(p.x, p.y, Math.max(3.5, cam.scale * 0.2), 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = '#fff3c4';
-    c.beginPath();
-    c.arc(p.x, p.y, Math.max(2, cam.scale * 0.1), 0, Math.PI * 2);
-    c.fill();
-    c.restore();
-  }
-}
-
 function drawTethers(c: Ctx, cam: CameraState, snapshot: EngineSnapshot, state: PlatformerState) {
   for (const p of snapshot.players) {
     const motor = state.riders.find(r => r.playerId === p.playerId);
@@ -352,53 +233,13 @@ function drawLevel(art: PlatformerArt, c: Ctx, cam: CameraState, level: Platform
   for (const r of level.solids) quay(c, cam, r);
   drawBreakables(c, cam, level.breakables, state);
   wayfinding(c, cam, level);
-  drawMachinery(c, cam, level, state);
+  drawMachinery(art, c, cam, level, state);
   drawAnchors(c, cam, level.anchors, tick);
   drawPickups(art, c, cam, level.pickups, state, tick);
-  for (const r of level.switches) {
-    const pressed = isSwitchActive(r, state.switches, tick);
-    const mode = r.mode ?? 'latch';
-    const baseFill = mode === 'pressure' ? '#495a63' : '#644b42';
-    const padTrim = pressed ? '#a7f3bd' : mode === 'timed' ? '#7dd3fc' : '#ffc76b';
-    block(c, cam, { ...r, y: r.y + 0.55, height: 0.27 }, baseFill, '#85663e');
-    block(c, cam, { ...r, y: r.y + (pressed ? 0.45 : 0.37), width: Math.max(1.05, r.width * 0.8), height: 0.16 }, '#b78951', padTrim);
-    if (mode === 'timed' && pressed && state.switches[r.id] !== undefined) {
-      const duration = r.durationTicks ?? 150;
-      const ratio = Math.max(0, Math.min(1, 1 - (tick - state.switches[r.id]) / duration));
-      const bar = worldToViewport(cam, r.x, r.y - 0.15);
-      const bw = cam.scale * 1.1;
-      c.fillStyle = '#182b34';
-      c.fillRect(bar.x - bw / 2, bar.y, bw, 4);
-      c.fillStyle = '#7dd3fc';
-      c.fillRect(bar.x - bw / 2, bar.y, bw * ratio, 4);
-    }
-  }
-  for (const r of level.doors) {
-    const raised = isDoorOpen(r, level, state.switches, tick);
-    block(c, cam, { ...r, y: raised ? r.y - r.height : r.y }, '#9e533d', '#ffce90');
-    block(c, cam, { ...r, y: r.y - r.height / 2, width: r.width + 0.36, height: 0.22 }, '#523f3b', '#a28c6d');
-    const reqs = doorRequirements(r);
-    if (reqs.length > 1) {
-      const header = worldToViewport(cam, r.x, r.y - r.height / 2);
-      const spacing = Math.max(6, cam.scale * 0.22);
-      const startX = header.x - ((reqs.length - 1) * spacing) / 2;
-      reqs.forEach((id, idx) => {
-        const sw = level.switches.find(s => s.id === id);
-        const lit = sw ? isSwitchActive(sw, state.switches, tick) : state.switches[id] !== undefined;
-        c.fillStyle = lit ? '#a7f3bd' : '#3a2c2b';
-        c.beginPath();
-        c.arc(startX + idx * spacing, header.y, Math.max(2.5, cam.scale * 0.07), 0, Math.PI * 2);
-        c.fill();
-      });
-    }
-  }
-  for (const r of level.checkpoints) {
-    block(c, cam, { ...r, width: 0.08 }, '#acc1af', '#acc1af');
-    block(c, cam, { ...r, x: r.x + 0.25, y: r.y - 0.56, width: 0.53, height: 0.32 }, '#f1a65f', '#ffd28a');
-  }
+  drawFixtures(art, c, cam, level, state, tick);
   for (const r of level.movingPlatforms) drawFerry(art, c, cam, { ...r, x: ferryX(r, tick, state.switches[r.startsWhen]) });
   drawCrates(art, c, cam, level.crates, state, tick);
-  drawNpcsAndBolts(c, cam, level.npcs, state, tick);
+  drawNpcsAndBolts(art, c, cam, level.npcs, state, tick);
   drawBoss(art, c, cam, level, state, tick);
   portal(c, cam, level.exit, open);
 }

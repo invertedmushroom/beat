@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="28" viewBox="0 0 120 28">
+  <title>Gate indicator housing</title>
+  <g id="art">
+    <path d="M3 3H117V19L108 25H12L3 19Z" fill="#73534b" stroke="#2e2634" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M4 5H116" stroke="#e0b07b" stroke-width="5"/>
+    <rect x="16" y="6" width="88" height="18" rx="8" fill="#212736"/>
+    <path d="M5 14H12M108 14H115" stroke="#ffc87a" stroke-width="6"/>
+  </g>
+</svg>

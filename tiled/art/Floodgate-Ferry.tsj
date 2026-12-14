@@ -3,7 +3,7 @@
   "tiledversion": "1.12.2",
   "type": "tileset",
   "name": "Floodgate Ferry",
-  "tilecount": 12,
+  "tilecount": 20,
   "tilewidth": 1536,
   "tileheight": 384,
   "objectalignment": "center",
@@ -87,6 +87,54 @@
       "image": "boss/crown.svg",
       "imagewidth": 160,
       "imageheight": 60
+    },
+    {
+      "id": 12,
+      "image": "npcs/walker.svg",
+      "imagewidth": 128,
+      "imageheight": 104
+    },
+    {
+      "id": 13,
+      "image": "npcs/climber.svg",
+      "imagewidth": 128,
+      "imageheight": 104
+    },
+    {
+      "id": 14,
+      "image": "npcs/drone.svg",
+      "imagewidth": 128,
+      "imageheight": 104
+    },
+    {
+      "id": 15,
+      "image": "fixtures/switch.svg",
+      "imagewidth": 160,
+      "imageheight": 28
+    },
+    {
+      "id": 16,
+      "image": "fixtures/door.svg",
+      "imagewidth": 80,
+      "imageheight": 480
+    },
+    {
+      "id": 17,
+      "image": "fixtures/door-header.svg",
+      "imagewidth": 120,
+      "imageheight": 28
+    },
+    {
+      "id": 18,
+      "image": "fixtures/checkpoint.svg",
+      "imagewidth": 80,
+      "imageheight": 160
+    },
+    {
+      "id": 19,
+      "image": "fixtures/bounce-pad.svg",
+      "imagewidth": 240,
+      "imageheight": 70
     }
   ]
 }

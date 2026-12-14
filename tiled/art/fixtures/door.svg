@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="480" viewBox="0 0 80 480">
+  <title>Lock gate</title>
+  <g id="art">
+    <rect x="4" y="4" width="72" height="472" fill="#883e38" stroke="#302334" stroke-width="8"/>
+    <path d="M10 15H70V461H10Z" fill="#b45940"/>
+    <path d="M15 26V446M65 26V446" stroke="#793b36" stroke-width="6"/>
+    <path d="M10 80L69 139M69 145L10 204M10 245L69 304M69 310L10 369" stroke="#763936" stroke-width="12" fill="none"/>
+    <path d="M10 74L69 133M69 139L10 198M10 239L69 298M69 304L10 363" stroke="#e78b51" stroke-width="6" fill="none"/>
+    <path d="M4 50H76V75H4ZM4 210H76V235H4ZM4 370H76V395H4Z" fill="#393341"/>
+    <path d="M8 54H72M8 214H72M8 374H72" stroke="#8c6b5b" stroke-width="7"/>
+    <path d="M4 6H76V20H4ZM4 436H76V472H4Z" fill="#ffc677"/>
+    <path d="M5 471L26 436H44L23 471ZM43 471L64 436H76V446L61 471Z" fill="#422c34"/>
+  </g>
+</svg>

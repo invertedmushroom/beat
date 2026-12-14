@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="104" viewBox="0 0 128 104">
+  <title>Cavern climber</title>
+  <g id="art">
+    <path d="M16 62L4 33L33 41L44 8L59 32L83 5L86 29L113 18L108 38L122 47L109 77L59 84Z" fill="#5271a5" stroke="#222039" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M12 40L42 52L46 21L59 46L78 18L73 56L39 66Z" fill="#54c5bf"/>
+    <path d="M68 43L108 32L122 44L109 72L79 70Z" fill="#15273c"/>
+    <path d="M72 41L110 29" stroke="#97f2de" stroke-width="7"/>
+    <path id="legs" d="M40 61L20 58L6 92L20 98L37 78L47 77L60 99H75L68 76L92 72L108 98H122L112 65L98 59" stroke="#222039" stroke-width="8" stroke-linejoin="round" fill="#7e6aae"/>
+    <path d="M36 60L21 60L13 79M109 65L115 83M50 72L60 90" fill="none" stroke="#76e3d3" stroke-width="7"/>
+  </g>
+</svg>

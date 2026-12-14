@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="104" viewBox="0 0 128 104">
+  <title>Rivet beetle</title>
+  <g id="art">
+    <path id="feet" d="M22 69L10 93V100H37L45 81H76L83 100H113V92L99 72Z" fill="#84423d" stroke="#291f32" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M5 67Q4 14 53 7Q94 1 109 45L122 67V80H18Z" fill="#a63739" stroke="#291f32" stroke-width="9"/>
+    <path d="M11 53Q22 10 60 11Q88 11 99 43L63 37L43 53Z" fill="#ef6648"/>
+    <path d="M21 34Q38 11 63 15" fill="none" stroke="#ffbf7e" stroke-width="8" stroke-linecap="round"/>
+    <path d="M57 9Q41 29 43 63M8 61H63" fill="none" stroke="#713138" stroke-width="7"/>
+    <path d="M65 39L78 28H109L123 44V70H69Z" fill="#312236" stroke="#2b2132" stroke-width="7"/>
+    <path d="M60 38L76 23H112L122 35Z" fill="#ff9560"/>
+    <path d="M66 70H124V82H70Z" fill="#e66643" stroke="#372236" stroke-width="5"/>
+    <circle cx="26" cy="68" r="6" fill="#ffd58d"/>
+  </g>
+</svg>

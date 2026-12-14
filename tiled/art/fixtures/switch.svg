@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="28" viewBox="0 0 160 28">
+  <title>Switch housing</title>
+  <g id="art">
+    <path d="M3 25V12L17 3H143L157 12V25Z" fill="#795042" stroke="#302534" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M5 13L16 4H144L155 13Z" fill="#c0824f"/>
+    <path d="M5 13H155V19H5Z" fill="#4a3840"/>
+    <path d="M15 5H30V24H15ZM130 5H145V24H130Z" fill="#eaba73"/>
+    <path d="M46 10H114V24H46Z" fill="#313241"/>
+  </g>
+</svg>

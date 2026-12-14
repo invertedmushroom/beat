@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="104" viewBox="0 0 128 104">
+  <title>Hover sentinel</title>
+  <g id="art">
+    <path d="M36 64L45 99L55 88L65 100L77 86L87 97L95 62Z" fill="#fe9653" stroke="#402638" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M24 50L48 7H83L103 51Z" fill="#667186" stroke="#241f34" stroke-width="8"/>
+    <path d="M46 15H84" stroke="#ffcb82" stroke-width="8"/>
+    <path d="M5 42L32 29H99L122 43V64L97 81H32L5 65Z" fill="#3c465e" stroke="#251f34" stroke-width="8"/>
+    <path d="M8 45L35 33H99L119 46L108 54H19Z" fill="#d3834f"/>
+    <path d="M9 46H52" stroke="#ffd28a" stroke-width="7"/>
+    <path d="M17 63H42" stroke="#ff795d" stroke-width="6"/>
+    <circle cx="84" cy="52" r="28" fill="#8d4543" stroke="#271e30" stroke-width="7"/>
+    <circle cx="84" cy="52" r="20" fill="#221d35"/>
+    <path d="M64 37Q83 17 104 37" stroke="#ffad70" stroke-width="6" fill="none"/>
+  </g>
+</svg>

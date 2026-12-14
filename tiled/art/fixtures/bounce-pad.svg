@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="70" viewBox="0 0 240 70">
+  <title>Spring deck</title>
+  <g id="art">
+    <path d="M89 30L120 4L151 30L143 40L120 23L97 40Z" fill="#ffe38b" stroke="#4d3036" stroke-linejoin="round" stroke-width="6"/>
+    <rect id="deck" x="2" y="50" width="236" height="18" rx="5" fill="#9d4c35" stroke="#2d2635" stroke-width="4"/>
+    <path d="M5 53H235" stroke="#ffe590" stroke-width="7"/>
+    <path d="M20 66L30 56H45L35 66ZM59 66L69 56H84L74 66ZM156 56H171L181 66H166ZM195 56H210L220 66H205Z" fill="#392939"/>
+    <path d="M102 57H138L129 65H111Z" fill="#ffad52"/>
+  </g>
+</svg>

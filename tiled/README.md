@@ -17,6 +17,9 @@ To play your edit, refresh the local dev game, choose **Floodgate Ferry**, selec
 Open [Floodgate-Ferry.tsj](art/Floodgate-Ferry.tsj) in Tiled to browse the artwork. Edit the individual SVGs under [art](art/) in Inkscape. Keep the page size and `viewBox` unchanged, save, then refresh the dev game. No export or map conversion is needed.
 
 - **Props and pickups** use the object positions from the stage. Keep the ferry deck at the top edge of its page so it lines up with the walkable surface.
+- **NPCs** face right in the SVG. The game mirrors the drawing and adds the eye, stun markers and drone aim line. Keep the eye socket centered at `(97, 52)` for the walker and climber or `(84, 52)` for the drone. If you move a socket, update [the eye positions](../src/games/platformer/render/npcs.ts) too.
+- **Switches and doors** have separate moving parts. Edit the switch housing, gate and gate header in [fixtures](art/fixtures/). The game draws the moving switch plate, countdown and door requirement lights.
+- **Checkpoints and bounce pads** use specific alignment points. Keep the flagpole at `x = 10` and the spring deck in the bottom 22 units of its page. Only the deck is solid.
 - **Harbour backgrounds** repeat horizontally in Floodgate and Sunken Lock. Match the left and right edges of each drawing. The three layers move at different speeds.
 - **Gatekeeper** uses a body, a mirrored arm, an eye housing and a crown. The game draws the pupil, furnace light and attack warnings and moves the parts using the match tick.
 
